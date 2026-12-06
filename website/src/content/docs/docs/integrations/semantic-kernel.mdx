@@ -4,11 +4,8 @@ description: "Trace Semantic Kernel agents with cetra from Python and .NET: agen
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 cetra traces Semantic Kernel agent runs as agent, model call and tool spans, from Semantic Kernel's own diagnostics.
-
-<Backing fixtures={["genai/semantic-kernel-agent-tool", "genai/semantic-kernel-dotnet-tool"]} />
 
 ## Install
 
@@ -59,7 +56,6 @@ from semantic_kernel.agents import ChatCompletionAgent  # noqa: E402
 from semantic_kernel.connectors.ai.open_ai import OpenAIChatCompletion  # noqa: E402
 from semantic_kernel.functions import kernel_function  # noqa: E402
 
-
 class WeatherPlugin:
     """Plugin that answers the weather question."""
 
@@ -67,12 +63,10 @@ class WeatherPlugin:
     def get_weather(self, city: str) -> str:
         return f"sunny in {city}"
 
-
 service = OpenAIChatCompletion(
     ai_model_id="gpt-4o-mini",
     async_client=AsyncOpenAI(api_key=os.environ["OPENAI_API_KEY"]),
 )
-
 
 async def run() -> None:
     agent = ChatCompletionAgent(
@@ -82,7 +76,6 @@ async def run() -> None:
         plugins=[WeatherPlugin()],
     )
     await agent.get_response(messages="What is the weather in Paris?")
-
 
 asyncio.run(run())
 
@@ -95,10 +88,12 @@ cetra.flush()
 Set both AppContext switches before the kernel is built: the first emits the model-call spans, the second puts the message content on them. Export over OTLP/HTTP with the standard variables, and set a service name so your traces are named:
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
 export OTEL_SERVICE_NAME=my-app
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 Listen on Semantic Kernel's activity sources, then call the chat completion service as usual. Set `OPENAI_API_KEY` to your OpenAI key:
 
@@ -160,22 +155,18 @@ Semantic Kernel offers every plugin function to the model as `<Plugin>-<Function
   - an `llm` span named `chat gpt-4o-mini` for each model call, with the provider `openai`, the model, the input and output messages, the token counts and the cost computed from the built-in prices;
   - a `tool` span for each plugin function, with the arguments as its input and the result as its output.
 
-## Limits
+## Notes
 
 - Python
   - Semantic Kernel sends the message content of model calls as OTLP log records. cetra does not store log records, so the `llm` spans show no messages. The `agent` span still carries its input and output.
-  - The fixture was captured with `semantic-kernel` 1.47.0 and the OpenTelemetry SDK 1.45.2.
 - .NET
   - Without the two AppContext switches, Semantic Kernel emits no model-call spans at all: only the tool spans arrive.
   - The spans have no parent links: every span is its own trace, so a tool span is not linked to the model call that requested it.
   - The per-message finish reason from Semantic Kernel's `gen_ai.choice` event is read and lowercased, so `ToolCalls` becomes `toolcalls` (not `tool_calls`). Only the span-level `gen_ai.response.finish_reason` and the URL-shaped `server.address` are not read.
   - OpenTelemetry .NET 1.21.0 ignores `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Set `OTEL_EXPORTER_OTLP_ENDPOINT`, the base URL without the `/v1/traces` path; the exporter appends the path itself.
-  - The capture sent no Authorization header; the header setting above is the library's documented option, not part of the captured run.
-  - The .NET fixture was captured with `Microsoft.SemanticKernel` 1.82.0 and OpenTelemetry .NET 1.21.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

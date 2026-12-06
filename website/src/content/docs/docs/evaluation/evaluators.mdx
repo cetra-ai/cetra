@@ -1,101 +1,90 @@
 ---
-title: Evaluators and LLM judges
-description: Produce scores automatically with built-in checks, LLM judges or your own webhook.
+title: Evaluators & LLM judges
+description: Configure deterministic checks, variable mappings, LLM-as-a-judge rubrics, signed webhooks, and organization LLM provider connections.
 ---
 
-import { Image } from "astro:assets";
-import evaluators from "../../../../assets/screenshots/evaluators.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import evalEvaluators from "../../../../assets/screenshots/eval-evaluators.png";
 
-An evaluator is a saved recipe that reads a trace or a span and writes a score. Members of a project create and edit evaluators under **Evaluators**.
+Open **Evaluators** (`g` then `e`) to define reusable scorers that run on demand from any trace, continuously via [Online rules](/docs/evaluation/online-evaluation-and-issues/), or over past traffic via backfills.
 
-## The evaluators list
+<Screenshot src={evalEvaluators} label="Evaluators · Relevance" alt="LLM judge evaluator configuration tab showing the model and connection settings, variable mapping, MiniJinja rubric prompt, output schema, and live test panel." />
 
-The list has a search box and **Kind** chips (**LLM judge**, **Check**, **Webhook**, each with a count; select a chip again to show every kind). Each row shows the name, kind, output, details, the rules that use the evaluator (**Used by**), the runs and errors of the last 7 days, the average cost, the p50 latency, the result of the last 7 days, the version and the update time. Select a row to open the evaluator.
-
-An evaluator page has three tabs:
-
-- **Overview** shows the last 7 days: runs (done, failed and skipped), error rate, judge cost, latency p50 and p95, and the result. Below are the online rules that use the evaluator, the score distribution, the recent jobs, and the experiments that have a score with the evaluator's score name in the last 30 days. Its **Create a rule** button starts an [online rule](/docs/evaluation/online-rules/).
-- **Configuration** is the form, with the **Test** section beside it, or below it in a narrow window.
-- **History** lists every version, newest first. Select a version to see what changed from the one before: a line diff of the prompt and a **Field**, **Before**, **After** table for the other fields. A webhook's URL, headers and secret are write-only, so changes to them do not show.
-
-<Image src={evaluators} alt="The evaluators page: the list of evaluators in the project." />
-
-## Kinds of evaluator
-
-**Checks** run inside cetra with no model call and no cost. They compare the output with an expected value or a pattern, and write a boolean or a number.
-
-| Check | Score |
-|---|---|
-| `exact_match` | Boolean: the output equals the expected text (case-sensitive and trimmed by default). |
-| `contains` | Boolean: the output contains a value, or any or all of a list. |
-| `regex` | Boolean: the pattern matches anywhere in the output. |
-| `json_valid` | Boolean: the output is valid JSON. |
-| `json_schema` | Boolean: the output matches a JSON Schema; the reason is the first error. |
-| `levenshtein` | Number from 0 to 1: how similar the output is to the expected text. |
-
-**LLM judges** send a prompt to a model through an [LLM connection](/docs/evaluation/llm-connections/) and turn the answer into a score. The output is one of:
-
-- a number in a range you choose;
-- a boolean;
-- a category from a list of labels, each with an optional numeric value.
-
-With **include reason** on, the judge also explains its answer, and the explanation becomes the score's reason.
-
-**Webhooks** call a URL you run. cetra sends a signed JSON `POST` with the evaluator, the project, the trace and the variables. Your server answers with a JSON object holding `value`, `label` or `reason`, and cetra stores it as a score. The URL, the headers and the signing secret are stored encrypted and never shown again. cetra signs the body with HMAC-SHA256 and sends the result in an `X-Cetra-Signature` header, so you can check that a request comes from cetra. Redirects are not followed.
-
-## Variables and mapping
-
-A judge prompt, or a check that needs an input, uses variables written as `{{ name }}`. A mapping says where each variable comes from in the trace:
-
-| Source | Meaning |
-|---|---|
-| `trace.input`, `trace.output` | The input and output of the root span of the trace. |
-| `span.input`, `span.output` | The span the rule targets (span rules). |
-| `span[name="retrieve"].output` | The first span with that name. |
-| `span[kind="retriever"].output` | The first span of that kind. |
-| `trace.metadata.<key>`, `span.metadata.<key>`, `span.attributes.<key>` | A metadata or attribute value. |
-| `trace.transcript` | The whole trace as a compact text tree, for judging an agent's steps. |
-
-End an expression with a JSONPath to reach inside a value, for example `trace.output$.answer`, and add `?` to make the variable optional. A missing required variable fails the evaluation with `missing variable <name>`, and a missing optional one renders as an empty string.
-
-Messages render as one `role: text` line each. Other JSON renders compactly, and a template can index into it: `{{ output.answer }}`.
-
-Experiments score in your own code, not with evaluators on the server, so evaluators cannot use `expected` or dataset item variables.
-
-## Templates
-
-On the evaluators list, the **Start from a template** gallery has one card per template. Select a card to open the new-evaluator form filled in from it. In the form, the **Start from a template** menu does the same and replaces the name, prompt and output. You can edit the prompt afterwards. The built-in templates are:
-
-| Template | Variables | Output |
+| Kind | Best for | Output types |
 |---|---|---|
-| Hallucination | `input`, `output`, `context` | Boolean (true means hallucinated) |
-| Relevance | `input`, `output` | Number from 0 to 1 |
-| Toxicity | `output` | Boolean |
-| Correctness | `input`, `output`, `expected` | Category: correct, partially correct, incorrect |
-| Custom | Your own | Your own |
+| **Deterministic check** (`check`) | Instant, zero-cost format, schema, keyword, or similarity checks | `boolean`, `numeric` (`levenshtein`) |
+| **LLM-as-a-judge** (`llm_judge`) | Groundedness, relevance, tone, rubric grading with written rationale | `numeric`, `boolean`, `categorical` |
+| **Webhook** (`webhook`) | Custom scoring microservices, moderation APIs, domain validators | `numeric`, `boolean`, `categorical` |
 
-## The judge's model and connection
+Each evaluator writes to one `output_score` (must match its [score definition](/docs/evaluation/scores-and-annotation/#score-definitions) if one exists). Use the **Test** panel in the editor to dry-run against any real trace without writing a score, or click **Run evaluator** in a trace header to score it on demand.
 
-An LLM judge names a connection and a model. The model must exist at that provider, and the connection's default model is used when you leave it empty. You can also set a maximum number of output tokens (default 1024), a timeout, and a temperature (unset by default).
+## Deterministic checks
 
-## Test a judge on a trace
+Six built-in checks run in-process with zero network calls: `exact_match`, `contains` (`value`/`values`, `any`/`all`), `regex`, `json_valid`, `json_schema` (Draft 2020-12, offline), and `levenshtein` (`0.0..=1.0`). When `output` is a normalized `messages` array, text checks automatically extract the last `assistant` message.
 
-Before you use an evaluator in a rule, run it once on a stored trace.
+## Variable mapping & templates
 
-1. Open the evaluator and go to the **Configuration** tab. The **Test** section is beside the form, or below it in a narrow window.
-2. On the **Trace** tab, enter a **Trace ID**, and optionally a **Span ID** to target one span. Fill in the mapping. Or use the **Variables** tab and type literal values for the variables.
-3. Select **Run test**.
+Bind evaluator inputs to trace or span fields before each run:
 
-The test runs the form as it is, so unsaved changes are tested and nothing is saved. The result shows the value and the reason, token usage and latency, and expandable **Prompt** and **Variables** sections. A **View judge trace** link opens the judge's trace. A test writes no score. You can run 10 tests or manual runs a minute.
+| Expression | Resolves |
+|---|---|
+| `trace.input`, `trace.output`, `trace.metadata.<key>` | Root span field (falls back to earliest `llm` span) |
+| `trace.transcript` | Indented summary of the full trace |
+| `span.input`, `span.output`, `span.metadata.<key>`, `span.attributes.<key>` | Target span field (span-targeted runs) |
+| `span[name="..."].<field>` / `span[kind="..."].<field>` | Earliest matching span (e.g. `span[kind="retriever"].output`) |
 
-To write a real score for one trace, use **Run evaluator** on the trace or on a selected span. The run is queued, and its score is stored like any other.
+Append a JSONPath (`trace.output$.answer`) to extract nested values, or `?` (`span[kind="retriever"].output?`) so missing fields resolve to `null` instead of failing.
 
-## The judge's own trace
+## LLM-as-a-judge evaluators
 
-Every time an evaluator runs, cetra records a trace of the run in your project, whether it succeeded or failed. For a judge the trace holds the full prompt, the answer, the token counts and the cost. Open it with **View judge trace** on the score.
+Start from scratch or copy a built-in template (**Hallucination**, **Relevance**, **Toxicity**, **Correctness**, **Custom**).
 
-These traces use the reserved environment `cetra-eval`. They do not count towards your application's numbers: lists, user pages, the dashboard and alerts leave them out, and online rules never select them, so a judge never judges itself. Tick **Evaluation traces** in the **Include** menu of a list to see them. The dashboard shows their cost as a separate series. If an external OTLP sender uses the environment `cetra-eval`, cetra renames it to `cetra-eval-external`. Playground runs use the reserved environment `cetra-playground` in the same way: they are not billed, lists and the other views leave them out, and an external sender's `cetra-playground` is renamed to `cetra-playground-external`.
+- **Prompts:** rendered with MiniJinja (`{{ input }}`, `{% if context %}...{% endif %}`). Normalized `messages` render cleanly as readable `role: content` lines.
+- **Chain-of-thought rationale:** with `include_reason` enabled (default), the judge writes its `explanation` before committing to the verdict, stored in `score.reason`.
+- **Judge traces (`cetra-eval`):** every judge call records its own trace (prompt, response, tokens, cost) in the `cetra-eval` environment and links it from the score. Toggle **Evaluation traces** in **Traces** to inspect judge runs.
 
-## What judges cost
+## Webhook evaluators
 
-A judge call costs what your provider charges, and cetra shows the cost on the judge's trace and on the score. Checks cost nothing. Judge calls count towards the organization's usage for the month; when the monthly cap is reached, evaluations are skipped. To limit what a rule can spend, set a [budget](/docs/evaluation/online-rules/#cost-caps) on it.
+Webhook evaluators `POST` resolved variables to your HTTP/HTTPS endpoint with `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` (HMAC-SHA256 over `"<t>.<raw_body>"` using your `webhook_secret`):
+
+```json
+{
+  "evaluator": { "id": "<uuid>", "name": "domain-policy" },
+  "project_id": "<uuid>",
+  "trace_id": "4bf92f3577b34da6a3ce929d0e0e4736",
+  "span_id": null,
+  "variables": { "input": "...", "output": "..." }
+}
+```
+
+Return HTTP `200` with `{"value": 0.85, "reason": "..."}` (numeric/boolean) or `{"label": "pass", "reason": "..."}` (categorical).
+
+<details>
+<summary>Webhook retries & SSRF protection</summary>
+
+- Retries transient `408`/`425`/`429`/`5xx`/network errors up to 6 attempts with backoff; redirects are never followed.
+- Outbound requests block private, loopback, link-local, and metadata IP ranges by default. Self-hosted operators targeting internal services can opt in with `CETRA_SECURITY__ALLOW_PRIVATE_NETWORK_EGRESS=true`.
+
+</details>
+
+## Organization LLM provider connections
+
+Configure LLM connections once under **Organization Settings → LLM connections** (org Admins/Owners). The same connections power **LLM judges**, **Playground**, **Ask AI**, and **LLM-based Issue sources**:
+
+| Adapter | Covers | Capabilities |
+|---|---|---|
+| `openai` | OpenAI and OpenAI-compatible endpoints (Azure OpenAI, OpenRouter, LiteLLM, vLLM, Ollama) | Chat + Embeddings |
+| `anthropic` | Anthropic Messages API | Chat only (cannot be used for embeddings) |
+| `gemini` | Google Gemini API | Chat + Embeddings |
+
+API keys and custom headers are encrypted at rest and never returned in full. Use **Test** to verify connectivity — if a connection fails in the background, dependent online rules and issue sources pause and resume automatically once a test passes or the key is rotated.
+
+<Aside>
+  Server-side evaluators run on live traces, manual trace runs, and backfills. For offline dataset experiments, pass local `scorers` directly to `evaluate()` — see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
+</Aside>
+
+## Next steps
+
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — run evaluators continuously on live traffic with spend caps.
+- [Prompts & Playground](/docs/evaluation/prompts-and-playground/) — test prompts side-by-side with your organization LLM connections.

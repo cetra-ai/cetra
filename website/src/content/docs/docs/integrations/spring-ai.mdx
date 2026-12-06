@@ -3,11 +3,7 @@ title: Spring AI
 description: "Trace Spring AI model calls with cetra on Spring Boot: Spring AI's own observations through Boot's OpenTelemetry starter, or OpenInference's handler."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Spring AI chat calls and tool executions from a Spring Boot application. There are two routes from Spring AI's observations to OTLP: Boot's OpenTelemetry starter on Spring AI's own observations (route 1), or OpenInference's Spring AI handler as the only observation handler (route 2). Pick one of the two; never both.
-
-<Backing fixtures={["genai/spring-ai-boot-tool", "openinference/spring-ai-tool"]} />
 
 ## Install
 
@@ -39,8 +35,6 @@ Route 2 adds OpenInference's handler:
 </dependency>
 ```
 
-The fixtures were captured with Spring Boot 4.1.2 and the Spring AI BOM 2.0.2 imported in `dependencyManagement`.
-
 ## Set up
 
 ### Route 1: Boot's OpenTelemetry starter
@@ -49,10 +43,12 @@ Point Boot's OTLP tracing export at cetra in `application.properties`:
 
 ```properties
 management.tracing.sampling.probability=1.0
-management.opentelemetry.tracing.export.otlp.endpoint=http://localhost:8080/v1/traces
+management.opentelemetry.tracing.export.otlp.endpoint=<CETRA_URL>/v1/traces
 management.opentelemetry.tracing.export.otlp.headers.Authorization=Bearer sk-cetra-…
 management.otlp.metrics.export.enabled=false
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 - The endpoint is the full traces URL: this starter does not append `/v1/traces` itself.
 - The sampling probability must be `1.0`: Boot samples 10% of the spans by default.
@@ -180,20 +176,16 @@ Route 1 records no message content. Route 2, the same call:
 - an `llm` span named `generate` for each model call under your application span, with the input and output messages, the token counts and the cost;
 - no framework spans and no tool spans: the handler records the model calls only.
 
-## Limits
+## Notes
 
 - Never enable both routes at once: each model call is recorded twice.
 - Route 1 records no messages: Spring AI 2.x writes prompts and completions as log records, and cetra does not store log records.
 - Route 2 captures content by default. The handler hides it only through code, with a `TraceConfig` built by `TraceConfig.builder()` and passed to the `OITracer`.
 - Route 2's exclusion turns Micrometer tracing off for the whole application, HTTP requests included. Open a span around the model calls to keep them in one trace; without one, each call is a trace of its own.
 - The `management.otlp.tracing.*` keys belong to Boot's Micrometer OTLP bridge and export nothing when the OpenTelemetry starter is present. Use the `management.opentelemetry.tracing.export.otlp.*` keys.
-- Boot's HTTP client creates a plain `POST` span for each model request. The fixtures drop those spans: they carry the mock provider's loopback address, which the capture's privacy check refuses.
-- The capture sent no Authorization header; the header setting above is the library's documented option, not part of the captured run.
-- The fixtures were captured with Spring Boot 4.1.2, Spring AI 2.0.2 and OpenInference Java 0.1.10.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): the endpoint and the headers cetra expects.
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the headers cetra expects.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.

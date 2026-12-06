@@ -65,6 +65,11 @@ If the code has to deviate from the spec, update the spec **in the same change**
 
 **Privacy.** Logs and error messages never contain payload content (prompts, completions, attribute values), secrets, API keys or email addresses. Log IDs and sizes instead.
 
+**User documentation (`website/src/content/docs/`).** User docs are not `docs/spec/`. Write for someone trying to accomplish a task, not an implementer reading acceptance criteria:
+- Aim for ~300–600 words of visible prose per guide, 1–3 sentences per paragraph, leading with code, commands, tables, or screenshots.
+- Never document self-evident UI layout, ephemeral onboarding toasts, internal tie-breaking/retry mechanics, or API field validation bounds in guides (those belong in `docs/spec/` and `reference/api/`).
+- Keep genuinely useful debugging details or rare edge cases collapsed in `<details>` rather than bloating the main flow.
+
 **Tests.**
 - Every behaviour change comes with tests.
 - Normalization uses golden fixtures in `fixtures/otlp/`.
@@ -89,8 +94,8 @@ If the code has to deviate from the spec, update the spec **in the same change**
 - `crates/storage/tests/s3_probe.rs` probes what our S3 code relies on against a real provider. Its tests are `#[ignore]`d and skip without `CETRA_TEST_S3_ENDPOINT`: `cargo test --release -p cetra-storage --all-features --test s3_probe -- --ignored --nocapture` (R M4).
 - `CETRA_TEST_TOXIPROXY` (with `CETRA_TEST_S3_*` and optionally `CETRA_TEST_TOXIPROXY_TOKEN`) runs `just s3-chaos`; `crates/storage/tests/s3_chaos.rs` shows how to start toxiproxy and Versity Gateway.
 - `CETRA_BENCH_CORPUS` overrides the benchmark corpus path. `CETRA_TEST_S3_REGION` and `CETRA_TEST_S3_PATH_STYLE` also configure the benches and the soak. `CETRA_SOAK_*` configure the soak (`crates/storage/tests/it/soak.rs`).
-- `config::tests::the_configuration_reference_matches_the_loader` checks the site's configuration reference against the loader: a new config key is documented in `website/src/content/docs/docs/self-hosting/configuration-reference.md` in the same PR.
-- The docs checks run in `just check-docs` (`website/scripts/`, plain Node, unit tests by `node --test`): `check-terms.mjs` (banned terms, description length), `check-samples.mjs` (every code block tested or marked untested), `check-env-vars.mjs` (every `CETRA_*` name exists), `check-backing.mjs` (every fixture an integration page cites exists), `check-screenshots.mjs` (shots and PNGs match), and `starlight-links-validator` (internal links and anchors, during the build). The generated pages are the API reference (from `openapi.json`), the changelog (from `CHANGELOG.md`, git-ignored) and, from Rust tests, the CLI and SQL schema references.
+- New configuration keys should be documented in `website/src/content/docs/docs/self-hosting/configure.mdx` in the same PR.
+- The docs checks run in `just check-docs` (`website/scripts/`, plain Node, unit tests by `node --test`): `check-terms.mjs` (banned terms, description length), `check-samples.mjs` (every code block tested or marked untested), `check-env-vars.mjs` (every `CETRA_*` name exists), `check-integrations.mjs` (every integration page has a row in the index), `check-screenshots.mjs` (shots and PNGs match), and `starlight-links-validator` (internal links and anchors, during the build). The generated pages are the API reference (from `openapi.json`), the changelog (from `CHANGELOG.md`, git-ignored) and, from Rust tests, the CLI and SQL schema references.
 - Python samples of the site run in `sdks/python/tests/test_examples.py` and TypeScript samples in `sdks/typescript/src/examples.test.ts`; the SDK reference pages are checked against the exports by `just check-py` and `just check-ts`.
 - Tests cover the current behaviour only.
 - UI tests use the MSW mocks from `fixtures/api/`; a page test overrides an endpoint with `server.use` instead of mocking modules.

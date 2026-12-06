@@ -10,6 +10,7 @@ import {
 import openapiDocument from "../../../crates/server/openapi.json";
 import adminUserCreatedDocument from "../../../fixtures/api/static/admin-user-created.json";
 import inviteCreatedDocument from "../../../fixtures/api/static/invite-created.json";
+import { resetAlertRuleSwitches, withSwitch } from "./alert-rule-switches";
 import { server } from "./node";
 import { WRITE_OPERATIONS, writeHandlers } from "./writes";
 
@@ -493,12 +494,23 @@ const rows: [string, string, string, string | undefined, number, Check?][] = [
     "post_org names the org",
     "POST",
     "/api/v1/orgs",
-    JSON.stringify({ name: "Beta" }),
+    JSON.stringify({ name: "Beta", project_name: "Bot" }),
     201,
     (json) => {
       expect(json.name).toBe("Beta");
       expect(json.slug).toBe("acme");
+      const project = part(json, "project");
+      expect(project.name).toBe("Bot");
+      expect(project.slug).toBe("support-bot");
     },
+  ],
+  [
+    "post_org names the first project by default",
+    "POST",
+    "/api/v1/orgs",
+    JSON.stringify({ name: "Beta" }),
+    201,
+    (json) => expect(part(json, "project").name).toBe("Support bot"),
   ],
   [
     "patch_org renames",
@@ -683,4 +695,23 @@ it("answers the org model price writes", async () => {
 
   const deleted = await send("DELETE", `/api/v1/orgs/acme/models/${id}`);
   expect(deleted.status).toBe(204);
+});
+
+it("keeps an alert rule's switched enabled flag for the GETs that read it", async () => {
+  const rule = { id: FIRING_RULE_ID, enabled: true, name: "Errors" };
+  expect(withSwitch(rule)).toBe(rule);
+
+  await send("PATCH", `${PROJECT}/alert-rules/${FIRING_RULE_ID}`, JSON.stringify({ name: "x" }));
+  expect(withSwitch(rule)).toBe(rule);
+
+  await send(
+    "PATCH",
+    `${PROJECT}/alert-rules/${FIRING_RULE_ID}`,
+    JSON.stringify({ enabled: false }),
+  );
+  expect(withSwitch(rule)).toEqual({ ...rule, enabled: false });
+  expect(withSwitch({ ...rule, id: "other" }).enabled).toBe(true);
+
+  resetAlertRuleSwitches();
+  expect(withSwitch(rule)).toBe(rule);
 });

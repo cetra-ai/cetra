@@ -20,7 +20,7 @@ export const Route = createFileRoute("/setup/workspace")({
 });
 
 /** The creation step that failed last. */
-type Step = "org" | "project" | "key";
+type Step = "org" | "key";
 
 /**
  * The message above the submit button. `undefined` when the error is shown under a
@@ -53,19 +53,25 @@ function WorkspacePage() {
   const [clientErrors, setClientErrors] = useState<{ org_name?: string; project_name?: string }>(
     {},
   );
-  const [org, setOrg] = useState<Schema<"OrgMembership"> | undefined>();
-  const [project, setProject] = useState<Schema<"Project"> | undefined>();
+  const [org, setOrg] = useState<Schema<"CreatedOrg"> | undefined>();
   const [step, setStep] = useState<Step | undefined>();
   const [error, setError] = useState<unknown>();
   const [pending, setPending] = useState(false);
   const [created, setCreated] = useState<
-    { org: string; project: string; projectName: string; secret: string } | undefined
+    | {
+        org: string;
+        project: string;
+        projectId: string;
+        projectName: string;
+        secret: string;
+        userId: string | undefined;
+      }
+    | undefined
   >();
   const { data: config } = useQuery(authConfigQuery);
   // While the config loads, the form is shown. Off on a cloud cell (D-P-31).
   const createAllowed = config?.org_create_allowed ?? true;
   const createOrg = $api.useMutation("post", "/api/v1/orgs");
-  const createProject = $api.useMutation("post", "/api/v1/orgs/{org}/projects");
   // gcTime 0: the response holds the secret key, shown once (D-L-5).
   const createKey = $api.useMutation("post", "/api/v1/projects/{project}/api-keys", {
     gcTime: 0,
@@ -74,7 +80,7 @@ function WorkspacePage() {
   const problem = problemOf(error);
   const fields = fieldErrors(error);
   const orgError = step === "org" && problem?.status === 400 ? fields.name : undefined;
-  const projectError = step === "project" && problem?.status === 400 ? fields.name : undefined;
+  const projectError = step === "org" && problem?.status === 400 ? fields.project_name : undefined;
   const formError = workspaceFormError(
     step,
     error,
@@ -87,7 +93,7 @@ function WorkspacePage() {
     if (!org && orgName.trim().length === 0) {
       errors.org_name = "Enter an organization name.";
     }
-    if (!project && projectName.trim().length === 0) {
+    if (!org && projectName.trim().length === 0) {
       errors.project_name = "Enter a project name.";
     }
     setClientErrors(errors);
@@ -102,7 +108,9 @@ function WorkspacePage() {
         let currentOrg = org;
         if (!currentOrg) {
           setStep("org");
-          currentOrg = await createOrg.mutateAsync({ body: { name: orgName.trim() } });
+          currentOrg = await createOrg.mutateAsync({
+            body: { name: orgName.trim(), project_name: projectName.trim() },
+          });
           setOrg(currentOrg);
           try {
             await queryClient.refetchQueries({ queryKey: meQuery.queryKey, type: "all" });
@@ -111,26 +119,21 @@ function WorkspacePage() {
             // the next page load reads `me` again.
           }
         }
-        let currentProject = project;
-        if (!currentProject) {
-          setStep("project");
-          currentProject = await createProject.mutateAsync({
-            params: { path: { org: currentOrg.slug } },
-            body: { name: projectName.trim() },
-          });
-          setProject(currentProject);
-        }
         setStep("key");
         const key = await createKey.mutateAsync({
-          params: { path: { project: projectRef(currentOrg.slug, currentProject.slug) } },
+          params: {
+            path: { project: projectRef(currentOrg.slug, currentOrg.project.slug) },
+          },
           body: { kind: "secret", name: "Default" },
         });
         createKey.reset();
         setCreated({
           org: currentOrg.slug,
-          project: currentProject.slug,
-          projectName: currentProject.name,
+          project: currentOrg.project.slug,
+          projectId: currentOrg.project.id,
+          projectName: currentOrg.project.name,
           secret: key.secret,
+          userId: queryClient.getQueryData<Schema<"Me">>(meQuery.queryKey)?.user.id,
         });
         setStep(undefined);
       } catch (caught) {
@@ -146,8 +149,10 @@ function WorkspacePage() {
       <FirstTraceScreen
         org={created.org}
         project={created.project}
+        projectId={created.projectId}
         projectName={created.projectName}
         secret={created.secret}
+        userId={created.userId}
       />
     );
   }
@@ -194,11 +199,11 @@ function WorkspacePage() {
           label="Project name"
           required
           maxLength={100}
-          value={project ? project.name : projectName}
+          value={org ? org.project.name : projectName}
           onChange={setProjectName}
-          disabled={pending || project !== undefined}
-          description={project ? "Created." : undefined}
-          error={clientErrors.project_name ?? (step === "project" ? projectError : undefined)}
+          disabled={pending || org !== undefined}
+          description={org ? "Created." : undefined}
+          error={clientErrors.project_name ?? (step === "org" ? projectError : undefined)}
         />
         <FormError message={formError} />
         <SubmitButton pending={pending}>{org ? "Try again" : "Create workspace"}</SubmitButton>

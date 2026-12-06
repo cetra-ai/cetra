@@ -143,7 +143,7 @@
           "auth"
         ],
         "summary": "Start a device sign-in",
-        "description": "Issues a device code for `cetra login` or `cetra-cli init` (RFC 8628, D-AO-3). The CLI shows `user_code`, opens `verification_uri_complete` and polls `POST /api/auth/device/token` every `interval` seconds. The codes expire after `expires_in` seconds. No cookie and no `Origin` are needed. Ten codes a minute per client network (an IPv6 address counts by its /64); over that is 429.",
+        "description": "Issues a device code for `cetra login` or `cetra-cli init` (RFC 8628). The CLI shows `user_code`, opens `verification_uri_complete` and polls `POST /api/auth/device/token` every `interval` seconds. The codes expire after `expires_in` seconds. No cookie and no `Origin` are needed. Ten codes a minute per client network (an IPv6 address counts by its /64); over that is 429.",
         "operationId": "post_device_code",
         "requestBody": {
           "content": {
@@ -927,7 +927,7 @@
           "auth"
         ],
         "summary": "Read an org's SAML service provider metadata",
-        "description": "The SP metadata document of the org's SAML provider (D-SA-12): the entity ID and the assertion consumer service URL to register at the identity provider. Public, with no session. 404 when the org has no SAML provider.",
+        "description": "The SP metadata document of the org's SAML provider: the entity ID and the assertion consumer service URL to register at the identity provider. Public, with no session. 404 when the org has no SAML provider.",
         "operationId": "get_saml_metadata",
         "parameters": [
           {
@@ -971,7 +971,7 @@
           "auth"
         ],
         "summary": "Finish an org's SAML login",
-        "description": "The assertion consumer service (D-SA-10, D-SA-12). The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated as D-SA-9 describes, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check (D141): the pending login and its binder cookie are the check. The form is at most 256 KiB.",
+        "description": "The assertion consumer service. The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated against the organization's SAML identity provider settings, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check: the pending login and its binder cookie are the check. The form is at most 256 KiB.",
         "operationId": "post_saml_acs",
         "parameters": [
           {
@@ -1038,7 +1038,7 @@
           "auth"
         ],
         "summary": "Start an org's SAML login",
-        "description": "Starts a login through the org's SAML provider (D-SA-5, D-SA-10). The same URL is the identity provider's tile link. A missing or disabled provider redirects to `/login?error=sso_unavailable` with no cookie. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.",
+        "description": "Starts a login through the org's SAML provider. The same URL is the identity provider's tile link. A missing or disabled provider redirects to `/login?error=sso_unavailable` with no cookie. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.",
         "operationId": "get_saml_start",
         "parameters": [
           {
@@ -1229,7 +1229,7 @@
           "auth"
         ],
         "summary": "Start an org's single sign-on login",
-        "description": "Starts a login through the identity provider of the org that owns the email domain (D-P-60). A domain that is not verified, a disabled provider (except for an owner's Test sign-in, D-P-57) and an unknown domain all redirect to `/login?error=sso_unavailable` with no cookie. Discovery and authorize share 300 requests a minute per client IP; a burst over that is 429. `redirect` is kept as for the instance providers.",
+        "description": "Starts a login through the identity provider of the org that owns the email domain. A domain that is not verified, a disabled provider (except for an owner's Test sign-in) and an unknown domain all redirect to `/login?error=sso_unavailable` with no cookie. Discovery and authorize share 300 requests a minute per client IP; a burst over that is 429. `redirect` is kept as for the instance providers.",
         "operationId": "get_sso_authorize",
         "parameters": [
           {
@@ -1275,7 +1275,7 @@
           "auth"
         ],
         "summary": "Ask whether an email's domain signs in through an org",
-        "description": "Answers whether the email's domain has an org provider that is enabled (D-P-60). The answer depends only on the domain, so no account is needed and nothing is logged. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.",
+        "description": "Answers whether the email's domain has an org provider that is enabled. The answer depends only on the domain, so no account is needed and nothing is logged. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.",
         "operationId": "post_sso_discover",
         "requestBody": {
           "content": {
@@ -1426,7 +1426,7 @@
           "internal"
         ],
         "summary": "Register a device code the control plane issued",
-        "description": "Needs a `control_plane` bearer token with the `device` scope (D-AO-14). The control plane sends the lowercase hex SHA-256 of a device code it issued, its user code, purpose, host and expiry; the cell then answers that code as if it had issued it. An identical retry of a pending code answers 204 again. Any other clash with a registered code (the same hash or the same user code, with other details) answers 409. A malformed field answers 400. Registered codes count against the same 10 000 pending codes as issued ones: a full cell answers 503.",
+        "description": "Needs a `control_plane` bearer token with the `device` scope. The control plane sends the lowercase hex SHA-256 of a device code it issued, its user code, purpose, host and expiry; the cell then answers that code as if it had issued it. An identical retry of a pending code answers 204 again. Any other clash with a registered code (the same hash or the same user code, with other details) answers 409. A malformed field answers 400. Registered codes count against the same 10 000 pending codes as issued ones: a full cell answers 503.",
         "operationId": "post_internal_device_code",
         "requestBody": {
           "content": {
@@ -1506,7 +1506,7 @@
           "internal"
         ],
         "summary": "Look up a user's memberships",
-        "description": "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
+        "description": "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
         "operationId": "post_internal_membership_lookup",
         "requestBody": {
           "content": {
@@ -1583,7 +1583,7 @@
           "internal"
         ],
         "summary": "Create an org",
-        "description": "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.",
+        "description": "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, \"Default\" (slug `default`).",
         "operationId": "post_internal_org",
         "requestBody": {
           "content": {
@@ -1675,6 +1675,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "The server is busy or a dependency is unavailable. Retry later.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1690,7 +1700,7 @@
           "internal"
         ],
         "summary": "Drop an org",
-        "description": "Needs a `control_plane` bearer token with the `orgs` scope. Starts the org's drop (D-M-7) with no confirm: the org is gone from every route at once, and its projects and data are erased in the background. Answers 202 with the deletion while it runs and 200 once it is applied. Repeats answer for the org's newest org deletion, so the call is idempotent. An org that was never dropped answers 404.",
+        "description": "Needs a `control_plane` bearer token with the `orgs` scope. Starts the org's drop with no confirm: the org is gone from every route at once, and its projects and data are erased in the background. Answers 202 with the deletion while it runs and 200 once it is applied. Repeats answer for the org's newest org deletion, so the call is idempotent. An org that was never dropped answers 404.",
         "operationId": "delete_internal_org",
         "parameters": [
           {
@@ -1779,7 +1789,7 @@
           "internal"
         ],
         "summary": "Store the org's entitlement token",
-        "description": "The control plane sends a signed `kind: org` token for the org (D-P-11). The signature is the credential, so the route takes no session or bearer. A verified token is stored and applied; a failed one counts against the IP limit.",
+        "description": "The control plane sends a signed `kind: org` token for the org. The signature is the credential, so the route takes no session or bearer. A verified token is stored and applied; a failed one counts against the IP limit.",
         "operationId": "put_org_entitlements_token",
         "parameters": [
           {
@@ -2062,7 +2072,7 @@
           "internal"
         ],
         "summary": "Delete a user",
-        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).",
+        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).",
         "operationId": "post_internal_user_delete",
         "requestBody": {
           "content": {
@@ -2139,7 +2149,7 @@
           "internal"
         ],
         "summary": "Disable a user",
-        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Revokes the user's sessions and personal tokens, as `revoke` does, and sets the user disabled. Unlike the instance admin's disable, the last owner of an org may be disabled: the org stays. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.",
+        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Revokes the user's sessions and personal tokens, as `revoke` does, and sets the user disabled. Unlike the instance admin's disable, the last owner of an org may be disabled: the org stays. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.",
         "operationId": "post_internal_user_disable",
         "requestBody": {
           "content": {
@@ -2219,7 +2229,7 @@
           "internal"
         ],
         "summary": "End a user's sessions and personal tokens",
-        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user's web sessions and revokes its personal tokens; the user can sign in again. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.",
+        "description": "Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Deletes the user's web sessions and revokes its personal tokens; the user can sign in again. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.",
         "operationId": "post_internal_user_revoke",
         "requestBody": {
           "content": {
@@ -3729,7 +3739,7 @@
           "analytics"
         ],
         "summary": "Send product analytics events",
-        "description": "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
+        "description": "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`, `first_run.shown`, `first_run.path_chosen`, `first_run.first_trace_seen`). An event's `project` is the page's project, or a project id alone. At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
         "operationId": "post_analytics_events",
         "requestBody": {
           "content": {
@@ -4290,6 +4300,7 @@
           "orgs"
         ],
         "summary": "Create an organization",
+        "description": "Creates the org and its first project in one transaction: named `project_name`, else \"Default\" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.",
         "operationId": "post_org",
         "requestBody": {
           "content": {
@@ -4303,11 +4314,11 @@
         },
         "responses": {
           "201": {
-            "description": "The new organization. The caller is its owner.",
+            "description": "The new organization, with its first project. The caller is its owner.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OrgMembership"
+                  "$ref": "#/components/schemas/CreatedOrg"
                 }
               }
             }
@@ -4441,7 +4452,7 @@
           "orgs"
         ],
         "summary": "Delete an organization (owners, session only)",
-        "description": "Answers 202; the organization and all its projects are erased in the background. Its deletion record is then kept in the database and the audit log only. Needs a browser session: API keys and personal access tokens get 403 (D-P-70).",
+        "description": "Answers 202; the organization and all its projects are erased in the background. Its deletion record is then kept in the database and the audit log only. Needs a browser session: API keys and personal access tokens get 403.",
         "operationId": "delete_org",
         "parameters": [
           {
@@ -4638,7 +4649,7 @@
           "assistant"
         ],
         "summary": "Get the organization's assistant setting",
-        "description": "Organization members and above, and viewers. Answers `enabled: false` while the org never saved one (D-AS-3).",
+        "description": "Organization members and above, and viewers. Answers `enabled: false` while the org never saved one.",
         "operationId": "get_org_assistant",
         "parameters": [
           {
@@ -4709,7 +4720,7 @@
           "assistant"
         ],
         "summary": "Save the organization's assistant setting",
-        "description": "Organization admins and owners, with a session. Enabling needs a connection and a model, and runs the tool-calling test first; a failed test saves nothing (D-AS-3, D-AS-24). Disabling needs no test.",
+        "description": "Organization admins and owners, with a session. Enabling needs a connection and a model, and runs the tool-calling test first; a failed test saves nothing. Disabling needs no test.",
         "operationId": "put_org_assistant",
         "parameters": [
           {
@@ -4817,7 +4828,7 @@
           "assistant"
         ],
         "summary": "Test a connection for the assistant",
-        "description": "Organization admins and owners, with a session. Runs the tool-calling test on the connection and saves nothing (D-AS-24). A provider failure is `ok: false`, not an error status.",
+        "description": "Organization admins and owners, with a session. Runs the tool-calling test on the connection and saves nothing. A provider failure is `ok: false`, not an error status.",
         "operationId": "post_org_assistant_test",
         "parameters": [
           {
@@ -5802,7 +5813,7 @@
           "orgs"
         ],
         "summary": "Read the org's entitlements",
-        "description": "Features the org may use now and where Upgrade buttons go (D179). Any org member.",
+        "description": "Features the org may use now and where Upgrade buttons go. Any org member.",
         "operationId": "get_org_entitlements",
         "parameters": [
           {
@@ -7575,7 +7586,7 @@
           "orgs"
         ],
         "summary": "Read the plans the org can buy",
-        "description": "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
+        "description": "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
         "operationId": "get_org_offers",
         "parameters": [
           {
@@ -7859,7 +7870,7 @@
           "projects"
         ],
         "summary": "Read the projects' last 24 hours",
-        "description": "The org home's activity of the requested projects (D-C-27): traces, error traces and the sum of `cost_total` (USD) with the default exclusions, 24 hourly buckets from `from` (the epoch-aligned hours whose last one holds the request time; `to` is one nanosecond after it), and `last_ingest_at` when the server has received spans for the project since it started. `ids` is 1 to 50 distinct project ids, comma-separated; the answer follows their order. Unknown ids, ids of another org and projects hidden from the caller are left out. A project whose query fails or runs out of time is listed in `unavailable`. Any org member, through a session or a personal access token.",
+        "description": "The org home's activity of the requested projects: traces, error traces and the sum of `cost_total` (USD) with the default exclusions, 24 hourly buckets from `from` (the epoch-aligned hours whose last one holds the request time; `to` is one nanosecond after it), and `last_ingest_at` when the server has received spans for the project since it started. `ids` is 1 to 50 distinct project ids, comma-separated; the answer follows their order. Unknown ids, ids of another org and projects hidden from the caller are left out. A project whose query fails or runs out of time is listed in `unavailable`. Any org member, through a session or a personal access token.",
         "operationId": "get_projects_activity",
         "parameters": [
           {
@@ -7951,7 +7962,7 @@
           "orgs"
         ],
         "summary": "Read the org's SCIM provisioning settings",
-        "description": "The enabled flag, the default role, the SCIM base URL, the verified SCIM domains and the live tokens, without their secrets. Owners only, session only (D-EA-15). Needs no feature, so the page stays readable after a lapse.",
+        "description": "The enabled flag, the default role, the SCIM base URL, the verified SCIM domains and the live tokens, without their secrets. Owners only, session only. Needs no feature, so the page stays readable after a lapse.",
         "operationId": "get_org_scim",
         "parameters": [
           {
@@ -8027,7 +8038,7 @@
           "orgs"
         ],
         "summary": "Turn the org's SCIM provisioning on or off, or change the default role",
-        "description": "Turning SCIM on or changing the default role needs the `scim` feature, and turning SCIM on needs a verified domain (409). Turning it off always works. The default role is `viewer` or `member`. While SCIM is on, managed members cannot be changed by hand (D-EA-18). Owners only, session only.",
+        "description": "Turning SCIM on or changing the default role needs the `scim` feature, and turning SCIM on needs a verified domain (409). Turning it off always works. The default role is `viewer` or `member`. While SCIM is on, managed members cannot be changed by hand. Owners only, session only.",
         "operationId": "update_org_scim",
         "parameters": [
           {
@@ -8135,7 +8146,7 @@
           "orgs"
         ],
         "summary": "List the SCIM groups and their role mappings",
-        "description": "Every SCIM group of the org, by display name, with its member count and its role mapping (D-EA-14). Owners only, session only.",
+        "description": "Every SCIM group of the org, by display name, with its member count and its role mapping. Owners only, session only.",
         "operationId": "list_org_scim_groups",
         "parameters": [
           {
@@ -8213,7 +8224,7 @@
           "orgs"
         ],
         "summary": "Set a SCIM group's role mapping",
-        "description": "Replaces the group's org role and project roles (D-EA-14). A member gets the highest of their groups' roles, else the default role; owners are never changed. The org role is `admin`, `member` or `viewer`; `owner` is a 400. Raising a role needs the `scim` feature, and writing a project role needs `project_roles`; lowering works without them (D-EA-19). A mapping with neither an org role nor a project is a 400: delete it instead. While SCIM is on, the group's members are recomputed. Owners only, session only.",
+        "description": "Replaces the group's org role and project roles. A member gets the highest of their groups' roles, else the default role; owners are never changed. The org role is `admin`, `member` or `viewer`; `owner` is a 400. Raising a role needs the `scim` feature, and writing a project role needs `project_roles`; lowering works without them. A mapping with neither an org role nor a project is a 400: delete it instead. While SCIM is on, the group's members are recomputed. Owners only, session only.",
         "operationId": "put_org_scim_group_mapping",
         "parameters": [
           {
@@ -8589,7 +8600,7 @@
           "orgs"
         ],
         "summary": "Read the org's identity provider and domains",
-        "description": "The provider without its client secret, the email domains with their TXT records, and the callback URL. Owners only, session only (D-P-51). Needs no feature, so the settings stay readable after a lapse (D-P-61).",
+        "description": "The provider without its client secret, the email domains with their TXT records, and the callback URL. Owners only, session only. Needs no feature, so the settings stay readable after a lapse.",
         "operationId": "get_org_sso",
         "parameters": [
           {
@@ -8665,7 +8676,7 @@
           "orgs"
         ],
         "summary": "Turn the org's identity provider on, off or enforced",
-        "description": "Sets `enabled` and `enforced`, each optional (D-P-57, D-P-58, D-P-61). Turning enforcement on needs a verified domain, a sign-in through the provider, and this session's own sign-in through it when the caller's domain is covered. It revokes the password sessions and personal access tokens of the covered users, except instance admins (D-P-58). A provider cannot be disabled while enforced. Owners only, session only (D-P-51).",
+        "description": "Sets `enabled` and `enforced`, each optional. Turning enforcement on needs a verified domain, a sign-in through the provider, and this session's own sign-in through it when the caller's domain is covered. It revokes the password sessions and personal access tokens of the covered users, except instance admins. A provider cannot be disabled while enforced. Owners only, session only.",
         "operationId": "patch_org_sso",
         "parameters": [
           {
@@ -8773,7 +8784,7 @@
           "orgs"
         ],
         "summary": "Add an email domain to the org's SSO",
-        "description": "Adds a pending domain (D-P-54). The domain is trimmed, lowercased and checked as a DNS name; a domain the server configuration owns is refused. Prove it with the TXT record of the response, then call the verify route. Up to 20 domains per org. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only.",
+        "description": "Adds a pending domain. The domain is trimmed, lowercased and checked as a DNS name; a domain the server configuration owns is refused. Prove it with the TXT record of the response, then call the verify route. Up to 20 domains per org. Needs the Teams add-on or an enterprise licence. Owners only, session only.",
         "operationId": "post_org_sso_domain",
         "parameters": [
           {
@@ -8881,7 +8892,7 @@
           "orgs"
         ],
         "summary": "Remove an email domain from the org's SSO",
-        "description": "Removes the domain, verified or not. The org stops routing its users through the provider. Owners only, session only (D-P-51).",
+        "description": "Removes the domain, verified or not. The org stops routing its users through the provider. Owners only, session only.",
         "operationId": "delete_org_sso_domain",
         "parameters": [
           {
@@ -8962,7 +8973,7 @@
           "orgs"
         ],
         "summary": "Verify an email domain with its DNS TXT record",
-        "description": "Looks up `_cetra-verify.<domain>` and verifies the domain when its value `cetra-verify=<token>` is there (D-P-54, D-P-64). An already verified domain answers 200 without a lookup. A domain another org holds moves to this org only when the holder's record is gone from the answer. At most 10 lookups per minute per org. A failed lookup answers 503. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only.",
+        "description": "Looks up `_cetra-verify.<domain>` and verifies the domain when its value `cetra-verify=<token>` is there. An already verified domain answers 200 without a lookup. A domain another org holds moves to this org only when the holder's record is gone from the answer. At most 10 lookups per minute per org. A failed lookup answers 503. Needs the Teams add-on or an enterprise licence. Owners only, session only.",
         "operationId": "post_org_sso_domain_verify",
         "parameters": [
           {
@@ -9070,7 +9081,7 @@
           "orgs"
         ],
         "summary": "Save the org's identity provider",
-        "description": "Creates or updates the org's one OIDC provider (D-P-52). The issuer's discovery document is loaded before anything is stored. The client secret is write-only: it is needed when creating, and when the issuer or client id changes. A new issuer deletes the org's identities. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only (D-P-51).",
+        "description": "Creates or updates the org's one OIDC provider. The issuer's discovery document is loaded before anything is stored. The client secret is write-only: it is needed when creating, and when the issuer or client id changes. A new issuer deletes the org's identities. Needs the Teams add-on or an enterprise licence. Owners only, session only.",
         "operationId": "put_org_sso_provider",
         "parameters": [
           {
@@ -9176,7 +9187,7 @@
           "orgs"
         ],
         "summary": "Remove the org's identity provider",
-        "description": "Turn enforcement off first (409 otherwise). The org's identities for the provider go with it. Owners only, session only (D-P-51).",
+        "description": "Turn enforcement off first (409 otherwise). The org's identities for the provider go with it. Owners only, session only.",
         "operationId": "delete_org_sso_provider",
         "parameters": [
           {
@@ -9257,7 +9268,7 @@
           "orgs"
         ],
         "summary": "Save the org's SAML identity provider",
-        "description": "Creates or updates the org's one SAML provider (D-SA-17, D-SA-18). Give exactly one source: `metadata_url` (an `https` URL, fetched now and refreshed daily), `metadata_xml` (pasted), or `idp_entity_id`, `sso_url` and `certificates` together. With none of them, only the SAML settings are saved. Changing the IdP entity ID needs `confirm_entity_id_change: true` and deletes the org's identities. The server's public URL must be `https` (D-SA-19). Needs the org SSO and SAML features (D-P-61). Owners only, session only (D-P-51).",
+        "description": "Creates or updates the org's one SAML provider. Give exactly one source: `metadata_url` (an `https` URL, fetched now and refreshed daily), `metadata_xml` (pasted), or `idp_entity_id`, `sso_url` and `certificates` together. With none of them, only the SAML settings are saved. Changing the IdP entity ID needs `confirm_entity_id_change: true` and deletes the org's identities. The server's public URL must be `https`. Needs the org SSO and SAML features. Owners only, session only.",
         "operationId": "put_org_saml_provider",
         "parameters": [
           {
@@ -9365,7 +9376,7 @@
           "orgs"
         ],
         "summary": "Read the org's usage by day",
-        "description": "Units, bytes and judge usage per UTC day, summed over the org's projects (D-P-42). `from` and `to` are inclusive days; the default is this month to today, and `to - from` is at most 365 days. Today's row counts flushed usage only, up to 10 seconds behind. Any org member.",
+        "description": "Units, bytes and judge usage per UTC day, summed over the org's projects. `from` and `to` are inclusive days; the default is this month to today, and `to - from` is at most 365 days. Today's row counts flushed usage only, up to 10 seconds behind. Any org member.",
         "operationId": "get_org_usage",
         "parameters": [
           {
@@ -9536,7 +9547,7 @@
           "projects"
         ],
         "summary": "Delete a project (org admins; session only)",
-        "description": "Answers 202; the project is gone from every route at once and its data is erased in the background. Needs a browser session: API keys and personal access tokens get 403 (D-P-70).",
+        "description": "Answers 202; the project is gone from every route at once and its data is erased in the background. Needs a browser session: API keys and personal access tokens get 403.",
         "operationId": "delete_project",
         "parameters": [
           {
@@ -9641,6 +9652,7 @@
           "projects"
         ],
         "summary": "Update a project",
+        "description": "A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error.",
         "operationId": "patch_project",
         "parameters": [
           {
@@ -9706,6 +9718,16 @@
           },
           "404": {
             "description": "The resource does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The request conflicts with the current state.",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -10033,7 +10055,7 @@
           {
             "name": "issue_id",
             "in": "query",
-            "description": "The issue counted, with its merge target and the issues merged into that target.\nExactly one of `issue_id` and `source_id`.",
+            "description": "The issue counted, with its merge target and the issues merged into that target. Exactly one of `issue_id` and `source_id`.",
             "required": false,
             "schema": {
               "type": "string",
@@ -12834,7 +12856,7 @@
           "assistant"
         ],
         "summary": "Get whether the caller can use the assistant",
-        "description": "Project members and above, with a session. Answers `usable` and, when it is false, the reason: `forbidden`, `restore_mode`, `disabled` or `no_connection` (D-AS-4, D-AS-16).",
+        "description": "Project members and above, with a session. Answers `usable` and, when it is false, the reason: `forbidden`, `restore_mode`, `disabled` or `no_connection`.",
         "operationId": "get_project_assistant",
         "parameters": [
           {
@@ -12912,7 +12934,7 @@
           "assistant"
         ],
         "summary": "List the caller's assistant conversations",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). The conversations, newest activity first, without their messages. Not paged: at most 100 per user and project.",
+        "description": "Project members and above, with a session; only the conversation's author. The conversations, newest activity first, without their messages. Not paged: at most 100 per user and project.",
         "operationId": "list_assistant_conversations",
         "parameters": [
           {
@@ -12988,7 +13010,7 @@
           "assistant"
         ],
         "summary": "Create an assistant conversation",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Takes no body. The conversation starts with an empty title.",
+        "description": "Project members and above, with a session; only the conversation's author. Takes no body. The conversation starts with an empty title.",
         "operationId": "post_assistant_conversation",
         "parameters": [
           {
@@ -13066,7 +13088,7 @@
           "assistant"
         ],
         "summary": "Get an assistant conversation",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). The conversation with its messages, oldest first. Any other id is 404.",
+        "description": "Project members and above, with a session; only the conversation's author. The conversation with its messages, oldest first. Any other id is 404.",
         "operationId": "get_assistant_conversation",
         "parameters": [
           {
@@ -13151,7 +13173,7 @@
           "assistant"
         ],
         "summary": "Delete an assistant conversation",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Deletes the conversation and its messages.",
+        "description": "Project members and above, with a session; only the conversation's author. Deletes the conversation and its messages.",
         "operationId": "delete_assistant_conversation",
         "parameters": [
           {
@@ -13229,7 +13251,7 @@
           "assistant"
         ],
         "summary": "Rename an assistant conversation",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Sets the title, 1 to 80 characters after trimming. The conversation keeps its place in the list.",
+        "description": "Project members and above, with a session; only the conversation's author. Sets the title, 1 to 80 characters after trimming. The conversation keeps its place in the list.",
         "operationId": "patch_assistant_conversation",
         "parameters": [
           {
@@ -13336,7 +13358,7 @@
           "assistant"
         ],
         "summary": "Rate an assistant message",
-        "description": "Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Sets the rating of an assistant message to `up` or `down`; `null` clears it. A user or tool message is `400`. Any other message is `404`.",
+        "description": "Project members and above, with a session; only the conversation's author. Sets the rating of an assistant message to `up` or `down`; `null` clears it. A user or tool message is `400`. Any other message is `404`.",
         "operationId": "put_assistant_feedback",
         "parameters": [
           {
@@ -13445,7 +13467,7 @@
           "assistant"
         ],
         "summary": "Stream an assistant turn",
-        "description": "Members and above, with a session (D-AS-4). Streams one turn (D-AS-9); aborting the request cancels it. Not units (D-AS-11).",
+        "description": "Members and above, with a session. Streams one turn; aborting the request cancels it. Not units.",
         "operationId": "post_assistant_turn",
         "parameters": [
           {
@@ -14555,7 +14577,7 @@
           "dashboards"
         ],
         "summary": "Get one widget's data",
-        "description": "Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). Spec 05 § Dashboard queries. The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
+        "description": "Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.",
         "operationId": "query_widget",
         "parameters": [
           {
@@ -14996,7 +15018,7 @@
           "datasets"
         ],
         "summary": "The latest experiments of several datasets, with score means",
-        "description": "Any project member, or an API key with `read`. For each dataset of `ids` in the project, its 10 newest visible experiments with result and error counts, and their numeric and boolean score means (D-J-26). Storage busy or slow answers without `scores` and with `scores_unavailable: true`.",
+        "description": "Any project member, or an API key with `read`. For each dataset of `ids` in the project, its 10 newest visible experiments with result and error counts, and their numeric and boolean score means. Storage busy or slow answers without `scores` and with `scores_unavailable: true`.",
         "operationId": "list_experiment_trends",
         "parameters": [
           {
@@ -15197,7 +15219,7 @@
           "datasets"
         ],
         "summary": "Create a dataset",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`.",
         "operationId": "post_dataset",
         "parameters": [
           {
@@ -15390,7 +15412,7 @@
           "datasets"
         ],
         "summary": "Delete a dataset",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Experiments keep their results; their dataset link is cleared.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Experiments keep their results; their dataset link is cleared.",
         "operationId": "delete_dataset",
         "parameters": [
           {
@@ -15463,7 +15485,7 @@
           "datasets"
         ],
         "summary": "Update a dataset",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Setting a schema validates every live item first; up to 20 failures are listed (D-J-2).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Setting a schema validates every live item first; up to 20 failures are listed.",
         "operationId": "patch_dataset",
         "parameters": [
           {
@@ -15701,7 +15723,7 @@
           "datasets"
         ],
         "summary": "Import items from a CSV or JSONL file",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-6). Creates one new version from the valid rows. A file with no valid row writes nothing; the error lists the rejected rows.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version from the valid rows. A file with no valid row writes nothing; the error lists the rejected rows.",
         "operationId": "post_dataset_import",
         "parameters": [
           {
@@ -15865,7 +15887,7 @@
           "datasets"
         ],
         "summary": "Preview the head of an import file",
-        "description": "Any project reader. Shows the columns and the first rows of a CSV or JSONL file and writes nothing (D-J-6).",
+        "description": "Any project reader. Shows the columns and the first rows of a CSV or JSONL file and writes nothing.",
         "operationId": "post_dataset_import_preview",
         "parameters": [
           {
@@ -16125,7 +16147,7 @@
           "datasets"
         ],
         "summary": "Add items",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version. A batch with any failing item writes nothing; the error lists the failing items.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version. A batch with any failing item writes nothing; the error lists the failing items.",
         "operationId": "post_dataset_items",
         "parameters": [
           {
@@ -16245,7 +16267,7 @@
           "datasets"
         ],
         "summary": "Edit items in one batch",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-23). Creates one new version holding every item that changes; items that change nothing are left out. A batch with any failing item writes nothing; the error lists the failing items.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version holding every item that changes; items that change nothing are left out. A batch with any failing item writes nothing; the error lists the failing items.",
         "operationId": "patch_dataset_items",
         "parameters": [
           {
@@ -16357,7 +16379,7 @@
           "datasets"
         ],
         "summary": "Delete items in one batch",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-23). Creates one new version in which the listed items are gone; older versions still hold them.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version in which the listed items are gone; older versions still hold them.",
         "operationId": "post_dataset_items_delete",
         "parameters": [
           {
@@ -16469,7 +16491,7 @@
           "datasets"
         ],
         "summary": "Add an item copied from a trace or a span",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-8). Creates one new version holding one item copied from the trace root or from `span_id`; the request's fields replace the copied values. A trace that a pending deletion covers answers 404 and writes nothing (D-J-9).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version holding one item copied from the trace root or from `span_id`; the request's fields replace the copied values. A trace that a pending deletion covers answers 404 and writes nothing.",
         "operationId": "post_dataset_item_from_trace",
         "parameters": [
           {
@@ -16591,7 +16613,7 @@
           "datasets"
         ],
         "summary": "Add items from several traces",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-25). Copies 1 to 100 traces as `from-trace` does, in one new version. A trace that cannot be copied is listed in `skipped`; no copyable trace is a 400.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Copies 1 to 100 traces as `from-trace` does, in one new version. A trace that cannot be copied is listed in `skipped`; no copyable trace is a 400.",
         "operationId": "post_dataset_items_from_traces",
         "parameters": [
           {
@@ -16833,7 +16855,7 @@
           "datasets"
         ],
         "summary": "Delete an item",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version in which the item is gone; older versions still hold it.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version in which the item is gone; older versions still hold it.",
         "operationId": "delete_dataset_item",
         "parameters": [
           {
@@ -16933,7 +16955,7 @@
           "datasets"
         ],
         "summary": "Edit an item",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version. An edit that changes nothing creates none and answers the item as it is (D-J-3).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version. An edit that changes nothing creates none and answers the item as it is.",
         "operationId": "patch_dataset_item",
         "parameters": [
           {
@@ -17055,7 +17077,7 @@
           "datasets"
         ],
         "summary": "Restore the items of an earlier version",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-24). Creates one new version whose live items are those of the given earlier version. A version that changes nothing is a 400 on `version` and writes nothing.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version whose live items are those of the given earlier version. A version that changes nothing is a 400 on `version` and writes nothing.",
         "operationId": "restore_dataset",
         "parameters": [
           {
@@ -17288,7 +17310,7 @@
           "datasets"
         ],
         "summary": "List the items a version changed",
-        "description": "Any project member, or an API key with `read`. The items the version added, edited or deleted, each with its revision before and after, paged by item id (D-J-24). A version outside 1 to the current one is 404.",
+        "description": "Any project member, or an API key with `read`. The items the version added, edited or deleted, each with its revision before and after, paged by item id. A version outside 1 to the current one is 404.",
         "operationId": "list_dataset_version_changes",
         "parameters": [
           {
@@ -18343,7 +18365,7 @@
           "evaluation"
         ],
         "summary": "Get evaluator stats",
-        "description": "Any project member can read. Jobs, costs, latencies and scores cover the last 7 UTC days (finished jobs are kept 7 days). `experiments_with_score` lists experiments that have a score named like the evaluator's output score in the last 30 days (D-I-48). Not cached.",
+        "description": "Any project member can read. Jobs, costs, latencies and scores cover the last 7 UTC days (finished jobs are kept 7 days). `experiments_with_score` lists experiments that have a score named like the evaluator's output score in the last 30 days. Not cached.",
         "operationId": "get_evaluator_stats",
         "parameters": [
           {
@@ -19180,7 +19202,7 @@
           "experiments"
         ],
         "summary": "Create an experiment",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Pins the dataset's version and copies its items into the first page of the answer; the SDK pages the rest from the items list.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Pins the dataset's version and copies its items into the first page of the answer; the SDK pages the rest from the items list.",
         "operationId": "post_experiment",
         "parameters": [
           {
@@ -19283,7 +19305,7 @@
           "experiments"
         ],
         "summary": "Compare experiments",
-        "description": "Project members, a `read` personal access token or a `read` key (D-J-5). Two to four experiments of one dataset, the first the baseline: their summaries, the deltas of each candidate to the baseline, and one page of items with a cell per experiment.",
+        "description": "Project members, a `read` personal access token or a `read` key. Two to four experiments of one dataset, the first the baseline: their summaries, the deltas of each candidate to the baseline, and one page of items with a cell per experiment.",
         "operationId": "compare_experiments",
         "parameters": [
           {
@@ -19636,7 +19658,7 @@
           "experiments"
         ],
         "summary": "Delete an experiment",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Deletes the experiment and its results; the traces and scores in storage stay.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Deletes the experiment and its results; the traces and scores in storage stay.",
         "operationId": "delete_experiment",
         "parameters": [
           {
@@ -19712,7 +19734,7 @@
           "experiments"
         ],
         "summary": "Finish an experiment",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`.",
         "operationId": "post_experiment_finish",
         "parameters": [
           {
@@ -19825,7 +19847,7 @@
           "experiments"
         ],
         "summary": "Post results",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`.",
         "operationId": "post_experiment_results",
         "parameters": [
           {
@@ -20222,7 +20244,7 @@
           "issues"
         ],
         "summary": "List issue sources",
-        "description": "Any project member can read. `org_active_sources` counts the enabled sources of the whole org for the plan's active-source limit (D-IC-13).",
+        "description": "Any project member can read. `org_active_sources` counts the enabled sources of the whole org for the plan's active-source limit.",
         "operationId": "list_issue_sources",
         "parameters": [
           {
@@ -20516,7 +20538,7 @@
           "issues"
         ],
         "summary": "Delete an issue source",
-        "description": "Project members and above. API keys cannot call it. The source's issues and their events are deleted with it; the occurrence scores stay (D-IC-3).",
+        "description": "Project members and above. API keys cannot call it. The source's issues and their events are deleted with it; the occurrence scores stay.",
         "operationId": "delete_issue_source",
         "parameters": [
           {
@@ -20961,7 +20983,7 @@
           {
             "name": "from",
             "in": "query",
-            "description": "Start of the period for `count` and `users`, inclusive. RFC 3339 or epoch milliseconds.\nDefault 24 hours before `to`.",
+            "description": "Start of the period for `count` and `users`, inclusive. RFC 3339 or epoch milliseconds. Default 24 hours before `to`.",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/TimeParam"
@@ -20970,7 +20992,7 @@
           {
             "name": "to",
             "in": "query",
-            "description": "End of the period for `count` and `users`, exclusive. RFC 3339 or epoch milliseconds.\nDefault now.",
+            "description": "End of the period for `count` and `users`, exclusive. RFC 3339 or epoch milliseconds. Default now.",
             "required": false,
             "schema": {
               "$ref": "#/components/schemas/TimeParam"
@@ -21324,7 +21346,7 @@
           "issues"
         ],
         "summary": "Add an issue's occurrences to a dataset",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-IC-22). Copies the most recent occurrence traces of the issue and of the issues merged into it, one item per trace and up to `limit` (default and maximum 100), into the dataset as one new version, as `items/from-traces` does. An occurrence with an error span uses that span, else the trace root. Items get the metadata `cetra.issue_id`. A trace that cannot be copied is listed in `skipped`; no occurrence in the data window or no copyable trace is a 400.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Copies the most recent occurrence traces of the issue and of the issues merged into it, one item per trace and up to `limit` (default and maximum 100), into the dataset as one new version, as `items/from-traces` does. An occurrence with an error span uses that span, else the trace root. Items get the metadata `cetra.issue_id`. A trace that cannot be copied is listed in `skipped`; no occurrence in the data window or no copyable trace is a 400.",
         "operationId": "post_issue_dataset_items",
         "parameters": [
           {
@@ -21789,7 +21811,7 @@
           "issues"
         ],
         "summary": "Send an issue's occurrences to an annotation queue",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-IC-30). Adds the targets of the most recent occurrences of the issue and of the issues merged into it (the issue and its 7 busiest merged issues over the last 14 days, newest first) to the annotation queue `queue`, up to `limit` targets (default 100, at most 1 000), through the same path as `POST …/annotation-queues/{id}/items`. A trace queue gets each occurrence's trace, a span queue its span, a session queue its session; each target once. An occurrence without that target is listed in `skipped`, its `index` being its position among the occurrences read newest first; so is a target that is unknown, hidden by the data window, an evaluation trace or blocked by a deletion. A target already in the queue counts as `existing`. The answer is 201 whatever the counts. 400 on `limit`, or on `issue` when the issue has no occurrence in the data window; 404 for a missing issue or queue; a queue that would pass 100 000 items is 422 and nothing is added.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Adds the targets of the most recent occurrences of the issue and of the issues merged into it (the issue and its 7 busiest merged issues over the last 14 days, newest first) to the annotation queue `queue`, up to `limit` targets (default 100, at most 1 000), through the same path as `POST …/annotation-queues/{id}/items`. A trace queue gets each occurrence's trace, a span queue its span, a session queue its session; each target once. An occurrence without that target is listed in `skipped`, its `index` being its position among the occurrences read newest first; so is a target that is unknown, hidden by the data window, an evaluation trace or blocked by a deletion. A target already in the queue counts as `existing`. The answer is 201 whatever the counts. 400 on `limit`, or on `issue` when the issue has no occurrence in the data window; 404 for a missing issue or queue; a queue that would pass 100 000 items is 422 and nothing is added.",
         "operationId": "post_issue_queue_items",
         "parameters": [
           {
@@ -22877,7 +22899,7 @@
           "evaluation"
         ],
         "summary": "List online rules",
-        "description": "Any project member can read. `org_enabled_rules` counts the enabled rules of the whole org (D-I-32).",
+        "description": "Any project member can read. `org_enabled_rules` counts the enabled rules of the whole org.",
         "operationId": "list_online_rules",
         "parameters": [
           {
@@ -23080,7 +23102,7 @@
           "evaluation"
         ],
         "summary": "Count what a rule's filter matches",
-        "description": "Project members and above. API keys cannot call it. Counts the traces or spans the filter matches in the window (default: the last 24 hours, at most 30 days), at most 10 000, leaving out evaluation and experiment traces whatever the filter says (D-I-9).",
+        "description": "Project members and above. API keys cannot call it. Counts the traces or spans the filter matches in the window (default: the last 24 hours, at most 30 days), at most 10 000, leaving out evaluation and experiment traces whatever the filter says.",
         "operationId": "post_online_rule_preview",
         "parameters": [
           {
@@ -23193,7 +23215,7 @@
           "evaluation"
         ],
         "summary": "Get online rule stats",
-        "description": "Any project member can read. Jobs and scores cover the last 24 hours, per hour: the finished jobs (`done`, `failed`, `skipped`) by finished time, and the live scores of each rule read with its evaluator's current output type (D-I-50). One entry per rule, none left out. Not cached.",
+        "description": "Any project member can read. Jobs and scores cover the last 24 hours, per hour: the finished jobs (`done`, `failed`, `skipped`) by finished time, and the live scores of each rule read with its evaluator's current output type. One entry per rule, none left out. Not cached.",
         "operationId": "get_online_rule_stats",
         "parameters": [
           {
@@ -23675,7 +23697,7 @@
           "evaluation"
         ],
         "summary": "Start an online rule backfill",
-        "description": "Project members and above. API keys cannot call it. Starts a backfill: up to `max_targets` targets of the window, newest first, are sampled and queued at the lowest priority, skipping targets the rule already scored. 409 when the rule is disabled or paused, or already has a running backfill (D-I-25).",
+        "description": "Project members and above. API keys cannot call it. Starts a backfill: up to `max_targets` targets of the window, newest first, are sampled and queued at the lowest priority, skipping targets the rule already scored. 409 when the rule is disabled or paused, or already has a running backfill.",
         "operationId": "post_backfill",
         "parameters": [
           {
@@ -23788,7 +23810,7 @@
           "evaluation"
         ],
         "summary": "Estimate an online rule backfill",
-        "description": "Project members and above. API keys cannot call it. Counts the rule's targets in the window (at most `max_targets`, newest first, evaluation and experiment traces left out), how many the sample rate keeps, and, for an LLM judge, the tokens and cost they would use. Targets the rule already scored are counted; the run skips them (D-I-38, D-I-40).",
+        "description": "Project members and above. API keys cannot call it. Counts the rule's targets in the window (at most `max_targets`, newest first, evaluation and experiment traces left out), how many the sample rate keeps, and, for an LLM judge, the tokens and cost they would use. Targets the rule already scored are counted; the run skips them.",
         "operationId": "post_backfill_estimate",
         "parameters": [
           {
@@ -24188,7 +24210,7 @@
           "prompts"
         ],
         "summary": "Set the prompt settings",
-        "description": "Project admins (D-V-10).",
+        "description": "Project admins.",
         "operationId": "put_prompt_settings",
         "parameters": [
           {
@@ -24418,7 +24440,7 @@
           "prompts"
         ],
         "summary": "Create a prompt",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.",
         "operationId": "post_prompt",
         "parameters": [
           {
@@ -24611,7 +24633,7 @@
           "prompts"
         ],
         "summary": "Delete a prompt",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.",
         "operationId": "delete_prompt",
         "parameters": [
           {
@@ -24684,7 +24706,7 @@
           "prompts"
         ],
         "summary": "Update a prompt",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Changes the description and the tags. The name, the type and the versions never change.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Changes the description and the tags. The name, the type and the versions never change.",
         "operationId": "patch_prompt",
         "parameters": [
           {
@@ -24907,7 +24929,7 @@
           "prompts"
         ],
         "summary": "Move a label",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Points the label at the version, creating it when it is new; a protected label needs a project admin or a `write` key (D-V-10). `latest` is computed and cannot be set.",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Points the label at the version, creating it when it is new; a protected label needs a project admin or a `write` key. `latest` is computed and cannot be set.",
         "operationId": "put_prompt_label",
         "parameters": [
           {
@@ -25036,7 +25058,7 @@
           "prompts"
         ],
         "summary": "Remove a label",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). The versions stay; a protected label needs a project admin or a `write` key (D-V-10).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. The versions stay; a protected label needs a project admin or a `write` key.",
         "operationId": "delete_prompt_label",
         "parameters": [
           {
@@ -25130,7 +25152,7 @@
           "prompts"
         ],
         "summary": "Get per-version prompt metrics",
-        "description": "Any project member, or an API key with `read`. Default window: the last 7 days; at most 90 days (D-V-17).",
+        "description": "Any project member, or an API key with `read`. Default window: the last 7 days; at most 90 days.",
         "operationId": "get_prompt_metrics",
         "parameters": [
           {
@@ -25269,7 +25291,7 @@
           "prompts"
         ],
         "summary": "Resolve a prompt to a version",
-        "description": "Any project member, or an API key with `read`. Answers the version that a label (default `production`), `latest` or `version` points at (D-V-9). The answer carries a strong `ETag`; a request whose `If-None-Match` matches gets `304` (D-V-12). The tag covers the whole body, including the computed `latest` label, so it changes when a newer version is saved.",
+        "description": "Any project member, or an API key with `read`. Answers the version that a label (default `production`), `latest` or `version` points at. The answer carries a strong `ETag`; a request whose `If-None-Match` matches gets `304`. The tag covers the whole body, including the computed `latest` label, so it changes when a newer version is saved.",
         "operationId": "get_prompt_resolve",
         "parameters": [
           {
@@ -25492,7 +25514,7 @@
           "prompts"
         ],
         "summary": "Create a version",
-        "description": "Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).",
+        "description": "Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.",
         "operationId": "post_prompt_version",
         "parameters": [
           {
@@ -26255,6 +26277,7 @@
           "schema"
         ],
         "summary": "Get the schema",
+        "description": "Returns the logical views, columns, and functions available to the filter language and SQL console.",
         "operationId": "get_schema",
         "parameters": [
           {
@@ -26736,6 +26759,7 @@
           "scores"
         ],
         "summary": "List scores",
+        "description": "Lists scores in the project, filtered by target, name, source, experiment, time range, or filter expression.",
         "operationId": "list_scores",
         "parameters": [
           {
@@ -26824,7 +26848,7 @@
           {
             "name": "queue_id",
             "in": "query",
-            "description": "Only scores written from this annotation queue (D-AQ-6).",
+            "description": "Only scores written from this annotation queue.",
             "required": false,
             "schema": {
               "type": "string",
@@ -27191,7 +27215,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the `sessions` view (spec 05).",
+            "description": "Filter DSL expression over the `sessions` view.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27255,7 +27279,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -27264,7 +27288,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -27506,7 +27530,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the `spans` view (spec 05).",
+            "description": "Filter DSL expression over the `spans` view.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27515,7 +27539,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39).",
+            "description": "Full-text search. At most 1,024 bytes.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27579,7 +27603,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include spans from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include spans from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -27588,7 +27612,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment spans. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment spans. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -27685,7 +27709,7 @@
           "sql"
         ],
         "summary": "Run a SQL query",
-        "description": "Runs one read-only statement over the project's `spans`, `traces`, `sessions` and `scores` views (spec 05 § SQL console). `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.",
+        "description": "Runs one read-only statement over the project's `traces`, `spans`, `sessions`, `scores`, `experiment_items`, and `dataset_items` views. `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.",
         "operationId": "run_sql",
         "parameters": [
           {
@@ -27849,7 +27873,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the `traces` view (spec 05).",
+            "description": "Filter DSL expression over the `traces` view.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27858,7 +27882,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39).",
+            "description": "Full-text search. At most 1,024 bytes.",
             "required": false,
             "schema": {
               "type": "string"
@@ -27922,7 +27946,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -27931,7 +27955,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28043,7 +28067,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the light columns of the `traces` view (spec 05).",
+            "description": "Filter DSL expression over the light columns of the `traces` view.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28052,7 +28076,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Full-text search (spec 05 § Full-text search). A trace is sent once a span of it that\narrives while the stream is open matches, then on every update (D-C-5, D-G-33). At most\n1,024 bytes (D-G-39).",
+            "description": "Full-text search. A trace is sent once a span of it that\narrives while the stream is open matches, then on every update. At most\n1,024 bytes.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28061,7 +28085,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28070,7 +28094,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28182,7 +28206,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the `traces` view (spec 05).",
+            "description": "Filter DSL expression over the `traces` view.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28191,7 +28215,7 @@
           {
             "name": "search",
             "in": "query",
-            "description": "Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39).",
+            "description": "Full-text search. At most 1,024 bytes.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28218,7 +28242,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28227,7 +28251,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28445,6 +28469,7 @@
           "spans"
         ],
         "summary": "Get a span",
+        "description": "Returns one span by trace and span ID, including its normalized input, output, messages, attributes, events, and links.",
         "operationId": "get_span",
         "parameters": [
           {
@@ -28672,7 +28697,7 @@
           {
             "name": "filter",
             "in": "query",
-            "description": "Filter DSL expression over the `traces` view, applied before grouping (spec 05).",
+            "description": "Filter DSL expression over the `traces` view, applied before grouping.",
             "required": false,
             "schema": {
               "type": "string"
@@ -28736,7 +28761,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28745,7 +28770,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28884,7 +28909,7 @@
           {
             "name": "include_eval",
             "in": "query",
-            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions.",
+            "description": "Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -28893,7 +28918,7 @@
           {
             "name": "include_experiments",
             "in": "query",
-            "description": "Include experiment traces. Default false. Spec 05 § Default exclusions.",
+            "description": "Include experiment traces. Default false.",
             "required": false,
             "schema": {
               "type": "boolean"
@@ -29107,7 +29132,7 @@
           "ingest"
         ],
         "summary": "Send a coding agent's session context",
-        "description": "Called by `cetra agents hook`. Needs an `sk` key with the `ingest` scope. Later spans of the session carry the repository, branch and person (D-CA-9).",
+        "description": "Called by `cetra agents hook`. Needs an `sk` key with the `ingest` scope. Later spans of the session carry the repository, branch and person.",
         "operationId": "post_agent_context",
         "requestBody": {
           "content": {
@@ -29396,7 +29421,7 @@
           },
           "renew_url": {
             "type": "string",
-            "description": "Where to buy or renew a licence (D-P-74). Omitted when `entitlements.upgrade_url` is set."
+            "description": "Where to buy or renew a licence. Omitted when `entitlements.upgrade_url` is set."
           },
           "source": {
             "$ref": "#/components/schemas/LicenseKeySource",
@@ -29578,7 +29603,7 @@
       },
       "AgentContextBody": {
         "type": "object",
-        "description": "A coding agent's session context, sent by `cetra agents hook` (D-CA-9).",
+        "description": "A coding agent's session context, sent by `cetra agents hook`.",
         "required": [
           "agent",
           "session_id"
@@ -29636,7 +29661,7 @@
       },
       "AlertCondition": {
         "type": "object",
-        "description": "What a rule measures and when it breaches (D-K-2).\n\nFields that do not apply to `metric` must be absent. A stored or returned\ncondition always has its defaults filled in.",
+        "description": "What a rule measures and when it breaches.\n\nFields that do not apply to `metric` must be absent. A stored or returned\ncondition always has its defaults filled in.",
         "required": [
           "metric",
           "window",
@@ -29864,7 +29889,7 @@
       },
       "AlertMetric": {
         "type": "string",
-        "description": "What a rule measures (D-K-2).",
+        "description": "What a rule measures.",
         "enum": [
           "error_rate",
           "cost",
@@ -29875,7 +29900,7 @@
       },
       "AlertRule": {
         "type": "object",
-        "description": "One alert rule (D-K-2, D-K-4).",
+        "description": "One alert rule.",
         "required": [
           "id",
           "name",
@@ -29989,7 +30014,7 @@
       },
       "AlertState": {
         "type": "string",
-        "description": "Where a rule stands (D-K-4).",
+        "description": "Where a rule stands.",
         "enum": [
           "ok",
           "firing",
@@ -29998,7 +30023,7 @@
       },
       "AlertWindow": {
         "type": "string",
-        "description": "Sliding window length (D-K-3).",
+        "description": "Sliding window length.",
         "enum": [
           "1m",
           "5m",
@@ -30025,7 +30050,7 @@
           },
           "project": {
             "type": "string",
-            "description": "The page's project, as in the URL (slug or id). Resolved by the server, never stored."
+            "description": "The page's project, as in the URL (slug or id), or a project's id alone. Resolved by the server, never stored."
           },
           "properties": {
             "type": "object",
@@ -30351,7 +30376,7 @@
       },
       "AssistantConversation": {
         "type": "object",
-        "description": "A conversation in the list (D-AS-10).",
+        "description": "A conversation in the list.",
         "required": [
           "id",
           "title",
@@ -30507,7 +30532,7 @@
         "properties": {
           "context": {
             "type": "object",
-            "description": "The page context sent with a user message (D-AS-14)."
+            "description": "The page context sent with a user message."
           },
           "created_at": {
             "type": "string",
@@ -30632,7 +30657,7 @@
               },
               "result": {
                 "type": "object",
-                "description": "The tool's answer; omitted once stubbed (D-AS-12)."
+                "description": "The tool's answer; omitted once stubbed."
               },
               "rows": {
                 "type": "integer",
@@ -30648,7 +30673,7 @@
               },
               "stubbed": {
                 "type": "boolean",
-                "description": "Whether the answer was replaced by a stub (D-AS-12)."
+                "description": "Whether the answer was replaced by a stub."
               },
               "type": {
                 "type": "string",
@@ -30689,7 +30714,7 @@
             }
           }
         ],
-        "description": "One part of a message (spec 04 § Assistant)."
+        "description": "One part of a message."
       },
       "AssistantRole": {
         "type": "string",
@@ -30702,7 +30727,7 @@
       },
       "AssistantSettings": {
         "type": "object",
-        "description": "The org's assistant setting (D-AS-3).",
+        "description": "The org's assistant setting.",
         "required": [
           "enabled"
         ],
@@ -30740,11 +30765,11 @@
           },
           "base_url": {
             "type": "string",
-            "description": "The connection's base URL, when `usable` and set: it tells OpenAI from an\nOpenAI-compatible server (D-I-51)."
+            "description": "The connection's base URL, when `usable` and set: it tells OpenAI from an\nOpenAI-compatible server."
           },
           "connection_name": {
             "type": "string",
-            "description": "The connection's name, when `usable`, for the panel's notice (D-AS-18)."
+            "description": "The connection's name, when `usable`, for the panel's notice."
           },
           "model": {
             "type": "string",
@@ -30789,11 +30814,11 @@
         "properties": {
           "context": {
             "type": "object",
-            "description": "The page context (D-AS-14): a JSON object with a string `page` (1–64 characters), at most\n8 KiB as compact JSON."
+            "description": "The page context: a JSON object with a string `page` (1–64 characters), at most\n8 KiB as compact JSON."
           },
           "message": {
             "type": "string",
-            "description": "1–16,384 bytes after trimming (D-AS-15)."
+            "description": "1–16,384 bytes after trimming."
           }
         },
         "additionalProperties": false
@@ -30988,7 +31013,7 @@
       },
       "AuditStream": {
         "type": "object",
-        "description": "The SIEM stream destination of an org or of the instance (track EA M4, D-EA-11). The URL,\nthe signing secret and the header value are never returned. An absent optional field is\nomitted, never `null` (spec 09).",
+        "description": "The SIEM stream destination of an org or of the instance. The URL,\nthe signing secret and the header value are never returned. An absent optional field is\nomitted, never `null`.",
         "required": [
           "url_host",
           "enabled",
@@ -31067,7 +31092,7 @@
       },
       "AuthConfig": {
         "type": "object",
-        "description": "Login methods the UI should offer.\n\n`GET /api/auth/config`. Spec 08 § Sign-up policy and spec 09 § Auth.",
+        "description": "Login methods the UI should offer.\n\n`GET /api/auth/config`.",
         "required": [
           "setup_required",
           "password_enabled",
@@ -31082,7 +31107,7 @@
         "properties": {
           "analytics": {
             "type": "boolean",
-            "description": "Product analytics are on: the UI sends its catalog events to\n`POST /api/v1/analytics/events` (track TL M6, D-TL-14). True only when the PostHog sink\nruns (`[analytics]` set, not restore mode); self-hosted installs send no events."
+            "description": "Product analytics are on: the UI sends its catalog events to\n`POST /api/v1/analytics/events`. True only when the PostHog sink\nruns (`[analytics]` set, not restore mode); self-hosted installs send no events."
           },
           "email_verification_required": {
             "type": "boolean",
@@ -31090,7 +31115,7 @@
           },
           "org_create_allowed": {
             "type": "boolean",
-            "description": "Users may create orgs (D-P-31)."
+            "description": "Users may create orgs."
           },
           "org_create_url": {
             "type": "string",
@@ -31098,7 +31123,7 @@
           },
           "password_enabled": {
             "type": "boolean",
-            "description": "Password login is enabled for everyone. False when `CETRA_AUTH_DISABLE_PASSWORD` is\nset; instance admins then still sign in with a password at `/login?password=1` (D-S-4)."
+            "description": "Password login is enabled for everyone. False when `CETRA_AUTH_DISABLE_PASSWORD` is\nset; instance admins then still sign in with a password at `/login?password=1`."
           },
           "providers": {
             "type": "array",
@@ -31121,13 +31146,13 @@
           },
           "sso_discovery": {
             "type": "boolean",
-            "description": "The login page asks for the email first: some domain signs in through an org's\nprovider (D-P-60)."
+            "description": "The login page asks for the email first: some domain signs in through an org's\nprovider."
           }
         }
       },
       "AuthProvider": {
         "type": "object",
-        "description": "One OAuth or OIDC provider the UI can start a login with.\n\nSpec 08 § OAuth / OIDC. `id` matches `identities.provider`.",
+        "description": "One OAuth or OIDC provider the UI can start a login with.\n\n`id` matches `identities.provider`.",
         "required": [
           "id",
           "display_name"
@@ -31145,7 +31170,7 @@
       },
       "Backfill": {
         "type": "object",
-        "description": "A backfill of one online rule (D-I-25).",
+        "description": "A backfill of one online rule.",
         "required": [
           "id",
           "rule_id",
@@ -31229,7 +31254,7 @@
       },
       "BackfillEstimate": {
         "type": "object",
-        "description": "What a backfill would read and cost (D-I-42). The estimate is an upper bound: it does not\nsubtract targets the rule already scored.",
+        "description": "What a backfill would read and cost. The estimate is an upper bound: it does not\nsubtract targets the rule already scored.",
         "required": [
           "matched",
           "capped",
@@ -31309,7 +31334,7 @@
       },
       "BackfillStatus": {
         "type": "string",
-        "description": "Where a backfill stands (D-I-39).",
+        "description": "Where a backfill stands.",
         "enum": [
           "running",
           "done",
@@ -31333,7 +31358,7 @@
               "string",
               "null"
             ],
-            "description": "MIME type, when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "MIME type, when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "modality": {
             "oneOf": [
@@ -31344,14 +31369,14 @@
                 "type": "null"
               }
             ],
-            "description": "Media kind, when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Media kind, when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "transcript": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "type": {
             "type": "string",
@@ -31465,7 +31490,7 @@
       },
       "ChannelKind": {
         "type": "string",
-        "description": "A notification channel's kind (D-K-6).",
+        "description": "A notification channel's kind.",
         "enum": [
           "slack",
           "webhook",
@@ -31558,7 +31583,7 @@
       },
       "ColumnSchema": {
         "type": "object",
-        "description": "One column of a logical view.\n\nSpec 05 § Logical views.",
+        "description": "One column of a logical view.",
         "required": [
           "name",
           "column_type",
@@ -31586,7 +31611,7 @@
       },
       "ColumnType": {
         "type": "string",
-        "description": "Column type the filter UI understands.\n\nSpec 05 § Logical views.",
+        "description": "Column type the filter UI understands.",
         "enum": [
           "string",
           "integer",
@@ -31683,7 +31708,7 @@
             "items": {
               "$ref": "#/components/schemas/CompareCell"
             },
-            "description": "One cell per experiment that has a result for the item, in request order. Match cells by\n`experiment_id`, never by position (D-J-13)."
+            "description": "One cell per experiment that has a result for the item, in request order. Match cells by\n`experiment_id`, never by position."
           },
           "dataset_item_id": {
             "type": "string",
@@ -31748,7 +31773,7 @@
       },
       "Convention": {
         "type": "string",
-        "description": "An instrumentation convention detected on a span.\n\nSpec 01 `conventions` and spec 02 § Convention detection.",
+        "description": "An instrumentation convention detected on a span.",
         "enum": [
           "cetra",
           "genai",
@@ -31763,7 +31788,7 @@
       },
       "CostSource": {
         "type": "string",
-        "description": "Where a span's cost came from.\n\nSpec 01 `cost_source`.",
+        "description": "Where a span's cost came from.",
         "enum": [
           "computed",
           "reported",
@@ -31899,7 +31924,7 @@
       },
       "CreateBackfillRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/online-rules/{id}/backfills` body, and the body of its\n`estimate` operation (D-I-38, D-I-42). Absent `sample_rate` takes the rule's rate.",
+        "description": "`POST /api/v1/projects/{project}/online-rules/{id}/backfills` body, and the body of its\n`estimate` operation. Absent `sample_rate` takes the rule's rate.",
         "required": [
           "from",
           "to",
@@ -31913,13 +31938,13 @@
           "max_targets": {
             "type": "integer",
             "format": "int32",
-            "description": "Most targets the backfill reads, 1 to 10 000 (D-I-25).",
+            "description": "Most targets the backfill reads, 1 to 10 000.",
             "minimum": 0
           },
           "sample_rate": {
             "type": "number",
             "format": "double",
-            "description": "Sample rate, above 0 and at most 1. Omitted: the rule's sample rate (D-I-40)."
+            "description": "Sample rate, above 0 and at most 1. Omitted: the rule's sample rate."
           },
           "to": {
             "$ref": "#/components/schemas/TimeParam",
@@ -32204,7 +32229,7 @@
       },
       "CreateInternalOrgRequest": {
         "type": "object",
-        "description": "`POST /api/internal/v1/orgs` (D-P-29).",
+        "description": "`POST /api/internal/v1/orgs`.",
         "required": [
           "id",
           "name",
@@ -32248,7 +32273,7 @@
       },
       "CreateIssueSourceRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/issue-sources` body. Absent optional fields take their defaults.\n\nOptional fields refuse `null` (spec 09 § Conventions).",
+        "description": "`POST /api/v1/projects/{project}/issue-sources` body. Absent optional fields take their defaults.\n\nOptional fields refuse `null`.",
         "required": [
           "name",
           "kind"
@@ -32269,7 +32294,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Channels notified of new and regressed issues, at most 10 channels of this project.\nDefault none."
+            "description": "Channels notified of new and regressed issues, at most 10 channels of this project. Default none."
           },
           "chat_connection_id": {
             "type": "string",
@@ -32404,7 +32429,7 @@
       },
       "CreateOnlineRuleRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/online-rules` body. Absent optional fields take their defaults.\n\nOptional fields refuse `null` (spec 09 § Conventions). Its `Debug` is derived: a rule holds\nconfiguration only, no payload or secret.",
+        "description": "`POST /api/v1/projects/{project}/online-rules` body. Absent optional fields take their defaults.\n\nOptional fields refuse `null`. Its `Debug` is derived: a rule holds\nconfiguration only, no payload or secret.",
         "required": [
           "name",
           "evaluator_id",
@@ -32471,6 +32496,10 @@
             "type": "string",
             "description": "Display name. Trimmed to 1–100 characters."
           },
+          "project_name": {
+            "type": "string",
+            "description": "Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from\nit. Absent names it \"Default\", slug `default`."
+          },
           "slug": {
             "type": "string",
             "description": "URL slug. Absent derives one from the name."
@@ -32534,7 +32563,7 @@
       },
       "CreatePromptRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/prompts` body (D-V-2, D-V-5 to D-V-7).",
+        "description": "`POST /api/v1/projects/{project}/prompts` body.",
         "required": [
           "name",
           "type",
@@ -32583,7 +32612,7 @@
       },
       "CreateSavedView": {
         "type": "object",
-        "description": "Body of `POST /api/v1/projects/{project}/saved-views`.\n\nSpec 09 § Observability data.",
+        "description": "Body of `POST /api/v1/projects/{project}/saved-views`.",
         "required": [
           "kind",
           "name",
@@ -32592,7 +32621,7 @@
         "properties": {
           "is_default": {
             "type": "boolean",
-            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope (D-H-6). Default false."
+            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope. Default false."
           },
           "kind": {
             "$ref": "#/components/schemas/SavedViewKind",
@@ -32608,7 +32637,7 @@
           },
           "state": {
             "type": "object",
-            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7)."
+            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL."
           }
         },
         "additionalProperties": false
@@ -32673,7 +32702,7 @@
       },
       "CreateVersionRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/prompts/{prompt}/versions` body (D-V-7).",
+        "description": "`POST /api/v1/projects/{project}/prompts/{prompt}/versions` body.",
         "required": [
           "template"
         ],
@@ -32691,7 +32720,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Labels to move to the new version. Protected labels need a project admin or a `write`\nkey (D-V-10)."
+            "description": "Labels to move to the new version. Protected labels need a project admin or a `write`\nkey."
           },
           "template": {
             "description": "Any JSON value."
@@ -32767,6 +32796,39 @@
           "invite": {
             "$ref": "#/components/schemas/Invite",
             "description": "The pending invitation."
+          }
+        }
+      },
+      "CreatedOrg": {
+        "type": "object",
+        "description": "`POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project.",
+        "required": [
+          "id",
+          "slug",
+          "name",
+          "role",
+          "project"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/OrgId",
+            "description": "Org id."
+          },
+          "name": {
+            "type": "string",
+            "description": "Display name."
+          },
+          "project": {
+            "$ref": "#/components/schemas/Project",
+            "description": "The org's first project."
+          },
+          "role": {
+            "$ref": "#/components/schemas/OrgRole",
+            "description": "The caller's role: always `owner`."
+          },
+          "slug": {
+            "type": "string",
+            "description": "URL slug."
           }
         }
       },
@@ -33017,7 +33079,7 @@
       },
       "Dataset": {
         "type": "object",
-        "description": "A dataset (D-J-2, D-J-3).",
+        "description": "A dataset.",
         "required": [
           "id",
           "name",
@@ -33178,7 +33240,7 @@
       },
       "DatasetTrend": {
         "type": "object",
-        "description": "The latest experiments of one dataset, newest first (D-J-26).",
+        "description": "The latest experiments of one dataset, newest first.",
         "required": [
           "dataset_id",
           "experiments"
@@ -33213,7 +33275,7 @@
           "added": {
             "type": "integer",
             "format": "int64",
-            "description": "Items this version adds (D-J-24)."
+            "description": "Items this version adds."
           },
           "created_at": {
             "type": "string",
@@ -33227,7 +33289,7 @@
           "deleted": {
             "type": "integer",
             "format": "int64",
-            "description": "Items this version deletes (D-J-24)."
+            "description": "Items this version deletes."
           },
           "description": {
             "type": "string",
@@ -33236,7 +33298,7 @@
           "edited": {
             "type": "integer",
             "format": "int64",
-            "description": "Items this version edits (D-J-24)."
+            "description": "Items this version edits."
           },
           "version": {
             "type": "integer",
@@ -33288,7 +33350,7 @@
       },
       "DeleteItemsRequest": {
         "type": "object",
-        "description": "`POST …/datasets/{dataset}/items/delete` body (D-J-23): 1 to 1 000 distinct live item ids.",
+        "description": "`POST …/datasets/{dataset}/items/delete` body: 1 to 1 000 distinct live item ids.",
         "required": [
           "ids"
         ],
@@ -33553,7 +33615,7 @@
       },
       "DeletionStatus": {
         "type": "string",
-        "description": "Where a deletion is (D-M-3).",
+        "description": "Where a deletion is.",
         "enum": [
           "resolving",
           "pending",
@@ -33750,7 +33812,7 @@
       },
       "EditItem": {
         "type": "object",
-        "description": "One item of a batch edit (D-J-23): the item id and the fields to replace, as in\n[`UpdateItemRequest`]. An absent field is unchanged; `expected_output: null` clears it.",
+        "description": "One item of a batch edit: the item id and the fields to replace, as in\n`UpdateItemRequest`. An absent field is unchanged; `expected_output: null` clears it.",
         "required": [
           "id"
         ],
@@ -33775,7 +33837,7 @@
       },
       "EditItemsRequest": {
         "type": "object",
-        "description": "`PATCH …/datasets/{dataset}/items` body (D-J-23): 1 to 1 000 distinct live items.",
+        "description": "`PATCH …/datasets/{dataset}/items` body: 1 to 1 000 distinct live items.",
         "required": [
           "items"
         ],
@@ -33792,7 +33854,7 @@
       },
       "EditItemsResponse": {
         "type": "object",
-        "description": "The answer to a batch edit (D-J-23): the new version, or `null` when no item changed, and the\nlive revision of every id in request order.",
+        "description": "The answer to a batch edit: the new version, or `null` when no item changed, and the\nlive revision of every id in request order.",
         "required": [
           "items"
         ],
@@ -33812,7 +33874,7 @@
       },
       "EndUserDetail": {
         "type": "object",
-        "description": "User summary plus the most recent sessions.\n\nSpec 09 § Response shapes.",
+        "description": "User summary plus the most recent sessions.",
         "required": [
           "user",
           "sessions"
@@ -33823,7 +33885,7 @@
             "items": {
               "$ref": "#/components/schemas/SessionSummary"
             },
-            "description": "The user's most recent sessions. At most [`MAX_USER_SESSIONS`]."
+            "description": "The user's most recent sessions. At most `MAX_USER_SESSIONS`."
           },
           "user": {
             "$ref": "#/components/schemas/EndUserSummary",
@@ -33857,7 +33919,7 @@
       },
       "EndUserSummary": {
         "type": "object",
-        "description": "One row of the end-user list.\n\n`first_seen` is the minimum trace `start_time` and `last_seen` the maximum `end_time`.\n`error_count` is the sum of the traces' `error_count`. Spec 09 § Observability data.",
+        "description": "One row of the end-user list.\n\n`first_seen` is the minimum trace `start_time` and `last_seen` the maximum `end_time`. `error_count` is the sum of the traces' `error_count`.",
         "required": [
           "user_id",
           "first_seen",
@@ -33943,7 +34005,7 @@
       },
       "EvalJob": {
         "type": "object",
-        "description": "An eval job. Spec 09 § Evaluation & alerts.",
+        "description": "An eval job.",
         "required": [
           "id",
           "kind",
@@ -34157,7 +34219,7 @@
       },
       "EvaluatorJobStats": {
         "type": "object",
-        "description": "Finished jobs of one evaluator in the window. A job counts when it finished in the window.\nIts errors are `failed / (done + failed)`, which clients compute.",
+        "description": "Finished jobs of one evaluator in the window. A job counts when it finished in the window. Its errors are `failed / (done + failed)`, which clients compute.",
         "required": [
           "done",
           "failed",
@@ -34292,7 +34354,7 @@
       },
       "EvaluatorStats": {
         "type": "object",
-        "description": "The stats of one evaluator (D-I-48).",
+        "description": "The stats of one evaluator.",
         "required": [
           "evaluator_id",
           "jobs",
@@ -34321,7 +34383,7 @@
       },
       "EvaluatorStatsResponse": {
         "type": "object",
-        "description": "`GET /api/v1/projects/{project}/evaluators/stats` response (D-I-48).",
+        "description": "`GET /api/v1/projects/{project}/evaluators/stats` response.",
         "required": [
           "window",
           "data"
@@ -34862,7 +34924,7 @@
           "skipped": {
             "type": "integer",
             "format": "int64",
-            "description": "Rows not stored because their trace is being deleted (D-J-9)."
+            "description": "Rows not stored because their trace is being deleted."
           },
           "stored": {
             "type": "integer",
@@ -34873,7 +34935,7 @@
       },
       "ExperimentScoreMean": {
         "type": "object",
-        "description": "The score of an experiment: the mean and row count of one name and data type (D-J-26).",
+        "description": "The score of an experiment: the mean and row count of one name and data type.",
         "required": [
           "name",
           "data_type",
@@ -34930,7 +34992,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "The experiments too large to summarize (D-J-13), in request order."
+            "description": "The experiments too large to summarize, in request order."
           }
         }
       },
@@ -34989,7 +35051,7 @@
       },
       "ExperimentTrend": {
         "type": "object",
-        "description": "One of a dataset's latest experiments in the trends answer (D-J-26).",
+        "description": "One of a dataset's latest experiments in the trends answer.",
         "required": [
           "id",
           "name",
@@ -35038,7 +35100,7 @@
       },
       "ExperimentTrends": {
         "type": "object",
-        "description": "The answer of the experiment trends (D-J-26).",
+        "description": "The answer of the experiment trends.",
         "required": [
           "data",
           "scores_unavailable"
@@ -35084,7 +35146,7 @@
       },
       "ExperimentsWithScore": {
         "type": "object",
-        "description": "Experiments that have a score named like the evaluator's output score (D-I-48).",
+        "description": "Experiments that have a score named like the evaluator's output score.",
         "required": [
           "total",
           "recent"
@@ -35107,7 +35169,7 @@
       },
       "ExportFormat": {
         "type": "string",
-        "description": "The format of an export (D-J-7).",
+        "description": "The format of an export.",
         "enum": [
           "jsonl",
           "csv"
@@ -35314,7 +35376,7 @@
       },
       "FacetsRequest": {
         "type": "object",
-        "description": "Body of `POST /api/v1/projects/{project}/facets`: fields over the rows of one list (D-C-24).",
+        "description": "Body of `POST /api/v1/projects/{project}/facets`: fields over the rows of one list.",
         "required": [
           "view",
           "fields"
@@ -35381,7 +35443,7 @@
       },
       "Feature": {
         "type": "string",
-        "description": "A feature an org may be entitled to. Names are append-only (D-P-12).",
+        "description": "A feature an org may be entitled to. Names are append-only.",
         "enum": [
           "retention_management",
           "project_roles",
@@ -35394,7 +35456,7 @@
       },
       "FeedbackRequest": {
         "type": "object",
-        "description": "`POST /api/public/feedback` body (spec 06 § End-user feedback).",
+        "description": "`POST /api/public/feedback` body.",
         "required": [
           "trace_id",
           "value"
@@ -35457,7 +35519,7 @@
       },
       "FieldError": {
         "type": "object",
-        "description": "One field that failed validation.\n\nSpec 09 § Conventions.",
+        "description": "One field that failed validation.",
         "required": [
           "field",
           "message"
@@ -35504,7 +35566,7 @@
       },
       "FromTraceRequest": {
         "type": "object",
-        "description": "`POST …/items/from-trace` body (D-J-8). Fields left out take the span's values.",
+        "description": "`POST …/items/from-trace` body. Fields left out take the span's values.",
         "required": [
           "trace_id"
         ],
@@ -35532,7 +35594,7 @@
       },
       "FromTracesRequest": {
         "type": "object",
-        "description": "`POST …/items/from-traces` body (D-J-25): 1 to 100 traces, each copied as `from-trace` copies it.",
+        "description": "`POST …/items/from-traces` body: 1 to 100 traces, each copied as `from-trace` copies it.",
         "required": [
           "items"
         ],
@@ -35549,7 +35611,7 @@
       },
       "FromTracesResult": {
         "type": "object",
-        "description": "The answer of a bulk add from traces (D-J-25): the new version, the items it added, and the\ntraces that were not copied.",
+        "description": "The answer of a bulk add from traces: the new version, the items it added, and the\ntraces that were not copied.",
         "required": [
           "version",
           "items",
@@ -35578,7 +35640,7 @@
       },
       "FunctionSchema": {
         "type": "object",
-        "description": "One function the filter DSL or SQL console can call.\n\nSpec 05 § Filter DSL.",
+        "description": "One function the filter DSL or SQL console can call.",
         "required": [
           "name",
           "signature",
@@ -35611,7 +35673,7 @@
       },
       "ImportColumn": {
         "type": "object",
-        "description": "Where one CSV column goes (D-J-6).",
+        "description": "Where one CSV column goes.",
         "required": [
           "column",
           "target"
@@ -35630,7 +35692,7 @@
       },
       "ImportFormat": {
         "type": "string",
-        "description": "The format of an import or a preview (D-J-6).",
+        "description": "The format of an import or a preview.",
         "enum": [
           "csv",
           "jsonl"
@@ -35655,7 +35717,7 @@
       },
       "ImportPreview": {
         "type": "object",
-        "description": "The head of a file as the import wizard shows it (D-J-6).",
+        "description": "The head of a file as the import wizard shows it.",
         "required": [
           "format",
           "columns",
@@ -35761,7 +35823,7 @@
       },
       "InternalDeviceCode": {
         "type": "object",
-        "description": "`POST /api/internal/v1/device/codes` body: the control plane registers a code it issued\n(D-AO-14).",
+        "description": "`POST /api/internal/v1/device/codes` body: the control plane registers a code it issued\n.",
         "required": [
           "device_code_sha256",
           "user_code",
@@ -35795,7 +35857,7 @@
       },
       "InternalDrop": {
         "type": "object",
-        "description": "One applied drop in the feed (D-P-49).",
+        "description": "One applied drop in the feed.",
         "required": [
           "id",
           "kind",
@@ -35829,7 +35891,7 @@
       },
       "InternalDropKind": {
         "type": "string",
-        "description": "A drop kind in the feed of `GET /api/internal/v1/deletions` (D-P-49).",
+        "description": "A drop kind in the feed of `GET /api/internal/v1/deletions`.",
         "enum": [
           "project",
           "org"
@@ -35931,7 +35993,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "Email; normalized like every email (D136)."
+            "description": "Email; normalized like every email."
           },
           "name": {
             "type": "string",
@@ -35966,7 +36028,7 @@
       },
       "InternalUsageRow": {
         "type": "object",
-        "description": "One org's usage on one UTC day, summed over its projects (D-P-24).",
+        "description": "One org's usage on one UTC day, summed over its projects.",
         "required": [
           "org_id",
           "day",
@@ -36048,7 +36110,7 @@
       },
       "InternalUserRef": {
         "type": "object",
-        "description": "Body of the `users` routes (D-P-39, D-S-9): the user's subject at the control plane's\nprovider, and its email for a user the subject does not find.",
+        "description": "Body of the `users` routes: the user's subject at the control plane's\nprovider, and its email for a user the subject does not find.",
         "required": [
           "subject",
           "email"
@@ -36056,7 +36118,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "Email, normalized like every email (D136). Used only when no identity has the subject,\nand then only for a user with no identity at that provider (D-S-9)."
+            "description": "Email, normalized like every email. Used only when no identity has the subject,\nand then only for a user with no identity at that provider."
           },
           "subject": {
             "type": "string",
@@ -36183,7 +36245,7 @@
       },
       "Issue": {
         "type": "object",
-        "description": "An issue: one distinct error of an error source (spec 09 § Issues, D-IC-10).",
+        "description": "An issue: one distinct error of an error source.",
         "required": [
           "id",
           "project_id",
@@ -36305,7 +36367,7 @@
       },
       "IssueAlertPoint": {
         "type": "object",
-        "description": "One bucket of an [`IssueAlertPreview`].",
+        "description": "One bucket of an `IssueAlertPreview`.",
         "required": [
           "time",
           "count"
@@ -36326,7 +36388,7 @@
       },
       "IssueAlertPreview": {
         "type": "object",
-        "description": "Occurrence counts of an `issue_occurrences` rule, per bucket as wide as its window (D-K-22).",
+        "description": "Occurrence counts of an `issue_occurrences` rule, per bucket as wide as its window.",
         "required": [
           "from",
           "to",
@@ -36359,7 +36421,7 @@
       },
       "IssueCandidateCounts": {
         "type": "object",
-        "description": "Candidates of an LLM source created in the last 24 hours, by status (D-IC-12).",
+        "description": "Candidates of an LLM source created in the last 24 hours, by status.",
         "required": [
           "queued",
           "pending",
@@ -36409,7 +36471,7 @@
       },
       "IssueDatasetItemsRequest": {
         "type": "object",
-        "description": "`POST …/issues/{id}/dataset-items` body (D-IC-22).",
+        "description": "`POST …/issues/{id}/dataset-items` body.",
         "required": [
           "dataset"
         ],
@@ -36457,7 +36519,7 @@
       },
       "IssueEvent": {
         "type": "object",
-        "description": "One entry of an issue's history (D-IC-10).",
+        "description": "One entry of an issue's history.",
         "required": [
           "id",
           "kind",
@@ -36544,7 +36606,7 @@
       },
       "IssueOccurrences": {
         "type": "object",
-        "description": "Occurrences of an issue (spec 09 § Issues).",
+        "description": "Occurrences of an issue.",
         "required": [
           "days",
           "examples"
@@ -36592,7 +36654,7 @@
       },
       "IssueQueueItemsRequest": {
         "type": "object",
-        "description": "Body of `POST /api/v1/projects/{project}/issues/{id}/queue-items` (D-IC-30).",
+        "description": "Body of `POST /api/v1/projects/{project}/issues/{id}/queue-items`.",
         "required": [
           "queue"
         ],
@@ -36613,7 +36675,7 @@
       },
       "IssueRefit": {
         "type": "object",
-        "description": "One refit of an LLM source (D-IC-8).",
+        "description": "One refit of an LLM source.",
         "required": [
           "id",
           "trigger",
@@ -36704,7 +36766,7 @@
       },
       "IssueSource": {
         "type": "object",
-        "description": "An issue source. Spec 09 § Issues.",
+        "description": "An issue source.",
         "required": [
           "id",
           "project_id",
@@ -36867,7 +36929,7 @@
       },
       "IssueSourceKind": {
         "type": "string",
-        "description": "What an issue source reads. M3 adds kinds (D-IC-1).",
+        "description": "What an issue source reads. M3 adds kinds.",
         "enum": [
           "error",
           "score",
@@ -36907,7 +36969,7 @@
       },
       "IssueState": {
         "type": "string",
-        "description": "The state of an issue (D-IC-10). `merged` issues point at their target.",
+        "description": "The state of an issue. `merged` issues point at their target.",
         "enum": [
           "open",
           "resolved",
@@ -36917,7 +36979,7 @@
       },
       "ItemChange": {
         "type": "object",
-        "description": "One item that changed in a version (D-J-24). `before` is the revision the version closed,\n`after` the one it started; each is absent when the version did not make it.",
+        "description": "One item that changed in a version. `before` is the revision the version closed,\n`after` the one it started; each is absent when the version did not make it.",
         "required": [
           "item_id",
           "change"
@@ -36944,7 +37006,7 @@
       },
       "ItemChangeKind": {
         "type": "string",
-        "description": "How an item changed in a version (D-J-24).",
+        "description": "How an item changed in a version.",
         "enum": [
           "added",
           "edited",
@@ -36977,7 +37039,7 @@
       },
       "JitRole": {
         "type": "string",
-        "description": "Role given to people who join through the org's provider (D-P-56).",
+        "description": "Role given to people who join through the org's provider.",
         "enum": [
           "viewer",
           "member"
@@ -37036,7 +37098,7 @@
       },
       "Layout": {
         "type": "object",
-        "description": "Position and size of a widget on the 60-column grid (D-C-19).",
+        "description": "Position and size of a widget on the 60-column grid.",
         "required": [
           "x",
           "y",
@@ -37069,7 +37131,7 @@
       },
       "LicenseKeySource": {
         "type": "string",
-        "description": "Where the licence key comes from (D-P-75).",
+        "description": "Where the licence key comes from.",
         "enum": [
           "config",
           "stored"
@@ -37077,7 +37139,7 @@
       },
       "LicenseStatus": {
         "type": "string",
-        "description": "Where the instance licence stands (D-P-7).",
+        "description": "Where the instance licence stands.",
         "enum": [
           "none",
           "invalid",
@@ -37089,7 +37151,7 @@
       "Limit": {
         "type": "integer",
         "format": "int32",
-        "description": "Page size. Default 50, accepted range 1–1000.\n\nSpec 09 § Conventions.",
+        "description": "Page size. Default 50, accepted range 1–1000.",
         "default": 50,
         "maximum": 1000,
         "minimum": 1
@@ -37105,7 +37167,7 @@
       },
       "LlmConnection": {
         "type": "object",
-        "description": "An LLM provider connection an evaluator calls. The API key and the header\nvalues are not fields (D-I-4).",
+        "description": "An LLM provider connection an evaluator calls. The API key and the header\nvalues are not fields.",
         "required": [
           "id",
           "name",
@@ -37174,7 +37236,7 @@
           "last_tested_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the saved values were last tested on the default model or an embedding model.\nOmitted when never tested, and after a change of the adapter, key, base URL, structured\noutput or headers. JSON is RFC 3339 (D-I-54)."
+            "description": "When the saved values were last tested on the default model or an embedding model. Omitted when never tested, and after a change of the adapter, key, base URL, structured\noutput or headers. JSON is RFC 3339."
           },
           "max_concurrency": {
             "type": "integer",
@@ -37299,7 +37361,7 @@
       },
       "Me": {
         "type": "object",
-        "description": "The signed-in user and the orgs they belong to.\n\n`GET /api/auth/me`. Spec 09 § Auth.",
+        "description": "The signed-in user and the orgs they belong to.\n\n`GET /api/auth/me`.",
         "required": [
           "user",
           "orgs"
@@ -37390,7 +37452,7 @@
       },
       "MembershipLookupRequest": {
         "type": "object",
-        "description": "Body of `POST /api/internal/v1/memberships/lookup` (D-P-40). The subject is tried first;\nthe email only when no identity has the subject.",
+        "description": "Body of `POST /api/internal/v1/memberships/lookup`. The subject is tried first;\nthe email only when no identity has the subject.",
         "required": [
           "subject",
           "email"
@@ -37398,7 +37460,7 @@
         "properties": {
           "email": {
             "type": "string",
-            "description": "Email, normalized like every email (D136), for a user the subject does not find."
+            "description": "Email, normalized like every email, for a user the subject does not find."
           },
           "subject": {
             "type": "string",
@@ -37413,9 +37475,14 @@
         "required": [
           "org_id",
           "slug",
+          "name",
           "role"
         ],
         "properties": {
+          "name": {
+            "type": "string",
+            "description": "The org's display name."
+          },
           "org_id": {
             "type": "string",
             "format": "uuid",
@@ -37433,7 +37500,7 @@
       },
       "MergeIssueRequest": {
         "type": "object",
-        "description": "`POST …/issues/{id}/merge` body (spec 09 § Issues).",
+        "description": "`POST …/issues/{id}/merge` body.",
         "required": [
           "into"
         ],
@@ -37448,7 +37515,7 @@
       },
       "Message": {
         "type": "object",
-        "description": "One message in a conversation. Spec 01 § Canonical message format.",
+        "description": "One message in a conversation.",
         "required": [
           "role",
           "parts"
@@ -37459,14 +37526,14 @@
               "string",
               "null"
             ],
-            "description": "Why generation stopped. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Why generation stopped. Omitted when absent. An explicit `null` from the source is kept."
           },
           "name": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Optional speaker name. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Optional speaker name. Omitted when absent. An explicit `null` from the source is kept."
           },
           "parts": {
             "type": "array",
@@ -37487,7 +37554,7 @@
       },
       "MetricPoint": {
         "type": "object",
-        "description": "One bucket of a time series.\n\nSpec 05 § Dashboard queries, spec 06 (score summaries).",
+        "description": "One bucket of a time series.",
         "required": [
           "time"
         ],
@@ -37506,7 +37573,7 @@
       },
       "MetricsBucket": {
         "type": "string",
-        "description": "Width of each bucket of a widget query.\n\nSpec 05 § Dashboard queries.",
+        "description": "Width of each bucket of a widget query.",
         "enum": [
           "auto",
           "1m",
@@ -37522,7 +37589,7 @@
       },
       "MetricsGroupBy": {
         "type": "string",
-        "description": "Dimension that splits a widget's series.\n\nSpec 05 § Dashboard queries.",
+        "description": "Dimension that splits a widget's series.",
         "enum": [
           "model",
           "environment",
@@ -37616,7 +37683,7 @@
       },
       "ModelPriceInput": {
         "type": "object",
-        "description": "Body of `POST /models` and `PATCH /models/{id}`. A PATCH replaces the whole row: an absent\noptional field becomes null (D-T-7).",
+        "description": "Body of `POST /models` and `PATCH /models/{id}`. A PATCH replaces the whole row: an absent\noptional field becomes null.",
         "required": [
           "model_name"
         ],
@@ -37703,13 +37770,13 @@
         "properties": {
           "price": {
             "$ref": "#/components/schemas/ModelPrice",
-            "description": "The winning row. Absent when no row prices the model (spec 09: optional fields are\nabsent, never null)."
+            "description": "The winning row. Absent when no row prices the model (optional fields are\nabsent, never null)."
           }
         }
       },
       "ModelPriceScope": {
         "type": "string",
-        "description": "Who owns a price row. Project beats org, which beats built-in (spec 02 rule 2).",
+        "description": "Who owns a price row. Project beats org, which beats built-in.",
         "enum": [
           "builtin",
           "org",
@@ -37790,7 +37857,7 @@
       },
       "NotificationChannel": {
         "type": "object",
-        "description": "A notification channel. The URL, the secret and header values are never returned (D-K-6).",
+        "description": "A notification channel. The URL, the secret and header values are never returned.",
         "required": [
           "id",
           "name",
@@ -37907,7 +37974,7 @@
       },
       "OnlineRule": {
         "type": "object",
-        "description": "An online rule. Spec 09 § Evaluation & alerts.",
+        "description": "An online rule.",
         "required": [
           "id",
           "name",
@@ -38048,7 +38115,7 @@
       },
       "OnlineRulePreview": {
         "type": "object",
-        "description": "The preview's count (D-I-9).",
+        "description": "The preview's count.",
         "required": [
           "matched",
           "capped",
@@ -38080,7 +38147,7 @@
       },
       "OnlineRulePreviewRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/online-rules/preview` body (D-I-9). Absent fields take their\ndefaults.\n\nDeserialize only, because `TimeParam` has no `Serialize`. Its `Debug` is derived: the filter\nis a query over stored data, and nothing logs it.",
+        "description": "`POST /api/v1/projects/{project}/online-rules/preview` body. Absent fields take their\ndefaults.\n\nDeserialize only, because `TimeParam` has no `Serialize`. Its `Debug` is derived: the filter\nis a query over stored data, and nothing logs it.",
         "required": [
           "target"
         ],
@@ -38106,7 +38173,7 @@
       },
       "OnlineRuleStats": {
         "type": "object",
-        "description": "The stats of one online rule (D-I-50).",
+        "description": "The stats of one online rule.",
         "required": [
           "rule_id",
           "jobs_hourly",
@@ -38133,7 +38200,7 @@
       },
       "OnlineRuleStatsResponse": {
         "type": "object",
-        "description": "`GET /api/v1/projects/{project}/online-rules/stats` response (D-I-50).",
+        "description": "`GET /api/v1/projects/{project}/online-rules/stats` response.",
         "required": [
           "window",
           "data"
@@ -38154,7 +38221,7 @@
       },
       "OrgEntitlements": {
         "type": "object",
-        "description": "`GET /api/v1/orgs/{org}/entitlements` (D-P-15).",
+        "description": "`GET /api/v1/orgs/{org}/entitlements`.",
         "required": [
           "features",
           "plan",
@@ -38171,11 +38238,11 @@
           },
           "limits": {
             "$ref": "#/components/schemas/OrgLimits",
-            "description": "The org's limits (D-P-13)."
+            "description": "The org's limits."
           },
           "plan": {
             "$ref": "#/components/schemas/OrgPlan",
-            "description": "The org's plan (D-P-32)."
+            "description": "The org's plan."
           },
           "upgrade_url": {
             "type": "string",
@@ -38183,18 +38250,18 @@
           },
           "usage": {
             "$ref": "#/components/schemas/OrgMonthUsage",
-            "description": "The org's units this month (D-P-16)."
+            "description": "The org's units this month."
           }
         }
       },
       "OrgId": {
         "type": "string",
         "format": "uuid",
-        "description": "Organization id. A UUID, created as UUIDv7 and parsed from any version.\n\nSpec README § Cross-cutting conventions and decision D61."
+        "description": "Organization id. A UUID, created as UUIDv7 and parsed from any version."
       },
       "OrgLimits": {
         "type": "object",
-        "description": "The org's limits (D-P-13). An omitted limit is unlimited, except `audit_retention_days`\n(see its doc).",
+        "description": "The org's limits. An omitted limit is unlimited, except `audit_retention_days`\n(see its doc).",
         "properties": {
           "audit_retention_days": {
             "type": "integer",
@@ -38279,7 +38346,7 @@
           },
           "scim_managed": {
             "type": "boolean",
-            "description": "The org's identity provider manages this member: its role, overrides and removal\nare locked (D-EA-18). False when SCIM is off or not entitled."
+            "description": "The org's identity provider manages this member: its role, overrides and removal\nare locked. False when SCIM is off or not entitled."
           },
           "user": {
             "$ref": "#/components/schemas/MemberUser",
@@ -38313,7 +38380,7 @@
       },
       "OrgMembership": {
         "type": "object",
-        "description": "One org membership of the signed-in user.\n\nSpec 04 `org_members`.",
+        "description": "One org membership of the signed-in user.",
         "required": [
           "id",
           "slug",
@@ -38341,7 +38408,7 @@
       },
       "OrgMonthUsage": {
         "type": "object",
-        "description": "This UTC month's units (D-P-16, D-P-38).",
+        "description": "This UTC month's units.",
         "required": [
           "month",
           "units",
@@ -38371,7 +38438,7 @@
       },
       "OrgOffers": {
         "type": "object",
-        "description": "`GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page.",
+        "description": "`GET /api/v1/orgs/{org}/offers`: cetra-control's plans, for the Plan page.",
         "required": [
           "plans",
           "add_ons",
@@ -38488,7 +38555,7 @@
       },
       "OrgRole": {
         "type": "string",
-        "description": "Role on an org, and the caller's effective role on a project.\n\nSpec 04 `org_members.role` and spec 08 § Authorization. `none` is not a response value:\na project override of `none` hides the project.",
+        "description": "Role on an org, and the caller's effective role on a project.\n\n`none` is not a response value:\na project override of `none` hides the project.",
         "enum": [
           "owner",
           "admin",
@@ -38522,13 +38589,13 @@
           },
           "saml_sp": {
             "$ref": "#/components/schemas/OrgSsoSamlSp",
-            "description": "The values for the org's SAML provider (D-SA-12). The same for every protocol."
+            "description": "The values for the org's SAML provider. The same for every protocol."
           }
         }
       },
       "OrgSsoCertificate": {
         "type": "object",
-        "description": "A trusted IdP signing certificate, shown by hash and validity (D-SA-11).",
+        "description": "A trusted IdP signing certificate, shown by hash and validity.",
         "required": [
           "sha256",
           "not_before",
@@ -38629,11 +38696,11 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "Discovery sends users to this provider (D-P-57)."
+            "description": "Discovery sends users to this provider."
           },
           "enforced": {
             "type": "boolean",
-            "description": "Password and other sign-ins are refused for the org's domains (D-P-58)."
+            "description": "Password and other sign-ins are refused for the org's domains."
           },
           "issuer": {
             "type": "string",
@@ -38665,7 +38732,7 @@
       },
       "OrgSsoSaml": {
         "type": "object",
-        "description": "A SAML provider's settings (D-SA-11, D-SA-18). Never contains the metadata document.",
+        "description": "A SAML provider's settings. Never contains the metadata document.",
         "required": [
           "idp_entity_id",
           "sso_url",
@@ -38714,7 +38781,7 @@
       },
       "OrgSsoSamlSp": {
         "type": "object",
-        "description": "The values an owner copies into the IdP (D-SA-12).",
+        "description": "The values an owner copies into the IdP.",
         "required": [
           "entity_id",
           "acs_url",
@@ -38809,7 +38876,7 @@
             "$ref": "#/components/schemas/UnknownPart"
           }
         ],
-        "description": "One part of a canonical message. Spec 01 § Canonical message format."
+        "description": "One part of a canonical message."
       },
       "PatchOrgSso": {
         "type": "object",
@@ -38817,18 +38884,18 @@
         "properties": {
           "enabled": {
             "type": "boolean",
-            "description": "Discovery sends users to the provider (D-P-57)."
+            "description": "Discovery sends users to the provider."
           },
           "enforced": {
             "type": "boolean",
-            "description": "Enforce SSO for the org's verified domains (D-P-58)."
+            "description": "Enforce SSO for the org's verified domains."
           }
         },
         "additionalProperties": false
       },
       "PauseReason": {
         "type": "string",
-        "description": "Why a rule is paused (D-I-14, D-I-15).",
+        "description": "Why a rule is paused.",
         "enum": [
           "budget",
           "errors",
@@ -38902,7 +38969,7 @@
             }
           }
         ],
-        "description": "Parsed span payload: messages, any JSON, or plain text. Spec 09 § Response shapes."
+        "description": "Parsed span payload: messages, any JSON, or plain text."
       },
       "PersonalToken": {
         "type": "object",
@@ -39126,7 +39193,7 @@
       },
       "PlaygroundRunRequest": {
         "type": "object",
-        "description": "`POST /api/v1/projects/{project}/playground/runs` body.\n\nUnknown fields are refused. Each `messages` entry is a canonical message (spec 01) or a\nplaceholder `{\"type\": \"placeholder\", \"name\": ...}`; a placeholder is replaced, in place, by the\nmessages given under its name in `placeholders`.",
+        "description": "`POST /api/v1/projects/{project}/playground/runs` body.\n\nUnknown fields are refused. Each `messages` entry is a canonical message or a\nplaceholder `{\"type\": \"placeholder\", \"name\": ...}`; a placeholder is replaced, in place, by the\nmessages given under its name in `placeholders`.",
         "required": [
           "connection_id",
           "model",
@@ -39143,7 +39210,7 @@
             "items": {
               "type": "object"
             },
-            "description": "Canonical messages (spec 01) and placeholder entries, at least one. A text part of a\nmessage written here is rendered with `variables`; a placeholder's messages are not."
+            "description": "Canonical messages and placeholder entries, at least one. A text part of a\nmessage written here is rendered with `variables`; a placeholder's messages are not."
           },
           "model": {
             "type": "string",
@@ -39159,7 +39226,7 @@
           },
           "render_variables": {
             "type": "boolean",
-            "description": "When false, the messages are sent as written; placeholders are still expanded (D-V-38).\nDefault: true."
+            "description": "When false, the messages are sent as written; placeholders are still expanded. Default: true."
           },
           "response_format": {
             "$ref": "#/components/schemas/PlaygroundResponseFormat",
@@ -39278,7 +39345,7 @@
       },
       "Problem": {
         "type": "object",
-        "description": "RFC 7807 problem document.\n\nSpec 09 § Conventions.",
+        "description": "RFC 7807 problem document.",
         "required": [
           "type",
           "title",
@@ -39319,7 +39386,7 @@
       },
       "ProblemCode": {
         "type": "string",
-        "description": "Machine-readable error code.\n\nSpec 09 § Conventions. Later endpoints add codes.",
+        "description": "Machine-readable error code.\n\nLater endpoints add codes.",
         "enum": [
           "bad_request",
           "invalid_filter",
@@ -39330,6 +39397,7 @@
           "too_many_items",
           "busy",
           "restore_mode",
+          "slug_unavailable",
           "unauthorized",
           "forbidden",
           "sso_required",
@@ -39355,7 +39423,7 @@
       },
       "Project": {
         "type": "object",
-        "description": "A project the caller can see.\n\nSpec 04 `projects` and spec 09 § Orgs, projects, members, keys.",
+        "description": "A project the caller can see.",
         "required": [
           "id",
           "org_id",
@@ -39373,7 +39441,7 @@
           "genai_log_events": {
             "type": "integer",
             "format": "int64",
-            "description": "GenAI content log records received on `/v1/logs` and dropped since the project was\ncreated (D-G-40). Present when one project is read or updated; omitted in lists and\nwhen the project is created.",
+            "description": "GenAI content log records received on `/v1/logs` and dropped since the project was\ncreated. Present when one project is read or updated; omitted in lists and\nwhen the project is created.",
             "minimum": 0
           },
           "id": {
@@ -39383,7 +39451,7 @@
           "last_ingest_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the server last committed spans sent over OTLP to this project (D-C-20). Kept in\nmemory: absent until the first batch after the server starts. Present when one project\nis read; lists omit it. `GET /orgs/{org}/projects/activity` also returns it per project\n(D-C-27)."
+            "description": "When the server last committed spans sent over OTLP to this project. Kept in\nmemory: absent until the first batch after the server starts. Present when one project\nis read; lists omit it. `GET /orgs/{org}/projects/activity` also returns it per project\n."
           },
           "name": {
             "type": "string",
@@ -39407,10 +39475,14 @@
             "type": "string",
             "description": "URL slug, unique within the org."
           },
+          "slug_changeable": {
+            "type": "boolean",
+            "description": "Whether `PATCH` may change the slug: true while no API key was ever created for the\nproject, revoked keys included. Present when one project is read\n(`GET /projects/{project}`) by a project admin or above; absent for other roles, API\nkeys, lists and the other answers."
+          },
           "trace_completion_timeout_s": {
             "type": "integer",
             "format": "int32",
-            "description": "Seconds without a new span after which a trace counts as complete for online rules (D-I-7).\n10 to 3600; 60 unless set.",
+            "description": "Seconds without a new span after which a trace counts as complete for online rules. 10 to 3600; 60 unless set.",
             "minimum": 0
           }
         }
@@ -39447,7 +39519,7 @@
           "last_ingest_at": {
             "type": "string",
             "format": "date-time",
-            "description": "When the server last committed spans sent over OTLP to this project (D-C-20). Kept in\nmemory: absent until the first batch after the server starts."
+            "description": "When the server last committed spans sent over OTLP to this project. Kept in\nmemory: absent until the first batch after the server starts."
           },
           "project_id": {
             "$ref": "#/components/schemas/ProjectId",
@@ -39456,7 +39528,7 @@
           "traces": {
             "type": "integer",
             "format": "int64",
-            "description": "Traces that started in the window, with the default exclusions (spec 05).",
+            "description": "Traces that started in the window, with the default exclusions.",
             "minimum": 0
           }
         }
@@ -39464,7 +39536,7 @@
       "ProjectId": {
         "type": "string",
         "format": "uuid",
-        "description": "Project id. A UUID, created as UUIDv7 and parsed from any version.\n\nSpec README § Cross-cutting conventions. Stored as lowercase hyphenated text (spec 01 `project_id`)."
+        "description": "Project id. A UUID, created as UUIDv7 and parsed from any version.\n\nStored as lowercase hyphenated text."
       },
       "ProjectMember": {
         "type": "object",
@@ -39542,7 +39614,7 @@
       },
       "ProjectRoleOverride": {
         "type": "string",
-        "description": "A stored project override. `none` hides the project.\n\nSpec 04 `project_members.role`.",
+        "description": "A stored project override. `none` hides the project.",
         "enum": [
           "admin",
           "member",
@@ -39552,7 +39624,7 @@
       },
       "ProjectsActivity": {
         "type": "object",
-        "description": "`GET /api/v1/orgs/{org}/projects/activity`: the requested projects' last 24 hours (D-C-27).",
+        "description": "`GET /api/v1/orgs/{org}/projects/activity`: the requested projects' last 24 hours.",
         "required": [
           "from",
           "to",
@@ -39588,7 +39660,7 @@
       },
       "Prompt": {
         "type": "object",
-        "description": "A prompt (D-V-2).",
+        "description": "A prompt.",
         "required": [
           "id",
           "name",
@@ -39628,7 +39700,7 @@
           "latest_version": {
             "type": "integer",
             "format": "int64",
-            "description": "The highest version. `latest` always resolves to it (D-V-8)."
+            "description": "The highest version. `latest` always resolves to it."
           },
           "name": {
             "type": "string",
@@ -39654,7 +39726,7 @@
       },
       "PromptKind": {
         "type": "string",
-        "description": "`text` or `chat` (D-V-5).",
+        "description": "`text` or `chat`.",
         "enum": [
           "text",
           "chat"
@@ -39662,7 +39734,7 @@
       },
       "PromptLabel": {
         "type": "object",
-        "description": "A label and the version it points at (D-V-8).",
+        "description": "A label and the version it points at.",
         "required": [
           "label",
           "version",
@@ -39687,7 +39759,7 @@
       },
       "PromptLabelEvent": {
         "type": "object",
-        "description": "One entry of a label's history (D-V-8).",
+        "description": "One entry of a label's history.",
         "required": [
           "label",
           "at"
@@ -39744,7 +39816,7 @@
       },
       "PromptMetrics": {
         "type": "object",
-        "description": "The per-version metrics of a prompt over a window (D-V-17). Versions come newest first.",
+        "description": "The per-version metrics of a prompt over a window. Versions come newest first.",
         "required": [
           "from",
           "to",
@@ -39821,7 +39893,7 @@
       },
       "PromptSettings": {
         "type": "object",
-        "description": "The prompt settings of a project, read and written by the settings routes (D-V-10).",
+        "description": "The prompt settings of a project, read and written by the settings routes.",
         "required": [
           "protected_labels"
         ],
@@ -39831,14 +39903,14 @@
             "items": {
               "type": "string"
             },
-            "description": "Labels only project admins and `write` keys may move. At most 20 (D-V-10)."
+            "description": "Labels only project admins and `write` keys may move. At most 20."
           }
         },
         "additionalProperties": false
       },
       "PromptVersion": {
         "type": "object",
-        "description": "One version, as the fetch and the version routes return it (D-V-7, D-V-12).",
+        "description": "One version, as the fetch and the version routes return it.",
         "required": [
           "name",
           "type",
@@ -39909,7 +39981,7 @@
       },
       "PromptVersionMetrics": {
         "type": "object",
-        "description": "One version's numbers over the window. Span scores count for their span's version; a trace\nscore counts for every version its linked spans carry (D-V-17).",
+        "description": "One version's numbers over the window. Span scores count for their span's version; a trace\nscore counts for every version its linked spans carry.",
         "required": [
           "version",
           "span_count",
@@ -40016,7 +40088,7 @@
           },
           "enabled": {
             "type": "boolean",
-            "description": "Turns the assistant on or off. Turning it on runs the tool-calling test (D-AS-24)."
+            "description": "Turns the assistant on or off. Turning it on runs the tool-calling test."
           },
           "model": {
             "type": "string",
@@ -40054,7 +40126,7 @@
       },
       "PutOrgSamlProvider": {
         "type": "object",
-        "description": "`PUT /api/v1/orgs/{org}/sso/saml` (D-SA-18). Exactly one source: `metadata_url`,\n`metadata_xml`, or `idp_entity_id` + `sso_url` + `certificates`. With none of them, only the\nsettings of the org's SAML provider are saved. `Debug` omits the metadata and the fields.",
+        "description": "`PUT /api/v1/orgs/{org}/sso/saml`. Exactly one source: `metadata_url`,\n`metadata_xml`, or `idp_entity_id` + `sso_url` + `certificates`. With none of them, only the\nsettings of the org's SAML provider are saved. `Debug` omits the metadata and the fields.",
         "required": [
           "display_name",
           "jit_role"
@@ -40137,7 +40209,7 @@
       },
       "PutOrgTokenRequest": {
         "type": "object",
-        "description": "`PUT /api/internal/v1/orgs/{org_id}/entitlements` (D-P-11). The signature is the credential.",
+        "description": "`PUT /api/internal/v1/orgs/{org_id}/entitlements`. The signature is the credential.",
         "required": [
           "token"
         ],
@@ -40207,7 +40279,7 @@
       },
       "QueueItemStatus": {
         "type": "string",
-        "description": "Where an item is in its review (D-AQ-5).",
+        "description": "Where an item is in its review.",
         "enum": [
           "pending",
           "completed",
@@ -40320,7 +40392,7 @@
       },
       "QueueTarget": {
         "type": "string",
-        "description": "What a queue's items are (D-AQ-2). Fixed at creation.",
+        "description": "What a queue's items are. Fixed at creation.",
         "enum": [
           "trace",
           "span",
@@ -40384,7 +40456,7 @@
       },
       "RestoreRequest": {
         "type": "object",
-        "description": "`POST …/datasets/{dataset}/restore` body (D-J-24): the earlier version whose items the dataset\ntakes again.",
+        "description": "`POST …/datasets/{dataset}/restore` body: the earlier version whose items the dataset\ntakes again.",
         "required": [
           "version"
         ],
@@ -40527,7 +40599,7 @@
       },
       "RuleScoreStats": {
         "type": "object",
-        "description": "The scores of one online rule in the window. Read with the rule's evaluator's current output\ntype (D-I-48).",
+        "description": "The scores of one online rule in the window. Read with the rule's evaluator's current output\ntype.",
         "required": [
           "data_type",
           "count",
@@ -40595,7 +40667,7 @@
       },
       "RuleTarget": {
         "type": "string",
-        "description": "What an online rule matches: a trace, or a span of a trace (D-I-9).",
+        "description": "What an online rule matches: a trace, or a span of a trace.",
         "enum": [
           "trace",
           "span"
@@ -40637,7 +40709,7 @@
       },
       "SamlAcsForm": {
         "type": "object",
-        "description": "The form the identity provider posts to the SAML ACS (D-SA-10). Documentation only: the\nhandler reads the form itself. The names are fixed by SAML, so they keep their case.",
+        "description": "The form the identity provider posts to the SAML ACS. Documentation only: the\nhandler reads the form itself. The names are fixed by SAML, so they keep their case.",
         "required": [
           "SAMLResponse"
         ],
@@ -40652,7 +40724,7 @@
       },
       "SamlAttributeNames": {
         "type": "object",
-        "description": "Attribute names an owner set; an absent field uses the defaults (D-SA-6).",
+        "description": "Attribute names an owner set; an absent field uses the defaults.",
         "properties": {
           "display_name": {
             "type": "string",
@@ -40705,7 +40777,7 @@
       },
       "SavedView": {
         "type": "object",
-        "description": "A saved list view or SQL query.\n\nSpec 04 `saved_views` and spec 09 § Observability data.",
+        "description": "A saved list view or SQL query.",
         "required": [
           "id",
           "kind",
@@ -40729,7 +40801,7 @@
           },
           "is_default": {
             "type": "boolean",
-            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope (D-H-6)."
+            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope."
           },
           "kind": {
             "$ref": "#/components/schemas/SavedViewKind",
@@ -40750,7 +40822,7 @@
           },
           "state": {
             "type": "object",
-            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7)."
+            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL."
           },
           "updated_at": {
             "type": "string",
@@ -40761,7 +40833,7 @@
       },
       "SavedViewKind": {
         "type": "string",
-        "description": "What a saved view opens.\n\nSpec 04 `saved_views.kind`.",
+        "description": "What a saved view opens.",
         "enum": [
           "traces",
           "spans",
@@ -40796,7 +40868,7 @@
       },
       "SchemaResponse": {
         "type": "object",
-        "description": "Views and functions the filter builder and SQL console show.\n\n`GET /api/v1/projects/{project}/schema`. Spec 05 and spec 09 § Observability data.",
+        "description": "Views and functions the filter builder and SQL console show.\n\n`GET /api/v1/projects/{project}/schema`.",
         "required": [
           "views",
           "functions"
@@ -40820,7 +40892,7 @@
       },
       "ScimGroup": {
         "type": "object",
-        "description": "One SCIM group of the org, with its role mapping (D-EA-14). The display name is shown to\nowners on their settings page only; it is never logged or recorded.",
+        "description": "One SCIM group of the org, with its role mapping. The display name is shown to\nowners on their settings page only; it is never logged or recorded.",
         "required": [
           "id",
           "display_name",
@@ -40870,7 +40942,7 @@
       },
       "ScimGroupMapping": {
         "type": "object",
-        "description": "A group's role mapping: an org role and one project role per project. Members get the\nhighest of their groups' roles (D-EA-14).",
+        "description": "A group's role mapping: an org role and one project role per project. Members get the\nhighest of their groups' roles.",
         "required": [
           "projects"
         ],
@@ -40987,7 +41059,7 @@
       },
       "Score": {
         "type": "object",
-        "description": "One score row.\n\nSpec 01 § Score. JSON omits empty `Option` and `BTreeMap` fields. Instants are RFC 3339 (D64).",
+        "description": "One score row.\n\nJSON omits empty `Option` and `BTreeMap` fields. Instants are RFC 3339.",
         "required": [
           "project_id",
           "score_id",
@@ -41004,40 +41076,40 @@
           "author_user_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Person who annotated, for `human` scores. Spec 01 `author_user_id`."
+            "description": "Person who annotated, for `human` scores."
           },
           "created_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Creation time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `created_at`."
+            "description": "Creation time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON."
           },
           "dataset_item_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Dataset item the score belongs to. Spec 01 `dataset_item_id`."
+            "description": "Dataset item the score belongs to."
           },
           "deleted": {
             "type": "boolean",
-            "description": "Tombstone. Spec 01 `deleted`."
+            "description": "Tombstone."
           },
           "evaluator_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Evaluator that produced the score. Spec 01 `evaluator_id`."
+            "description": "Evaluator that produced the score."
           },
           "experiment_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Experiment the score belongs to. Spec 01 `experiment_id`."
+            "description": "Experiment the score belongs to."
           },
           "ingest_time": {
             "type": "string",
             "format": "date-time",
-            "description": "Server receive time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `ingest_time`."
+            "description": "Server receive time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON."
           },
           "metadata": {
             "type": "object",
-            "description": "Evaluator metadata. Values are strings. Spec 01 `metadata` and spec 06.",
+            "description": "Evaluator metadata. Values are strings.",
             "additionalProperties": {
               "type": "string"
             },
@@ -41047,55 +41119,55 @@
           },
           "name": {
             "type": "string",
-            "description": "Score name, for example `hallucination`. Spec 01 `name`."
+            "description": "Score name, for example `hallucination`."
           },
           "project_id": {
             "$ref": "#/components/schemas/ProjectId",
-            "description": "Partition key. Spec 01 `project_id`."
+            "description": "Partition key."
           },
           "queue_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Annotation queue the score was written from (D-AQ-6). Spec 01 `queue_id`."
+            "description": "Annotation queue the score was written from."
           },
           "reason": {
             "type": "string",
-            "description": "Explanation. Spec 01 `reason`."
+            "description": "Explanation."
           },
           "rule_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Online rule that produced the score. Spec 01 `rule_id`."
+            "description": "Online rule that produced the score."
           },
           "score_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Last-writer-wins key. Spec 01 `score_id`."
+            "description": "Last-writer-wins key."
           },
           "session_id": {
             "type": "string",
-            "description": "Session of a span or trace target, when known. Ignored for session targets. Spec 01 `session_id`."
+            "description": "Session of a span or trace target, when known. Ignored for session targets."
           },
           "source": {
             "$ref": "#/components/schemas/ScoreSource",
-            "description": "Who wrote the score. Spec 01 `source`."
+            "description": "Who wrote the score."
           },
           "target": {
             "$ref": "#/components/schemas/ScoreTarget",
-            "description": "Span, trace, or session this score is attached to. Spec 01 `target`."
+            "description": "Span, trace, or session this score is attached to."
           },
           "updated_at": {
             "type": "string",
             "format": "date-time",
-            "description": "Last-writer-wins version: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `updated_at`."
+            "description": "Last-writer-wins version: `i64` nanoseconds in Rust, an RFC 3339 string in JSON."
           },
           "user_id": {
             "type": "string",
-            "description": "End-user id, when the writer knows it. Spec 01 `user_id`."
+            "description": "End-user id, when the writer knows it."
           },
           "value": {
             "$ref": "#/components/schemas/ScoreValue",
-            "description": "The score value. Spec 01 `data_type`, `value_num`, `value_str`."
+            "description": "The score value."
           }
         }
       },
@@ -41126,7 +41198,7 @@
       },
       "ScoreBrief": {
         "type": "object",
-        "description": "The latest score of one name on a trace or session row.\n\nSpec 09 § Response shapes.",
+        "description": "The latest score of one name on a trace or session row.",
         "required": [
           "score_id",
           "name",
@@ -41155,7 +41227,7 @@
       },
       "ScoreCreate": {
         "type": "object",
-        "description": "One score to write. Spec 06 § Scores, D-F-1, D-G-28.",
+        "description": "One score to write.",
         "required": [
           "target",
           "name",
@@ -41170,7 +41242,7 @@
           "experiment_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Experiment the score belongs to; set together with `dataset_item_id`, on a trace target\n(D-J-12)."
+            "description": "Experiment the score belongs to; set together with `dataset_item_id`, on a trace target\n."
           },
           "metadata": {
             "type": "object",
@@ -41189,7 +41261,7 @@
           "queue_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Annotation queue the score is written from (D-AQ-6). Not part of the derived id."
+            "description": "Annotation queue the score is written from. Not part of the derived id."
           },
           "reason": {
             "type": "string",
@@ -41198,7 +41270,7 @@
           "score_id": {
             "type": "string",
             "format": "uuid",
-            "description": "Client id; a UUIDv7 gives `created_at` from its time (D-G-26). Derived when absent."
+            "description": "Client id; a UUIDv7 gives `created_at` from its time. Derived when absent."
           },
           "session_id": {
             "type": "string",
@@ -41206,7 +41278,7 @@
           },
           "source": {
             "$ref": "#/components/schemas/ScoreSource",
-            "description": "Who wrote the score. Defaults by caller (D-G-27)."
+            "description": "Who wrote the score. Defaults by caller."
           },
           "target": {
             "$ref": "#/components/schemas/ScoreTarget",
@@ -41225,7 +41297,7 @@
       },
       "ScoreDataType": {
         "type": "string",
-        "description": "The kind of value a score carries.\n\nSpec 01 § Score `data_type`.",
+        "description": "The kind of value a score carries.",
         "enum": [
           "numeric",
           "boolean",
@@ -41447,7 +41519,7 @@
       },
       "ScoreSource": {
         "type": "string",
-        "description": "Who wrote a score.\n\nSpec 01 § Score `source` and spec 06 § Scores.",
+        "description": "Who wrote a score.",
         "enum": [
           "api",
           "sdk",
@@ -41597,11 +41669,11 @@
             }
           }
         ],
-        "description": "What a score is attached to.\n\nJSON is internally tagged: `{\"type\":\"span\",\"trace_id\":\"…\",\"span_id\":\"…\"}`. Spec 01 § Score `target`."
+        "description": "What a score is attached to.\n\nJSON is internally tagged: `{\"type\":\"span\",\"trace_id\":\"…\",\"span_id\":\"…\"}`."
       },
       "ScoreTargetKind": {
         "type": "string",
-        "description": "What a score is attached to.\n\nSpec 01 § Score `target`.",
+        "description": "What a score is attached to.",
         "enum": [
           "span",
           "trace",
@@ -41706,7 +41778,7 @@
             }
           }
         ],
-        "description": "The value carried by a score.\n\nJSON is adjacently tagged: `{\"data_type\":\"numeric\",\"value\":0.8}`. A categorical value is\n`{\"data_type\":\"categorical\",\"value\":{\"label\":\"correct\",\"value\":1.0}}`. Spec 01 § Score."
+        "description": "The value carried by a score.\n\nJSON is adjacently tagged: `{\"data_type\":\"numeric\",\"value\":0.8}`. A categorical value is\n`{\"data_type\":\"categorical\",\"value\":{\"label\":\"correct\",\"value\":1.0}}`."
       },
       "ScoreWriteResult": {
         "type": "object",
@@ -41727,7 +41799,7 @@
       },
       "SessionDetail": {
         "type": "object",
-        "description": "Session summary plus its turns.\n\nSpec 09 § Response shapes.",
+        "description": "Session summary plus its turns.",
         "required": [
           "session",
           "turns",
@@ -41740,14 +41812,14 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "True when traces were omitted because the session is larger than [`MAX_SESSION_TRACES`]."
+            "description": "True when traces were omitted because the session is larger than `MAX_SESSION_TRACES`."
           },
           "turns": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/SessionTurn"
             },
-            "description": "Traces by `start_time`. At most [`MAX_SESSION_TRACES`]."
+            "description": "Traces by `start_time`. At most `MAX_SESSION_TRACES`."
           }
         }
       },
@@ -41777,7 +41849,7 @@
       },
       "SessionSort": {
         "type": "string",
-        "description": "Sort key for session lists.\n\nSpec 09 § Observability data.",
+        "description": "Sort key for session lists.",
         "enum": [
           "start_time",
           "end_time",
@@ -41787,7 +41859,7 @@
       },
       "SessionSummary": {
         "type": "object",
-        "description": "One row of the session list.\n\nSpec 01 § Session and spec 09 § Observability data.",
+        "description": "One row of the session list.",
         "required": [
           "session_id",
           "start_time",
@@ -41874,7 +41946,7 @@
       },
       "SessionTurn": {
         "type": "object",
-        "description": "One trace in a session, oldest first, with the root span's payloads.\n\n`input` and `output` are omitted when the trace has no root. Spec 09 § Response shapes.",
+        "description": "One trace in a session, oldest first, with the root span's payloads.\n\n`input` and `output` are omitted when the trace has no root.",
         "required": [
           "trace"
         ],
@@ -41895,7 +41967,7 @@
       },
       "SetLabelRequest": {
         "type": "object",
-        "description": "`PUT /api/v1/projects/{project}/prompts/{prompt}/labels/{label}` body (D-V-8).",
+        "description": "`PUT /api/v1/projects/{project}/prompts/{prompt}/labels/{label}` body.",
         "required": [
           "version"
         ],
@@ -41924,7 +41996,7 @@
       },
       "SetupRequest": {
         "type": "object",
-        "description": "`POST /api/auth/setup`. The token is the one logged at startup (D144).",
+        "description": "`POST /api/auth/setup`. The token is the one logged at startup.",
         "required": [
           "setup_token",
           "email",
@@ -41995,7 +42067,7 @@
       },
       "SignupPolicy": {
         "type": "string",
-        "description": "Who may register after the first user exists.\n\nSpec 08 `CETRA_AUTH_SIGNUP`.",
+        "description": "Who may register after the first user exists.",
         "enum": [
           "open",
           "invite_only",
@@ -42079,7 +42151,7 @@
       },
       "SkippedTrace": {
         "type": "object",
-        "description": "A trace of a bulk add that was not copied (D-J-25).",
+        "description": "A trace of a bulk add that was not copied.",
         "required": [
           "index",
           "trace_id",
@@ -42103,7 +42175,7 @@
       },
       "SortOrder": {
         "type": "string",
-        "description": "Sort direction. Default is descending.\n\nSpec 09 § Conventions.",
+        "description": "Sort direction. Default is descending.",
         "enum": [
           "asc",
           "desc"
@@ -42111,7 +42183,7 @@
       },
       "SpanDetail": {
         "type": "object",
-        "description": "Every stored span column except `project_id`, plus computed `duration_ns` and `model`.\n\n`input_format` and `output_format` are the `format` tag of [`Payload`]. Spec 01 § Span.",
+        "description": "Every stored span column except `project_id`, plus computed `duration_ns` and `model`.\n\n`input_format` and `output_format` are the `format` tag of `Payload`.",
         "required": [
           "trace_id",
           "span_id",
@@ -42274,7 +42346,7 @@
           },
           "prompt_name": {
             "type": "string",
-            "description": "Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes (D-V-15, D-V-16)."
+            "description": "Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes."
           },
           "prompt_version": {
             "type": "integer",
@@ -42400,7 +42472,7 @@
       },
       "SpanEventView": {
         "type": "object",
-        "description": "One span event as returned by the API.\n\nAbsent stored attributes become `{}`. Spec 01 `events`.",
+        "description": "One span event as returned by the API.\n\nAbsent stored attributes become `{}`.",
         "required": [
           "time",
           "name",
@@ -42428,7 +42500,7 @@
       },
       "SpanKind": {
         "type": "string",
-        "description": "Kind of work a span represents.\n\nSpec 01 § Span kinds. Stored in `spans.span_kind`.",
+        "description": "Kind of work a span represents.\n\nStored in `spans.span_kind`.",
         "enum": [
           "llm",
           "embedding",
@@ -42444,7 +42516,7 @@
       },
       "SpanLinkView": {
         "type": "object",
-        "description": "One span link as returned by the API.\n\nAbsent stored attributes become `{}`. Spec 01 `links`.",
+        "description": "One span link as returned by the API.\n\nAbsent stored attributes become `{}`.",
         "required": [
           "trace_id",
           "span_id",
@@ -42490,7 +42562,7 @@
       },
       "SpanSort": {
         "type": "string",
-        "description": "Sort key for span lists.\n\nSpec 09 § Observability data.",
+        "description": "Sort key for span lists.",
         "enum": [
           "start_time",
           "duration",
@@ -42500,7 +42572,7 @@
       },
       "SpanStatus": {
         "type": "string",
-        "description": "OTel span status.\n\nSpec 01 `status`. Stored in `spans.status` and `traces.status`.",
+        "description": "OTel span status.\n\nStored in `spans.status` and `traces.status`.",
         "enum": [
           "unset",
           "ok",
@@ -42509,7 +42581,7 @@
       },
       "SpanSummary": {
         "type": "object",
-        "description": "Light columns of one span, for lists, trees, and the span stream.\n\nSpec 09 § Response shapes.",
+        "description": "Light columns of one span, for lists, trees, and the span stream.",
         "required": [
           "trace_id",
           "span_id",
@@ -42594,7 +42666,7 @@
           },
           "prompt_name": {
             "type": "string",
-            "description": "Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes (D-V-15, D-V-16)."
+            "description": "Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes."
           },
           "prompt_version": {
             "type": "integer",
@@ -42684,13 +42756,13 @@
           },
           "type": {
             "type": "string",
-            "description": "Unified cetra type display name (D-QE-15): `string`, `integer`, `float`, `decimal`,\n`boolean`, `timestamp`, `date`, `interval`, `binary`, `string_list`, `string_map`,\n`list`, `json`, or `null`."
+            "description": "Unified cetra type display name: `string`, `integer`, `float`, `decimal`,\n`boolean`, `timestamp`, `date`, `interval`, `binary`, `string_list`, `string_map`,\n`list`, `json`, or `null`."
           }
         }
       },
       "SqlQueryRequest": {
         "type": "object",
-        "description": "Body of `POST /api/v1/projects/{project}/sql`.\n\nSpec 09 § Observability data, D-H-8.",
+        "description": "Body of `POST /api/v1/projects/{project}/sql`.",
         "required": [
           "query"
         ],
@@ -42713,7 +42785,7 @@
           },
           "query": {
             "type": "string",
-            "description": "One statement, with `{name:Type}` placeholders (spec 05 § Parameters)."
+            "description": "One statement, with `{name:Type}` placeholders."
           },
           "timeout_ms": {
             "type": "integer",
@@ -42732,7 +42804,7 @@
       },
       "SqlQueryResult": {
         "type": "object",
-        "description": "JSON answer of `POST …/sql` (D98).",
+        "description": "JSON answer of `POST …/sql`.",
         "required": [
           "columns",
           "rows",
@@ -42775,7 +42847,7 @@
       },
       "SsoDiscovery": {
         "type": "object",
-        "description": "Whether the email's domain signs in through an org's provider (D-P-60). A function of the\ndomain only.",
+        "description": "Whether the email's domain signs in through an org's provider. A function of the\ndomain only.",
         "required": [
           "sso"
         ],
@@ -42788,7 +42860,7 @@
       },
       "SsoProtocol": {
         "type": "string",
-        "description": "The protocol of an org's provider (D-SA-2, D-SA-17).",
+        "description": "The protocol of an org's provider.",
         "enum": [
           "oidc",
           "saml"
@@ -42860,7 +42932,7 @@
         "properties": {
           "config": {
             "type": "object",
-            "description": "The kind-specific configuration. Absent: the saved configuration, which needs `evaluator_id`.\nFor a webhook, a present configuration needs `webhook_secret` too."
+            "description": "The kind-specific configuration. Absent: the saved configuration, which needs `evaluator_id`. For a webhook, a present configuration needs `webhook_secret` too."
           },
           "kind": {
             "$ref": "#/components/schemas/EvaluatorKind",
@@ -42876,14 +42948,14 @@
           },
           "webhook_secret": {
             "type": "string",
-            "description": "Signing secret of a webhook. Absent: the saved secret, which needs `evaluator_id`.\nRequired with a webhook `config`."
+            "description": "Signing secret of a webhook. Absent: the saved secret, which needs `evaluator_id`. Required with a webhook `config`."
           }
         },
         "additionalProperties": false
       },
       "TestLlmConnectionRequest": {
         "type": "object",
-        "description": "`POST /api/v1/orgs/{org}/llm-connections/{id}/test` body. The draft fields (`adapter`,\n`api_key`, `base_url`, `structured_output`, `extra_headers`) have PATCH semantics: absent means\nthe saved value, including the saved key, which a draft `base_url` or `adapter` also uses\nwhen `api_key` is absent. A test with a draft field that differs from the saved\nvalue, or with `api_key` or `extra_headers`, stores nothing (D-I-53).",
+        "description": "`POST /api/v1/orgs/{org}/llm-connections/{id}/test` body. The draft fields (`adapter`,\n`api_key`, `base_url`, `structured_output`, `extra_headers`) have PATCH semantics: absent means\nthe saved value, including the saved key, which a draft `base_url` or `adapter` also uses\nwhen `api_key` is absent. A test with a draft field that differs from the saved\nvalue, or with `api_key` or `extra_headers`, stores nothing.",
         "properties": {
           "adapter": {
             "$ref": "#/components/schemas/LlmAdapter",
@@ -42924,7 +42996,7 @@
       },
       "TestUnsavedLlmConnectionRequest": {
         "type": "object",
-        "description": "`POST /api/v1/orgs/{org}/llm-connections/test` body: a connection that is not saved. Nothing\nis stored (D-I-53).",
+        "description": "`POST /api/v1/orgs/{org}/llm-connections/test` body: a connection that is not saved. Nothing\nis stored.",
         "required": [
           "adapter",
           "api_key"
@@ -42991,7 +43063,7 @@
       },
       "TextPosition": {
         "type": "object",
-        "description": "A 1-based character position inside a field value.\n\nSpec 09 § Conventions.",
+        "description": "A 1-based character position inside a field value.",
         "required": [
           "line",
           "column"
@@ -43031,7 +43103,7 @@
               "string",
               "null"
             ],
-            "description": "Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept."
           },
           "name": {
             "type": "string",
@@ -43060,7 +43132,7 @@
               "string",
               "null"
             ],
-            "description": "Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept."
           },
           "response": {
             "description": "Tool result, as JSON."
@@ -43077,7 +43149,7 @@
       },
       "TotalRow": {
         "type": "object",
-        "description": "One group of a total, with every measure. Spec 05 § Dashboard queries.",
+        "description": "One group of a total, with every measure.",
         "required": [
           "other",
           "values"
@@ -43117,7 +43189,7 @@
       },
       "TraceDetail": {
         "type": "object",
-        "description": "Trace summary plus its span tree.\n\nSpec 09 § Response shapes.",
+        "description": "Trace summary plus its span tree.",
         "required": [
           "trace",
           "spans",
@@ -43129,7 +43201,7 @@
             "items": {
               "$ref": "#/components/schemas/TreeSpan"
             },
-            "description": "Spans in pre-order. At most [`MAX_TRACE_SPANS`]."
+            "description": "Spans in pre-order. At most `MAX_TRACE_SPANS`."
           },
           "trace": {
             "$ref": "#/components/schemas/TraceSummary",
@@ -43137,7 +43209,7 @@
           },
           "truncated": {
             "type": "boolean",
-            "description": "True when spans were omitted because the trace is larger than [`MAX_TRACE_SPANS`]."
+            "description": "True when spans were omitted because the trace is larger than `MAX_TRACE_SPANS`."
           }
         }
       },
@@ -43172,7 +43244,7 @@
       },
       "TraceRef": {
         "type": "object",
-        "description": "One trace of a bulk add from traces (D-J-25): the trace, and the span when it is not the root.",
+        "description": "One trace of a bulk add from traces: the trace, and the span when it is not the root.",
         "required": [
           "trace_id"
         ],
@@ -43190,7 +43262,7 @@
       },
       "TraceSort": {
         "type": "string",
-        "description": "Sort key for trace lists.\n\nSpec 09 § Observability data.",
+        "description": "Sort key for trace lists.",
         "enum": [
           "start_time",
           "duration",
@@ -43200,7 +43272,7 @@
       },
       "TraceSummary": {
         "type": "object",
-        "description": "One row of the trace list.\n\nSpec 01 § Trace and spec 09 § Observability data.",
+        "description": "One row of the trace list.",
         "required": [
           "trace_id",
           "has_root",
@@ -43305,7 +43377,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Distinct `name@version` of the prompt versions that this trace's spans link (D-V-15).\nOmitted when no span links a prompt version."
+            "description": "Distinct `name@version` of the prompt versions that this trace's spans link. Omitted when no span links a prompt version."
           },
           "reasoning_tokens": {
             "type": "integer",
@@ -43369,7 +43441,7 @@
       },
       "TraceTotals": {
         "type": "object",
-        "description": "Totals of the traces a trace list matches (D-C-31).\n\nSpec 09 § Observability data.",
+        "description": "Totals of the traces a trace list matches.",
         "required": [
           "trace_count",
           "error_trace_count",
@@ -43395,7 +43467,7 @@
       },
       "TreeSpan": {
         "type": "object",
-        "description": "One span in a flat pre-order trace tree.\n\nSpec 09 § Response shapes.",
+        "description": "One span in a flat pre-order trace tree.",
         "required": [
           "depth",
           "detached",
@@ -43447,7 +43519,7 @@
       },
       "UpdateAlertRuleRequest": {
         "type": "object",
-        "description": "Body of `PATCH /alert-rules/{id}`. An absent field keeps its value. A new\n`condition`, or a change of `enabled`, resets the state to `ok` (D-K-4).",
+        "description": "Body of `PATCH /alert-rules/{id}`. An absent field keeps its value. A new\n`condition`, or a change of `enabled`, resets the state to `ok`.",
         "properties": {
           "channel_ids": {
             "type": "array",
@@ -43650,7 +43722,7 @@
       },
       "UpdateIssueRequest": {
         "type": "object",
-        "description": "`PATCH …/issues/{id}` body. Absent means unchanged (spec 09 § Issues).\n\nOptional fields refuse `null`, except `description`, where `null` clears it.",
+        "description": "`PATCH …/issues/{id}` body. Absent means unchanged.\n\nOptional fields refuse `null`, except `description`, where `null` clears it.",
         "properties": {
           "description": {
             "type": [
@@ -43941,10 +44013,14 @@
             "maximum": 36500,
             "minimum": 1
           },
+          "slug": {
+            "type": "string",
+            "description": "New URL slug, under the rules of project creation (2–48 characters of `[a-z0-9-]`, not\n`-` at either end or doubled, never `settings`). Accepted while no API key was ever\ncreated for the project (`slug_changeable`); otherwise `409`. A slug another project of\nthe org uses is `409` with a `slug` field error. The current slug is accepted and changes\nnothing. Absent leaves the slug unchanged."
+          },
           "trace_completion_timeout_s": {
             "type": "integer",
             "format": "int32",
-            "description": "Seconds without a new span after which a trace counts as complete for online rules, 10 to 3600.\nAbsent leaves it unchanged.",
+            "description": "Seconds without a new span after which a trace counts as complete for online rules, 10 to 3600. Absent leaves it unchanged.",
             "minimum": 0
           }
         },
@@ -43952,7 +44028,7 @@
       },
       "UpdatePromptRequest": {
         "type": "object",
-        "description": "`PATCH /api/v1/projects/{project}/prompts/{prompt}` body. An absent field is unchanged.\nThe name, the type and the versions never change (D-V-2, D-V-7).",
+        "description": "`PATCH /api/v1/projects/{project}/prompts/{prompt}` body. An absent field is unchanged. The name, the type and the versions never change.",
         "properties": {
           "description": {
             "type": [
@@ -43973,11 +44049,11 @@
       },
       "UpdateSavedView": {
         "type": "object",
-        "description": "Body of `PATCH /api/v1/projects/{project}/saved-views/{id}`.\n\nOmitted fields are left unchanged. Spec 09 § Observability data.",
+        "description": "Body of `PATCH /api/v1/projects/{project}/saved-views/{id}`.\n\nOmitted fields are left unchanged.",
         "properties": {
           "is_default": {
             "type": "boolean",
-            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope (D-H-6). Omitted: unchanged."
+            "description": "The default of its scope: among the owner's private views of this kind (\"my default\"), or among the project's shared views of this kind (\"project default\"). Setting it clears the other default of that scope. Omitted: unchanged."
           },
           "name": {
             "type": "string",
@@ -43989,7 +44065,7 @@
           },
           "state": {
             "type": "object",
-            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7)."
+            "description": "Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL."
           }
         },
         "additionalProperties": false
@@ -44062,7 +44138,7 @@
               "string",
               "null"
             ],
-            "description": "MIME type, when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "MIME type, when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "modality": {
             "oneOf": [
@@ -44073,14 +44149,14 @@
                 "type": "null"
               }
             ],
-            "description": "Media kind, when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Media kind, when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "transcript": {
             "type": [
               "string",
               "null"
             ],
-            "description": "Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept (D65)."
+            "description": "Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept."
           },
           "type": {
             "type": "string",
@@ -44162,7 +44238,7 @@
       },
       "User": {
         "type": "object",
-        "description": "A user account.\n\nSpec 04 `users` and spec 08.",
+        "description": "A user account.",
         "required": [
           "id",
           "email",
@@ -44200,7 +44276,7 @@
       },
       "UserScore": {
         "type": "object",
-        "description": "Average of one score name over a user's traces (spec 09 § Observability data).",
+        "description": "Average of one score name over a user's traces.",
         "required": [
           "name",
           "data_type",
@@ -44230,7 +44306,7 @@
       },
       "UserSort": {
         "type": "string",
-        "description": "Sort key for user lists.\n\nSpec 09 § Observability data.",
+        "description": "Sort key for user lists.",
         "enum": [
           "last_seen",
           "trace_count",
@@ -44259,7 +44335,7 @@
       },
       "ViewName": {
         "type": "string",
-        "description": "Logical views a filter or SQL query can name.\n\nSpec 05 § Logical views.",
+        "description": "Logical views a filter or SQL query can name.",
         "enum": [
           "spans",
           "traces",
@@ -44271,7 +44347,7 @@
       },
       "ViewSchema": {
         "type": "object",
-        "description": "One logical view.\n\nSpec 05 § Logical views.",
+        "description": "One logical view.",
         "required": [
           "name",
           "description",
@@ -44342,7 +44418,7 @@
       },
       "WidgetPoint": {
         "type": "object",
-        "description": "One bucket of a series. Spec 05 § Dashboard queries.",
+        "description": "One bucket of a series.",
         "required": [
           "time",
           "rows"
@@ -44398,7 +44474,7 @@
       },
       "WidgetQueryRequest": {
         "type": "object",
-        "description": "Body of `POST /api/v1/projects/{project}/dashboards/query`. Spec 05 § Dashboard queries.",
+        "description": "Body of `POST /api/v1/projects/{project}/dashboards/query`.",
         "required": [
           "from",
           "to",
@@ -44504,7 +44580,7 @@
       },
       "WidgetSeries": {
         "type": "object",
-        "description": "One measure of one group over the buckets. Spec 05 § Dashboard queries.",
+        "description": "One measure of one group over the buckets.",
         "required": [
           "measure",
           "other",
@@ -44535,7 +44611,7 @@
       },
       "WidgetSeriesResponse": {
         "type": "object",
-        "description": "A series answer. `shape` is `series`. Spec 05 § Dashboard queries.",
+        "description": "A series answer. `shape` is `series`.",
         "required": [
           "bucket_ns",
           "series"
@@ -44574,7 +44650,7 @@
       },
       "WidgetTotalResponse": {
         "type": "object",
-        "description": "A total answer. `shape` is `total`. Spec 05 § Dashboard queries.",
+        "description": "A total answer. `shape` is `total`.",
         "required": [
           "rows"
         ],
@@ -44670,11 +44746,11 @@
     },
     {
       "name": "playground",
-      "description": "Playground runs: one model run streamed over SSE, traced in cetra-playground (not billed)."
+      "description": "Playground runs: one model run streamed over SSE, traced in `cetra-playground`."
     },
     {
       "name": "prompts",
-      "description": "The prompt registry: versioned prompts with labels (D-V-2)."
+      "description": "The prompt registry: versioned prompts with labels."
     },
     {
       "name": "experiments",
@@ -44682,7 +44758,7 @@
     },
     {
       "name": "model_prices",
-      "description": "Custom and built-in model prices"
+      "description": "Custom and built-in model prices."
     },
     {
       "name": "schema",
@@ -44730,7 +44806,7 @@
     },
     {
       "name": "assistant",
-      "description": "The in-app assistant's conversations, private to their author (D-AS-10)."
+      "description": "The in-app assistant's conversations, private to their author."
     },
     {
       "name": "internal",

@@ -1,0 +1,58 @@
+---
+title: Online evaluation & issues
+description: Score live traffic with online rules, sampling, and USD budgets, and triage recurring failures across Errors, Bad scores, User feedback, and Topics.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import evalIssueDetail from "../../../../assets/screenshots/eval-issue-detail.png";
+import evalOnlineRules from "../../../../assets/screenshots/eval-online-rules.png";
+
+Online evaluation monitors real production traffic continuously, and **Issues** groups repeating failures so you can spot new failure modes without reading thousands of traces by hand.
+
+## Online evaluation rules
+
+Open **Online rules** (`g` then `o`) to attach an [Evaluator](/docs/evaluation/evaluators/) to incoming traces or spans:
+
+<Screenshot src={evalOnlineRules} label="Online rules · Support bot" alt="Online rules view showing an active trace rule with filter, 25% sampling, and daily USD budget alongside a paused span rule." />
+
+- **Target & filter:** pick `Traces` or `Spans` and any [Filter DSL](/docs/tracing/search-and-filters/) expression (the editor previews matching traffic from the last 24 hours). Internal environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces are always excluded.
+- **Sampling (`sample_rate`):** deterministic `0–100%` sampling per trace/span ID.
+- **USD spend budgets:** LLM judge rules accept an optional daily or monthly `budget_usd` (requires the judge model to have a built-in or [custom model price](/docs/tracing/cost-and-tokens/#custom-model-prices)). If spend hits the cap, the rule pauses and **auto-resumes** at the next UTC day/month rollover. Rules also auto-pause on sustained failures or LLM connection errors.
+- **Backfilling past traffic:** click **Run on existing data** on any rule to score a historical window (up to 30 days / 10,000 targets), skipping already-scored targets.
+
+## Issues and issue sources
+
+Configure **Issue sources** (`g` then `n`) to automatically cluster repeating problems into **Issues** (`g` then `y`):
+
+<Screenshot src={evalIssueDetail} label="Issues · Support bot" alt="Issue detail view for Answer contradicts its sources showing the 14-day occurrence chart, LLM-generated summary, example traces, and triage actions." />
+
+| Source kind | Input stream | Grouping | Needs LLM + Embeddings? |
+|---|---|---|---|
+| **Errors** | Error spans (`status = 'error'`) | Deterministic fingerprint (normalizes URLs, UUIDs, numbers, IDs) | **No** (zero LLM cost) |
+| **Bad scores** | Low/failing scores on 1–8 score names | LLM summary + embedding clustering | **Yes** |
+| **User feedback** | Negative end-user or human feedback scores | LLM summary + embedding clustering | **Yes** |
+| **Topics** | Completed traces matching a filter | LLM summary + embedding clustering | **Yes** |
+
+For **Bad scores** and **User feedback**, numeric and categorical score names need a [score definition](/docs/evaluation/scores-and-annotation/#score-definitions) with `direction` (`higher` or `lower`) so cetra knows which end of the scale is bad. LLM-based sources support `sample_rate`, a `daily_cap`, and an optional `budget_usd` (remember **Anthropic** connections cannot be used for embeddings).
+
+### Triaging and closing the loop
+
+- **States & regression detection:** triage issues as **`open`**, **`resolved`**, **`ignored`**, or **`merged`**. If a **`resolved`** issue gets a new occurrence whose trace started *after* resolution, cetra automatically reopens it and flags it **`regressed`**.
+- **Notifications & alerts:** attach notification channels to an issue source for 10-minute digests of new/regressed issues, or add an `issue_occurrences` rule under [Alerts](/docs/platform/alerts/).
+- **Export to Datasets or Queues:** from any issue detail page, send recent occurrence traces straight into a **Dataset** (up to 100 traces) or an **Annotation queue** (up to 1,000 targets).
+
+<details>
+<summary>Settlement, clustering cadence & pause details</summary>
+
+- **Trace settlement:** online rules wait 5 s after the root span arrives (or `trace_completion_timeout_s`, default 60 s, when no root span is present) before evaluating.
+- **LLM clustering:** each candidate is summarized and embedded, joining an existing issue when cosine similarity meets `floor` (default `0.80`). Unmatched candidates cluster into new named issues on periodic refits (1 hour after source creation, then every 6 hours, or manually) once a cluster reaches `min_issue_size` (default `5`).
+- **Rule pauses:** `budget`, `errors`, and `connection` pauses appear as banners on **Online rules** (they do not fire alert channels). A passing LLM connection test or key rotation resumes connection-paused rules automatically.
+
+</details>
+
+## Next steps
+
+- [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) — turn exported issue traces into regression suites.
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/) — build the checks and LLM judges that power online rules.
+- [Alerts](/docs/platform/alerts/) — alert Slack, webhooks, or email when an issue spikes.

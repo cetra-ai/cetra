@@ -94,7 +94,10 @@ function NewOrgForm({ create, onDone }: { create: CreateOrgMutation; onDone: () 
           // org before the navigation (README § Pitfalls).
           await queryClient.refetchQueries({ queryKey: meQuery.queryKey, type: "all" });
           onDone();
-          void navigate({ to: "/$org", params: { org: data.slug } });
+          void navigate({
+            to: "/$org/$project/traces",
+            params: { org: data.slug, project: data.project.slug },
+          });
         },
         onError: (caught) => {
           if (problemOf(caught)?.status === 409) {

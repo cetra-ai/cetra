@@ -19,6 +19,7 @@ import {
   IDLE_RUN,
   RunColumn,
   type RunState,
+  type Verdict,
   type VersionOption,
 } from "@/components/playground/run-column";
 import { SaveDialog } from "@/components/playground/save-dialog";
@@ -27,7 +28,7 @@ import { useProject } from "@/components/shell/project-context";
 import { Button } from "@/components/ui/button";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { Skeleton } from "@/components/ui/skeleton";
-import { isEmbedMode } from "@/lib/embed";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import {
   blockedMessages,
   type Column,
@@ -37,6 +38,7 @@ import {
   draftFromSpan,
   type Entry,
   emptyDraft,
+  lastUserText,
   loadDraft,
   type Message,
   pinColumn,
@@ -66,6 +68,19 @@ type PlaygroundSearch = {
   vars?: Record<string, string>;
   /** Embed-mode only: when 1, triggers `runAll()` once all columns finish loading. */
   autorun?: 1;
+  /**
+   * Embed-mode only: `runs` hides the message editor and the settings, and shows the last user
+   * message above the columns. (Not `focus`: the trace pages' `focus` takes other values, and the
+   * router merges every route's search type.)
+   */
+  layout?: "runs";
+  /**
+   * Embed-mode only: a verdict per column, in column order, as a JSON array of strings: "+text"
+   * is a good answer, "-text" a poor one (at most 4, each at most 120 characters); any other
+   * entry is kept as "" and gives that column none. The strings stay as written, so the param
+   * survives the router writing the search back.
+   */
+  verdicts?: string[];
 };
 
 const COLUMN_LIMIT = 4;
@@ -111,7 +126,43 @@ function parsePlaygroundSearch(search: Record<string, unknown>): PlaygroundSearc
     run: typeof search.run === "string" ? hexId(search.run, 32) : undefined,
     vars: parseSearchVars(search.vars),
     autorun: isEmbedMode() && (search.autorun === 1 || search.autorun === "1") ? 1 : undefined,
+    layout: isEmbedMode() && search.layout === "runs" ? "runs" : undefined,
+    verdicts: isEmbedMode() ? parseVerdicts(search.verdicts) : undefined,
   };
+}
+
+const VERDICTS_MAX = COLUMN_LIMIT;
+const VERDICT_TEXT_MAX = 120;
+
+/** The `verdicts` search param (see `PlaygroundSearch`); `undefined` when it is not an array. */
+function parseVerdicts(value: unknown): string[] | undefined {
+  let raw: unknown = value;
+  if (typeof value === "string") {
+    try {
+      raw = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(raw)) {
+    return undefined;
+  }
+  return raw
+    .slice(0, VERDICTS_MAX)
+    .map((entry) => (typeof entry === "string" && verdictOf(entry) !== undefined ? entry : ""));
+}
+
+/** A verdict from its search text: "+text" good, "-text" poor; `undefined` otherwise. */
+function verdictOf(entry: string): Verdict | undefined {
+  if (entry.length < 2 || entry.length > VERDICT_TEXT_MAX + 1) {
+    return undefined;
+  }
+  const sign = entry[0];
+  const text = entry.slice(1).trim();
+  if ((sign !== "+" && sign !== "-") || text === "") {
+    return undefined;
+  }
+  return { good: sign === "+", text };
 }
 
 function parseSearchVars(value: unknown): Record<string, string> | undefined {
@@ -609,6 +660,8 @@ function PlaygroundWorkspace({
     span: spanId,
     vars: searchVars,
     autorun: searchAutorun,
+    layout,
+    verdicts,
   } = search;
   const sourceKey = urlSourceKey(searchPrompt, promptVersion, traceId, spanId, compareVersion);
   useEffect(() => {
@@ -815,6 +868,16 @@ function PlaygroundWorkspace({
       .filter((column) => promptName !== undefined && column.version !== undefined)
       .map((column) => column.id),
   );
+  // The first column's pinned version, which the later pinned columns' templates are diffed against.
+  const baseVersion = promptName === undefined ? undefined : draft.columns[0]?.version;
+  const templateBase = useMemo(() => {
+    const template = baseVersion === undefined ? undefined : templates.get(baseVersion);
+    return baseVersion === undefined || template === undefined
+      ? undefined
+      : { version: baseVersion, template };
+  }, [baseVersion, templates]);
+  const question = layout === "runs" ? lastUserText(draft) : undefined;
+  const verdictList = useMemo(() => (verdicts ?? []).map((entry) => verdictOf(entry)), [verdicts]);
   // The variables and placeholders the settings list: the draft's and the pinned versions' (D-C-30).
   const pinnedDrafts = draft.columns.flatMap((column, index) => {
     const target = columnDrafts[index];
@@ -955,8 +1018,13 @@ function PlaygroundWorkspace({
     [editDraft],
   );
 
+  // In the site's previews the draft is not the visitor's to build on: the click says so instead.
   const addAnswer = useCallback(
     (message: Message) => {
+      if (isEmbedMode()) {
+        notifyEmbedBlocked();
+        return;
+      }
       editDraft((previous) => ({ ...previous, entries: [...previous.entries, message] }));
     },
     [editDraft],
@@ -1213,6 +1281,48 @@ function PlaygroundWorkspace({
     }
   }
 
+  const columnsView = (
+    <div
+      className={
+        layout === "runs"
+          ? "flex min-h-0 flex-1 gap-3 overflow-x-auto pb-2"
+          : "flex h-full min-h-0 gap-3 overflow-x-auto pb-2 pl-3"
+      }
+    >
+      {draft.columns.map((column, index) => (
+        <RunColumn
+          key={column.id}
+          number={index + 1}
+          column={column}
+          run={runs[column.id] ?? IDLE_RUN}
+          connections={connections}
+          errors={columnErrors[column.id] ?? NO_ERRORS}
+          runReason={columnRunReason(column)}
+          versions={versionOptions}
+          template={
+            pinnedIds.has(column.id) && column.version !== undefined
+              ? templates.get(column.version)
+              : undefined
+          }
+          templateBase={
+            index > 0 && pinnedIds.has(column.id) && column.version !== templateBase?.version
+              ? templateBase
+              : undefined
+          }
+          verdict={verdictList[index]}
+          onPickVersion={pickVersion}
+          shortcut={shortcut}
+          canRemove={draft.columns.length > 1}
+          onChange={updateColumn}
+          onRun={startRun}
+          onStop={stopColumn}
+          onRemove={removeColumn}
+          onAddAnswer={addAnswer}
+        />
+      ))}
+    </div>
+  );
+
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: the page-wide run shortcut listens on the page
     <div className="flex h-full min-h-0 flex-col" onKeyDown={onShortcut}>
@@ -1297,64 +1407,50 @@ function PlaygroundWorkspace({
           </p>
         )}
         <FormError message={openError} />
-        <ResizablePanelGroup
-          id="playground-split"
-          orientation="horizontal"
-          className="min-h-0 flex-1"
-        >
-          <ResizablePanel
-            id="playground-editor"
-            defaultSize="40%"
-            minSize="25%"
-            className="min-h-0"
+        {layout === "runs" ? (
+          <div className="flex min-h-0 flex-1 flex-col gap-3">
+            {question === undefined ? null : (
+              <p className="flex gap-2 text-body">
+                <span className="shrink-0 text-muted-foreground">User</span>
+                <span className="font-medium">{question}</span>
+              </p>
+            )}
+            {columnsView}
+          </div>
+        ) : (
+          <ResizablePanelGroup
+            id="playground-split"
+            orientation="horizontal"
+            className="min-h-0 flex-1"
           >
-            <div className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto pr-3">
-              <MessageEditor
-                key={loadKey}
-                entries={draft.entries}
-                errors={editorErrors}
-                onChange={setEntries}
-              />
-              <SettingsPanel
-                draft={draft}
-                errors={settingsErrors}
-                onChange={updateDraft}
-                variables={inputs.variables}
-                placeholders={inputs.placeholders}
-              />
-            </div>
-          </ResizablePanel>
-          <ResizableHandle withHandle />
-          <ResizablePanel id="playground-columns" minSize="30%" className="min-h-0">
-            <div className="flex h-full min-h-0 gap-3 overflow-x-auto pb-2 pl-3">
-              {draft.columns.map((column, index) => (
-                <RunColumn
-                  key={column.id}
-                  number={index + 1}
-                  column={column}
-                  run={runs[column.id] ?? IDLE_RUN}
-                  connections={connections}
-                  errors={columnErrors[column.id] ?? NO_ERRORS}
-                  runReason={columnRunReason(column)}
-                  versions={versionOptions}
-                  template={
-                    pinnedIds.has(column.id) && column.version !== undefined
-                      ? templates.get(column.version)
-                      : undefined
-                  }
-                  onPickVersion={pickVersion}
-                  shortcut={shortcut}
-                  canRemove={draft.columns.length > 1}
-                  onChange={updateColumn}
-                  onRun={startRun}
-                  onStop={stopColumn}
-                  onRemove={removeColumn}
-                  onAddAnswer={addAnswer}
+            <ResizablePanel
+              id="playground-editor"
+              defaultSize="40%"
+              minSize="25%"
+              className="min-h-0"
+            >
+              <div className="flex h-full min-h-0 flex-col gap-6 overflow-y-auto pr-3">
+                <MessageEditor
+                  key={loadKey}
+                  entries={draft.entries}
+                  errors={editorErrors}
+                  onChange={setEntries}
                 />
-              ))}
-            </div>
-          </ResizablePanel>
-        </ResizablePanelGroup>
+                <SettingsPanel
+                  draft={draft}
+                  errors={settingsErrors}
+                  onChange={updateDraft}
+                  variables={inputs.variables}
+                  placeholders={inputs.placeholders}
+                />
+              </div>
+            </ResizablePanel>
+            <ResizableHandle withHandle />
+            <ResizablePanel id="playground-columns" minSize="30%" className="min-h-0">
+              {columnsView}
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        )}
       </div>
       <SaveDialog
         open={saveOpen}

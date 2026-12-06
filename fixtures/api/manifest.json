@@ -1632,6 +1632,14 @@
     "file": "static/online-rule-resumed.json"
   },
   {
+    "operation_id": "post_org",
+    "path_params": {},
+    "query": {},
+    "status": 201,
+    "content_type": "application/json",
+    "file": "static/org-created.json"
+  },
+  {
     "operation_id": "post_org_invite",
     "path_params": {
       "org": "acme"

@@ -3,13 +3,9 @@ title: LiteLLM
 description: "Trace LiteLLM calls with cetra from Python, with the OpenInference LiteLLM instrumentation."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra can trace LiteLLM calls from Python through the OpenInference LiteLLM instrumentation.
 
 Running the LiteLLM Proxy instead? See [LiteLLM Proxy](/docs/integrations/litellm-proxy/).
-
-<Backing tests={["sdks/python/tests/test_instrument.py::test_other_registry_entries_import[litellm]"]} />
 
 ## Install
 
@@ -39,13 +35,8 @@ cetra.flush()
 
 cetra reads the spans of the OpenInference LiteLLM instrumentation with the OpenInference convention. See [Semantic conventions](/docs/concepts/conventions/).
 
-## Limits
-
-- No captured spans of this instrumentation are in the repository. The only check is an SDK test that imports the instrumentor when the extra is installed. This page does not say which fields a LiteLLM call fills.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
-
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

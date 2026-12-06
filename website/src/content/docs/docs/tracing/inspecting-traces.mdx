@@ -1,0 +1,51 @@
+---
+title: Inspecting traces
+description: Debug LLM requests in Traces and Spans using Live mode, Tree, Timeline, and Transcript views, and payload inspection.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import traceTimeline from "../../../../assets/screenshots/trace-timeline.png";
+import traceTranscript from "../../../../assets/screenshots/trace-transcript.png";
+
+cetra gives you two entry points for debugging — **Traces** (`g` then `t`) for end-to-end requests and **Spans** (`g` then `p`) for individual operations (such as every `llm` call to one model, every failed `tool`, or `TTFT` regressions). Clicking any row in Spans opens its parent trace with that span selected.
+
+<Aside>
+  By default, list views hide internal evaluation runs (`cetra-eval`), Playground runs (`cetra-playground`), Assistant runs (`cetra-assistant`), and experiment traces. Toggle them in the toolbar **Include** menu when you want to see them alongside production traffic.
+</Aside>
+
+## Watching traffic in Live mode
+
+Toggle **Live** in the **Traces** toolbar to stream arriving traces in real time over SSE (requires a relative time range and newest-first sort). Scrolling down pauses auto-scroll and buffers new rows so the table never jumps under your cursor.
+
+Opening an active or recent trace subscribes to its spans automatically so long-running agent traces fill in live; click **Stop** in the header to freeze it.
+
+## Tree, Timeline, and Transcript
+
+Press `t` inside any open trace to cycle between its three views:
+
+- **Tree** — parent-child span hierarchy with per-span duration, tokens, and cost. Use **Search spans…** or **Errors only** on deep agent traces; bottleneck spans with high self time highlight in amber.
+- **Timeline** — waterfall view of parallel tool calls, sequential retries, and idle gaps. Drag the axis header (or `Ctrl`/`⌘` + scroll) to zoom, double-click a bar to focus it, and press `0` to fit.
+
+<Screenshot src={traceTimeline} label="Timeline · Support bot" alt="Full-page Timeline view of a support-agent trace showing color-coded waterfall bars, a failed LLM span, and the selected span's Input / Output panel." />
+
+- **Transcript** — flattens the trace into a readable conversation of user inputs, assistant replies, and tool calls. Click any turn to inspect its underlying span.
+
+<Screenshot src={traceTranscript} label="Transcript · Code agent" alt="Transcript view of a coding-agent trace showing a linear sequence of prompts, tool calls, and assistant replies alongside the trace summary." />
+
+## Inspecting a span
+
+Selecting a span updates the right pane with timing (`TTFT`, duration), token breakdown, cost, model, provider, and links to its session, prompt version, and user.
+
+- **Chat** — rendered system instructions, tool definitions, message bubbles, media attachments, and linked tool-call durations (shown when payloads normalize to messages).
+- **Input / Output** — raw payloads switchable between **Pretty**, **JSON**, and **Raw**.
+- **Attributes** — searchable metadata, OTel attributes, resource attributes, request params, events, and links. Hover any row and click `+` to filter the list by that exact key and value.
+- **Scores** and **Annotate** — inspect existing scores or record a manual score while debugging.
+
+When an `llm` span is selected, click **Open in playground** in the header to replay that exact prompt and model interactively.
+
+## Next steps
+
+- [Sessions & users](/docs/tracing/sessions-and-users/) — group multi-turn conversations and track per-user cost and errors.
+- [Search, filters & saved views](/docs/tracing/search-and-filters/) — narrow traces with facets, Filter DSL, and full-text search.
+- [Navigating the UI](/docs/get-started/ui/) — keyboard shortcuts and `⌘K` tips.

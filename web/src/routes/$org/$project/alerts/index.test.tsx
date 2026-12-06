@@ -970,3 +970,39 @@ it("shows the empty history in the panel", async () => {
     await within(panel).findByText("No events yet. Events appear when the rule fires or resolves."),
   ).toBeInTheDocument();
 });
+
+it("keeps a toggled rule in its row until the page is opened again", async () => {
+  let enabled = true;
+  server.use(
+    http.get(RULES, () =>
+      HttpResponse.json({
+        ...rulesFixture,
+        data: rulesFixture.data.map((rule) => (rule.id === HIGH_ID ? { ...rule, enabled } : rule)),
+      }),
+    ),
+    http.patch(RULE, () => {
+      enabled = false;
+      return HttpResponse.json({ ...rulesFixture.data[1], enabled: false });
+    }),
+  );
+  const names = (table: HTMLElement) =>
+    within(table)
+      .getAllByRole("row")
+      .slice(1)
+      .map((row) => row.querySelector("td")?.textContent ?? "");
+
+  const first = await renderApp(PAGE);
+  const table = await screen.findByRole("table", { name: "Alert rules" });
+  const before = names(table);
+  expect(before[0]).toContain("High error rate");
+  await first.user.click(within(table).getByRole("switch", { name: "Enable High error rate" }));
+  await waitFor(() =>
+    expect(within(table).getByRole("switch", { name: "Enable High error rate" })).not.toBeChecked(),
+  );
+  expect(names(table)).toEqual(before);
+  first.unmount();
+
+  await renderApp(PAGE);
+  const reopened = await screen.findByRole("table", { name: "Alert rules" });
+  expect(names(reopened).at(-1)).toContain("High error rate");
+});

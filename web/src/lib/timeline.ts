@@ -297,6 +297,24 @@ export function slowSpans(
   );
 }
 
+/**
+ * The spans to flag as costly: at most three, the largest costs above 20 % of the trace's cost,
+ * the same rule as slow spans. A span's cost is its own (the trace's is the sum). Roots are never flagged.
+ */
+export function costlySpans(
+  spans: readonly { depth: number; span: { span_id: string; cost_total?: number } }[],
+  traceCost: number | undefined,
+): Set<string> {
+  if (traceCost === undefined || !(traceCost > 0)) {
+    return new Set();
+  }
+  const candidates = spans.filter(
+    (row) => row.depth > 0 && (row.span.cost_total ?? 0) / traceCost > SLOW_SELF_SHARE,
+  );
+  candidates.sort((left, right) => (right.span.cost_total ?? 0) - (left.span.cost_total ?? 0));
+  return new Set(candidates.slice(0, SLOW_MAX_SPANS).map((row) => row.span.span_id));
+}
+
 export type LabelPlacement = "inside" | "right" | "left";
 
 /**

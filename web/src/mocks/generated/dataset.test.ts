@@ -573,9 +573,9 @@ it("fails the coding agent's first test run", () => {
   expect(trace.status).toBe("error");
   expect(trace.error_count).toBe(1);
 
-  const failed = spans[8];
+  const failed = spans[9];
   if (!failed) {
-    throw new Error("the coding agent has a span at position 8");
+    throw new Error("the coding agent has a span at position 9");
   }
   expect(failed.span.name).toBe("run_tests");
   expect(failed.span.status).toBe("error");
@@ -589,9 +589,9 @@ it("fails the coding agent's first test run", () => {
   expect(event.name).toBe("exception");
   expect(event.attributes).toMatchObject({ "exception.message": "1 failed, 47 passed" });
 
-  const passed = spans[12];
+  const passed = spans[13];
   if (!passed) {
-    throw new Error("the coding agent has a span at position 12");
+    throw new Error("the coding agent has a span at position 13");
   }
   expect(passed.span.name).toBe("run_tests");
   expect(passed.span.status).toBe("ok");
@@ -730,15 +730,15 @@ it("the support dataset holds the support hero only", () => {
   expect(hero?.user_id).toBe("user-012");
   for (const index of [4, 5, 6]) {
     const trace = dataset.traces[index];
-    expect(SUPPORT_PROFILE.names).toContain(trace?.name);
     const preview = trace?.input_preview;
-    expect(
-      SUPPORT_TURNS.some(
-        (topic) =>
-          topic.question === preview ||
-          topic.followUps.some((followUp) => followUp.question === preview),
-      ),
-    ).toBe(true);
+    const topic = SUPPORT_TURNS.find(
+      (candidate) =>
+        candidate.question === preview ||
+        candidate.followUps.some((followUp) => followUp.question === preview),
+    );
+    expect(topic).toBeDefined();
+    // A generated support trace is named after its topic's agent.
+    expect(trace?.name).toBe(topic?.agent);
   }
 });
 
@@ -760,8 +760,13 @@ function digestOf(dataset: Dataset): string {
   return hash.digest("hex");
 }
 
-/** The digest of the support output before M16 (P1): the profile with every showcase keeps it (the default now holds the support hero only). */
-const SUPPORT_DIGEST = "713b3032e536912b16edde65f86a421942cfe3ba4bdf32cc226667fb05edf471";
+/**
+ * The digest of the support output before M16 (P1): the profile with every showcase keeps it (the default now
+ * holds the support hero only). Retaken when the coding showcase gained its fixture `read_file` and the
+ * costly "write patch" call, which it includes, again when generated support traces were named after
+ * their topic's agent, and again when `SUPPORT_PROFILE` gained `metadata.feature` for Cost by feature.
+ */
+const SUPPORT_DIGEST = "74589ed8f900ed1a42f02894c256445cf8f207bb400568cb0788b132ab600984";
 
 it("keeps the support output byte-identical", () => {
   const explicit = createDataset({

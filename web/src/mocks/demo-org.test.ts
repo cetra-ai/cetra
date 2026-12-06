@@ -24,6 +24,21 @@ describe("mockPathOf", () => {
 });
 
 describe("demoFetch", () => {
+  it("names the Demo org cetra demo", async () => {
+    const response = await demoFetch(new Request(`${ORIGIN}/api/v1/orgs/demo`));
+    expect(await response.json()).toMatchObject({ slug: "demo", name: "cetra demo" });
+  });
+
+  it("answers the org home from now, not the fixtures", async () => {
+    const response = await demoFetch(new Request(`${ORIGIN}/api/v1/orgs/demo/projects/activity`));
+    const body = (await response.json()) as { to: string; data: { traces: number }[] };
+    expect(Math.abs(Date.now() - Date.parse(body.to))).toBeLessThan(60_000);
+    expect(body.data.some((entry) => entry.traces === 42)).toBe(false);
+    const project = await demoFetch(new Request(`${ORIGIN}/api/v1/projects/demo%2Fsupport-bot`));
+    const { last_ingest_at } = (await project.json()) as { last_ingest_at: string };
+    expect(Date.now() - Date.parse(last_ingest_at)).toBeLessThan(120_000);
+  });
+
   it("lists the four story projects of the Demo org", async () => {
     const response = await demoFetch(new Request(`${ORIGIN}/api/v1/orgs/demo/projects`));
     expect(response.status).toBe(200);
@@ -65,5 +80,18 @@ describe("demoFetch", () => {
     await expect(
       demoFetch(new Request(`${ORIGIN}/api/v1/orgs/demo/projects`, { signal: controller.signal })),
     ).rejects.toMatchObject({ name: "AbortError" });
+  });
+});
+
+describe("demoFetch links", () => {
+  it("points the support story answer's links at the Demo org", async () => {
+    const response = await demoFetch(
+      new Request(
+        `${ORIGIN}/api/v1/projects/demo%2Fsupport-bot/assistant/conversations/01900000-0000-7000-8000-000000570801`,
+      ),
+    );
+    const text = JSON.stringify(await response.json());
+    expect(text).toContain("(/demo/support-bot/traces?");
+    expect(text).not.toContain("/{org}/");
   });
 });

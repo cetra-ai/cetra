@@ -164,3 +164,17 @@ it("shows a failed tool span's error on the call's line", () => {
   );
   expect(screen.getByRole("button", { name: /^lookup\(/ })).toHaveTextContent("timeout");
 });
+
+it("labels the answer with an Output divider, and shows none for a call without one", () => {
+  const input: Schema<"Message">[] = [{ role: "user", parts: [{ type: "text", content: "Hi" }] }];
+  const { rerender } = render(<ChatView input={input} output={[]} />);
+  expect(screen.queryByText("Output")).not.toBeInTheDocument();
+  rerender(
+    <ChatView
+      input={input}
+      output={[{ role: "assistant", parts: [{ type: "text", content: "Hello" }] }]}
+    />,
+  );
+  expect(screen.getByText("Output")).toBeInTheDocument();
+  expect(screen.getByText("Hello")).toBeInTheDocument();
+});

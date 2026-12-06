@@ -2,7 +2,7 @@
 
 ## Bootstrapping
 
-- On first start with an empty `users` table, the UI shows a **setup page** at `/setup?token=…`. While no user exists, `cetra serve` generates a random setup token at startup and logs that URL once at `warn` (D144). This is the only secret that is ever logged. `POST /api/auth/setup` requires the token. The first user signs up with email/password (or via a configured OIDC provider), becomes `is_instance_admin`, and creates the first org + project (owner role). An API key is shown at the end with copy-paste OTel/SDK snippets.
+- On first start with an empty `users` table, the UI shows a **setup page** at `/setup?token=…`. While no user exists, `cetra serve` generates a random setup token at startup and logs that URL once at `warn` (D144). This is the only secret that is ever logged. `POST /api/auth/setup` requires the token. The first user signs up with email/password (or via a configured OIDC provider), becomes `is_instance_admin`, and creates the first org + project (owner role). An API key is shown at the end, on the first screen (spec 11, D-FR-3): the key, the `init` command and agent prompt, and snippets that set the key through the environment.
 - Headless alternative: `CETRA_INIT_ADMIN_EMAIL`, `CETRA_INIT_ADMIN_PASSWORD`, `CETRA_INIT_ORG`, `CETRA_INIT_PROJECT`, `CETRA_INIT_SECRET_KEY` (optional: a pre-chosen `sk` value, for IaC). It runs once, in one transaction, only when `users` is empty, and does not need the setup token. When `CETRA_INIT_SECRET_KEY` is set, it must be `sk-cetra-` plus 32 base62 characters, or startup fails. `CETRA_INIT_READ_KEY` (optional) is a second pre-chosen `sk` value of the same project, created in the same transaction with scope `read` only and the name `init-read`, so an operator can read the project at once, also in restore mode (D-N-38). It has the same format check, must differ from `CETRA_INIT_SECRET_KEY`, and either failure stops startup with an error that names the variable, never the value. On a database that already has a user, every `CETRA_INIT_*` value is ignored, these keys included, and not checked.
 
 ## Sign-up policy
@@ -144,7 +144,7 @@ Setting an override needs the `project_roles` entitlement (Teams add-on or an en
 | Move protected prompt labels, edit the protected list (D-V-10) | | | ✓ | ✓ |
 | Create and edit annotation queues, add and remove items (D-AQ-11) | | ✓ | ✓ | ✓ |
 | Use the in-app assistant: chat and manage one's own conversations, with a session only (D-AS-4) | | ✓ | ✓ | ✓ |
-| Manage API keys, LLM connections, the assistant setting (D-AS-3), project settings (retention), GDPR deletions | | | ✓ | ✓ |
+| Manage API keys, LLM connections, the assistant setting (D-AS-3), project settings (retention; the slug until the project has had an API key, D-FR-6), GDPR deletions | | | ✓ | ✓ |
 | Create/delete projects, manage members & invites, org limits | | | ✓ | ✓ |
 | Delete org, transfer ownership, change owners | | | | ✓ |
 | Manage SCIM provisioning: enable, default role, tokens (session only, `ManageProvisioning`) | | | | ✓ |
@@ -185,7 +185,7 @@ API keys are project-bound and their scopes map onto permissions: `ingest` (OTLP
 - Stored as SHA-256 hex (high-entropy keys don't need a slow hash). The display `prefix` is the type prefix plus the first 6 random characters (for example `sk-cetra-a1B2c3`) (D140). Shown once at creation.
 - Optional `expires_at`. `last_used_at` is coalesced in memory and written every 60 s and at shutdown.
 - Header: `Authorization: Bearer <key>`. Credentials are read only from that header, never from a query string. The auth layer caches `hash → principal` for 60 s. Revoking or expiring a key evicts the entry at once in this process.
-- CLI login: `cetra login --url https://…` gets a device code (§ Device authorization), prints the URL and the code, and opens the browser unless `--no-browser` is given. It polls until the user approves or denies on `/device`, or the code expires after 10 minutes. On approval it gets a `read, write` PAT named `CLI on <host>` (`CLI` without a host) that expires after 90 days, checks it with `GET /api/auth/me`, and saves it in `~/.config/cetra/credentials.toml` (0600) under the URL given to `--url`. Because the token expires after 90 days, `cetra login` must be run again then. `cetra logout` revokes that PAT with `DELETE /api/v1/me/tokens/current`. The device flow works when the browser runs on another machine (SSH, containers) (D-AO-4).
+- CLI login: `cetra login [--url https://…]` resolves the server from `--url`, then `CETRA_URL`, then the single saved server in `~/.config/cetra/credentials.toml`, else `https://app.cetra.sh`. It gets a device code (§ Device authorization), prints the URL and the code, and opens the browser unless `--no-browser` is given. It polls until the user approves or denies on `/device`, or the code expires after 10 minutes (following one `400 moved` answer to the org's regional cell when signing in via the control plane). On approval it gets a `read, write` PAT named `CLI on <host>` (`CLI` without a host) that expires after 90 days, checks it with `GET /api/auth/me` on the answering server, and saves it in `~/.config/cetra/credentials.toml` (0600) under that server URL. Because the token expires after 90 days, `cetra login` must be run again then. `cetra logout` revokes that PAT with `DELETE /api/v1/me/tokens/current`. The device flow works when the browser runs on another machine (SSH, containers) (D-AO-4).
 
 ### Device authorization (D-AO-3)
 
@@ -242,6 +242,8 @@ Records carry user, org, project, key and token ids, the client IP and the user 
 Unauthenticated failures write no row, only a tracing line: a failed login for an unknown email logs `account = "unknown"`, and a control-plane token that fails is refused without a record. A SCIM call with an unknown, revoked or expired token is refused the same way. SCIM operations that change a member record it with the SCIM token as the actor (`scim_token`), and the target is the cetra user id. A failed login for a known account writes at most one row per account per minute.
 
 The catalog also covers project objects (evaluators, online rules, score definitions, alert rules and channels, LLM connections, model prices, prompts, datasets, issue sources, dashboards, annotation queues and the assistant setting) and data leaving the product: SQL runs, SQL and dataset exports, and MCP tool calls that name a project. SQL runs, exports and MCP tool calls record a SHA-256 of the query text, never the text, before they run.
+
+A project slug change records `project.slug_changed`, with no details (D-FR-6).
 
 Stream changes record `audit.stream_set`, `audit.stream_removed` and `audit.stream_secret_rotated`, with the host, whether a header is set and the enabled flag, never the header value or the secret (EA M4, spec 04 § Audit stream destinations).
 

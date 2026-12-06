@@ -35,13 +35,12 @@ cetra.flush()
 - The spans come from the instrumentation of the provider SDK that aisuite calls, for the providers that `cetra.init` instruments.
 - Token counts and cost come from those spans.
 
-## Limits
+## Notes
 
 - aisuite calls each provider's own SDK, so the spans come from that SDK's instrumentation; a provider without an instrumentation in `cetra-sdk` is not traced.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

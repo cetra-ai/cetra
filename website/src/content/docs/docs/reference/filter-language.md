@@ -3,7 +3,7 @@ title: Filter language
 description: The grammar, fields, operators, values and functions of the filter bar, with examples.
 ---
 
-Use this page to write filters for the filter bar, the REST API and the dashboard. For a walk-through, see [Filters and search](/docs/tracing/filters-and-search/).
+Use this page to write filters for the filter bar, the REST API and the dashboard. For a walk-through, see [Filters and search](/docs/tracing/search-and-filters/).
 
 A filter is a SQL boolean expression: the text you would write after `WHERE`. cetra checks it against one view at a time: `traces`, `spans`, `sessions` or `scores`, depending on the page. The columns of each view are in the [SQL schema](/docs/reference/sql-schema/).
 
@@ -99,8 +99,6 @@ The search box is separate from the filter. It looks for the text anywhere in th
 To search a single column with your own pattern, use `ILIKE` in the filter.
 
 ## Examples
-
-<!-- examples checked by hand on 2026-11-17 -->
 
 | Filter | Finds |
 |---|---|

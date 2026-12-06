@@ -2,7 +2,7 @@
   "views": [
     {
       "name": "traces",
-      "description": "One row per trace. Merge bookkeeping columns are not exposed.",
+      "description": "One row per trace.",
       "columns": [
         {
           "name": "trace_id",
@@ -176,7 +176,7 @@
           "name": "prompts",
           "column_type": "string_list",
           "nullable": false,
-          "description": "Registry prompts the trace used, as name@version (D-V-15)."
+          "description": "Registry prompts the trace used, as name@version."
         }
       ]
     },
@@ -320,7 +320,7 @@
           "name": "prompt_name",
           "column_type": "string",
           "nullable": true,
-          "description": "Registry prompt the span used (D-V-15)."
+          "description": "Registry prompt the span used."
         },
         {
           "name": "prompt_version",
@@ -722,13 +722,13 @@
           "name": "updated_at",
           "column_type": "timestamp",
           "nullable": false,
-          "description": "Last-writer-wins version."
+          "description": "Last update time."
         },
         {
           "name": "deleted",
           "column_type": "boolean",
           "nullable": false,
-          "description": "Tombstone."
+          "description": "Whether the score was deleted (always false in the live view)."
         },
         {
           "name": "ingest_time",

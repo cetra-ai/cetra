@@ -1,84 +1,43 @@
 ---
 title: Data model
-description: The objects cetra stores, how they relate, and how IDs and timestamps look.
+description: How organizations, projects, traces, spans, sessions, users, scores, datasets, and experiments relate in cetra.
 ---
 
-Read this page to learn what a trace, a span, a session and the other objects in cetra are, and how they connect.
+import traceAnatomy from "../../../../assets/diagrams/trace-anatomy.svg?raw";
+import Diagram from "../../../../components/Diagram.astro";
 
-## Overview
+Every record in cetra belongs to a **project** inside an **organization**. Spans are the only telemetry primitive you send — cetra assembles traces, sessions, and user views from them automatically.
 
-Everything belongs to an organization. An organization holds projects, and a project holds your data.
+<Diagram
+  svg={traceAnatomy}
+  alt="A multi-step support_agent trace containing retriever, llm, tool, and llm child spans, with attached session, user, environment, and span/trace scores."
+  caption="A single trace built from five nested spans. Only llm and embedding spans carry token counts and cost; the trace sums them up."
+/>
 
-```text
-Organization
-└── Project
-    ├── Trace
-    │   └── Span (a tree: each span has a parent, except the root)
-    ├── Session   (the traces that share a session ID)
-    ├── User      (the traces that share a user ID)
-    ├── Score     (on a span, a trace or a session)
-    ├── Dataset
-    │   └── Dataset item
-    └── Experiment
-        └── Experiment result (one per dataset item)
-```
+## Core entities
 
-Sessions and users are not objects you create. cetra builds them from the `session ID` and `user ID` that your spans carry.
+- **Organization & Project:** Organizations own members, billing, LLM connections, and SSO. Projects are the data isolation boundary — every `sk-cetra-…` API key targets one project.
+- **Environment:** A label on each span (`production`, `staging`, `dev`). Three names are reserved for cetra's internal traces — `cetra-eval`, `cetra-playground`, `cetra-assistant` (SDKs reject them; external OTLP rewrites them to `*-external`). SDK `evaluate()` runs stamp `environment = "experiment"`.
+- **Span & Trace:** A **span** is one operation (LLM call, tool, retrieval, function). A **trace** is the tree of all spans sharing one trace ID. Only `llm` and `embedding` spans record tokens and USD cost, so wrapping calls in `agent` or `chain` spans never double-counts spend.
+- **Session & User:** Derived automatically from `session_id` and `user_id` on spans — no pre-creation needed. `user_id` is also cetra's GDPR erasure key.
+- **Score, Dataset & Experiment:** **Scores** (`numeric`, `boolean`, `categorical`, `text`) attach to a trace, span, or session at any time. **Datasets** store versioned test inputs/expected outputs; **Experiments** run your code against a pinned dataset version to compare regressions.
 
-## Organizations, projects and environments
+## Span kinds
 
-An organization is the account that owns projects and has members. A project is the unit of data: its spans, scores, datasets, API keys and settings stay apart from every other project's. An API key sends data to one project.
-
-An environment is a label on your data, such as `production` or `staging`. It is a field on each span, not a separate object, so one project can hold several environments. You set it with `CETRA_ENVIRONMENT` or the `environment` option of the SDKs. Three names are reserved: `cetra-eval` marks the traces of evaluators, `cetra-playground` marks the traces of playground runs, and `experiment` is the default for experiment runs. The UI hides all three until you ask for them.
-
-## Traces and spans
-
-A span is one unit of work: a call to a model, a tool, a retrieval or a step of your own code. A span has a name, a start and end time, a status, an input and an output, and attributes. Spans form a tree: each span points to its parent. A trace is all the spans that share a trace ID. The span without a parent is the root.
-
-cetra builds the trace from its spans. You never send a trace by itself. A trace shows the name of its root span, its total duration, cost and token counts, and the sessions, users and tags found on its spans. If the root span never arrives, cetra uses the earliest span as the entry point.
-
-### Span kinds
-
-Each span has one kind. cetra reads it from the instrumentation, or from `cetra.span.kind`.
-
-| Kind | Meaning |
+| Kind | Typical use |
 |---|---|
-| `llm` | A call to a generative model. |
-| `embedding` | A call to an embedding model. |
-| `tool` | The run of a tool or function. |
-| `agent` | An agent invocation or loop. |
-| `chain` | A step of a pipeline. The default for spans you trace yourself. |
-| `retriever` | A retrieval from a vector store or a search. |
-| `reranker` | A reranking step. |
-| `guardrail` | A guardrail check. |
-| `evaluator` | An evaluation step, including cetra's own judges. |
-| `span` | Anything else, such as an HTTP or database call. |
+| `llm` / `embedding` | Generative model or embedding call (the only kinds that record tokens and cost) |
+| `tool` | Tool or external function execution |
+| `agent` / `chain` | Agent loop or pipeline/application step (`chain` is default for `@observe` / `span`) |
+| `retriever` / `reranker` | Vector lookup, search, or reranking step |
+| `guardrail` / `evaluator` | Safety check or evaluation step |
+| `span` | Any other operation (default for unannotated OTLP spans) |
 
-Only `llm` and `embedding` spans carry token counts and cost. Totals on a trace add them up, so a parent span never counts them twice.
+## IDs, timestamps, and units
 
-## Sessions
-
-A session groups traces that belong together, such as the turns of one chat. Set the same session ID on each trace and cetra lists them as one session, in order, with the total cost, tokens and errors. See [Sessions](/docs/tracing/sessions/).
-
-## Users
-
-A user is the end user of your application, identified by the user ID you set. cetra lists each user with their traces, sessions and cost. See [Users](/docs/tracing/users/).
-
-## Scores
-
-A score is a value attached to a trace, a span or a session: a number, a boolean, a category or a text. People, your code, evaluators and LLM judges write scores. A score has a name, such as `helpful`, and a source that says who wrote it. Scores live apart from spans, so you can add one at any time.
-
-## Datasets and experiments
-
-A dataset is a versioned set of dataset items. Each item has an input and, optionally, an expected output. An experiment runs your application over a dataset and records one result per item, with the trace of the run and its scores. Comparing experiments shows how a change affects quality, cost and latency.
-
-## IDs and timestamps
-
-| Value | Format |
+| Field | Format |
 |---|---|
-| Trace ID | 16 bytes, shown as 32 lowercase hex characters. |
-| Span ID | 8 bytes, shown as 16 lowercase hex characters. |
-| Other IDs (scores, datasets, experiments) | UUIDs. |
-| Time | Nanoseconds since the Unix epoch, in UTC. The API shows times as RFC 3339 strings with nine fractional digits, such as `2026-01-01T10:05:00.123456789Z`. |
-
-The UI shows times in your time zone. To show UTC instead, turn on **Show times in UTC** in the account menu at the bottom of the sidebar, or use the command palette (`⌘K`). Hover a time to see the raw value, the same time in the other zone and how long ago it was. See [Tour of the UI](/docs/get-started/ui-tour/).
+| **Trace ID / Span ID** | 32 / 16 lowercase hex chars (all-zero IDs rejected) |
+| **Entity IDs** | UUIDv7 (`org`, `project`, `score`, `dataset`, `experiment`) |
+| **Timestamps & durations** | UTC nanoseconds (`i64`), RFC 3339 in JSON/SQL; `duration_ms` helper in views |
+| **Cost** | USD (`f64`); unknown cost is `null` (`—` in UI, never `0`) |

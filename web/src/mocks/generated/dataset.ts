@@ -215,6 +215,14 @@ const CODING_ANSWER = [
   "- 48 tests pass",
 ].join("\n");
 const PATCH_SYSTEM = "Write a unified diff that fixes the issue.";
+/** The 12,000-row fixture the coding agent reads whole: its first rows, then how much more there is. */
+const FIXTURE_PREVIEW = [
+  "order_id,customer,city,total",
+  '10001,"Acme, Inc.",Berlin,1240.00',
+  "10002,Globex,Paris,310.50",
+  '10003,"Initech, LLC",Austin,89.99',
+  "… 11,996 more rows (412 KB)",
+].join("\n");
 
 export const CODING_SHOWCASE: Showcase = {
   index: 4,
@@ -242,25 +250,27 @@ export const CODING_SHOWCASE: Showcase = {
     { name: "gather context", kind: "chain", parent: 0, from: 2_330, to: 2_640 },
     { name: "read_file", kind: "tool", parent: 2, from: 2_340, to: 2_410 },
     { name: "search_code", kind: "tool", parent: 2, from: 2_340, to: 2_630 },
+    { name: "read_file", kind: "tool", parent: 2, from: 2_420, to: 2_610 },
     { name: "attempt 1", kind: "chain", parent: 0, from: 2_660, to: 10_240 },
     {
       name: "write patch",
       kind: "llm",
-      parent: 5,
+      parent: 6,
       from: 2_670,
       to: 6_900,
       model: "claude-sonnet-4-5",
       provider: "anthropic",
-      inputTokens: 5_400,
+      // The fixture `read_file` pulled into the context (about 90k tokens): 10× the other calls.
+      inputTokens: 95_400,
       outputTokens: 620,
-      cost: 0.0255,
-      ttftMs: 610,
+      cost: 0.2955,
+      ttftMs: 2_380,
     },
-    { name: "apply_patch", kind: "tool", parent: 5, from: 6_920, to: 7_010 },
+    { name: "apply_patch", kind: "tool", parent: 6, from: 6_920, to: 7_010 },
     {
       name: "run_tests",
       kind: "tool",
-      parent: 5,
+      parent: 6,
       from: 7_030,
       to: 10_230,
       status: "error",
@@ -270,7 +280,7 @@ export const CODING_SHOWCASE: Showcase = {
     {
       name: "fix failing test",
       kind: "llm",
-      parent: 9,
+      parent: 10,
       from: 10_270,
       to: 13_700,
       model: "claude-sonnet-4-5",
@@ -280,8 +290,8 @@ export const CODING_SHOWCASE: Showcase = {
       cost: 0.027,
       ttftMs: 640,
     },
-    { name: "apply_patch", kind: "tool", parent: 9, from: 13_720, to: 13_790 },
-    { name: "run_tests", kind: "tool", parent: 9, from: 13_810, to: 17_050 },
+    { name: "apply_patch", kind: "tool", parent: 10, from: 13_720, to: 13_790 },
+    { name: "run_tests", kind: "tool", parent: 10, from: 13_810, to: 17_050 },
     {
       name: "summarize",
       kind: "llm",
@@ -333,10 +343,22 @@ export const CODING_SHOWCASE: Showcase = {
           ],
         }),
       ),
+      toolPayload(
+        "read_file",
+        { path: "tests/fixtures/orders_export.csv" },
+        textPayload(FIXTURE_PREVIEW),
+      ),
       { input: jsonPayload({ attempt: 1 }), output: jsonPayload({ tests: "failed" }) },
       chatPayload(
         PATCH_SYSTEM,
-        "Quote the fields that contain a comma, a quote or a line break in escape_field.",
+        [
+          "Quote the fields that contain a comma, a quote or a line break in escape_field.",
+          "",
+          "tests/fixtures/orders_export.csv:",
+          "```csv",
+          FIXTURE_PREVIEW,
+          "```",
+        ].join("\n"),
         [
           "```diff",
           "-    return value.replace('\"', '\"\"')",
@@ -1541,6 +1563,8 @@ type Exchange = {
 /** A topic of a profile's traces: turn 1 is its question, later turns of a session its follow-ups. */
 export type Turn = Exchange & {
   heading: string;
+  /** The agent that answers this topic: the trace's name; absent: the drawn name is kept. */
+  agent?: string;
   /** The main answer's code block; absent: the LLM span answers with `summary` and `steps` only. */
   snippets?: { python: string; ts: string };
   /** Retrieved documents; absent: retriever and reranker spans return no documents. */
@@ -1571,6 +1595,7 @@ const RERANK_SCORES = [0.52, 0.91, 0.84] as const;
 export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   {
     question: "How do I get a refund for a duplicate charge?",
+    agent: "billing-agent",
     heading: "Refunds for duplicate charges",
     summary: "A duplicate charge can be refunded from the billing page within 14 days.",
     steps: [
@@ -1611,6 +1636,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "I forgot my password. How do I reset it?",
+    agent: "account-agent",
     heading: "Resetting a password",
     summary: "Use the reset link on the sign-in page. The link expires after 30 minutes.",
     steps: [
@@ -1650,6 +1676,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "Why am I getting 429 errors from the API?",
+    agent: "api-support",
     heading: "API rate limits",
     summary: "A 429 response means the project passed its per-minute request limit.",
     steps: [
@@ -1689,6 +1716,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "How can I export my traces to a CSV file?",
+    agent: "export-agent",
     heading: "Exporting traces",
     summary: "Export from the Traces page, or call the export endpoint for large ranges.",
     steps: [
@@ -1729,6 +1757,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "How do I set up a webhook for new tickets?",
+    agent: "integrations-agent",
     heading: "Webhook setup",
     summary: "Register an HTTPS endpoint and subscribe it to the ticket.created event.",
     steps: [
@@ -1769,6 +1798,7 @@ export const SUPPORT_TURNS: readonly [Turn, ...Turn[]] = [
   },
   {
     question: "Why was my plan price changed this month?",
+    agent: "billing-agent",
     heading: "Plan price changes",
     summary: "Prices change at the start of a billing cycle, not in the middle.",
     steps: [
@@ -1820,6 +1850,29 @@ const TURN_GAP_SALT = 0x6a09e667;
 /** The youngest trace is a minute old (see `ageOf`); a session's last turn never starts later than that. */
 const MIN_TRACE_AGE_MS = 60_000;
 
+/** The product features of support-bot traces (`metadata.feature`), with realistic spend shares. */
+export const SUPPORT_FEATURES: readonly (readonly [string, number])[] = [
+  ["support-reply", 0.36],
+  ["refund-agent", 0.25],
+  ["billing-lookup", 0.18],
+  ["docs-search", 0.13],
+  ["handoff", 0.08],
+];
+
+const SUPPORT_FEATURE_SALT = 0x51a7f3c9;
+
+function supportTraceMetadata(index: number): Record<string, string> {
+  const roll = mulberry32(mix(SUPPORT_FEATURE_SALT, index))();
+  let cumulative = 0;
+  for (const [feature, weight] of SUPPORT_FEATURES) {
+    cumulative += weight;
+    if (roll < cumulative) {
+      return { feature };
+    }
+  }
+  return { feature: SUPPORT_FEATURES[SUPPORT_FEATURES.length - 1]?.[0] ?? "handoff" };
+}
+
 /** The support bot's generation (M11 to M15): the draws and tables every support dataset has always had. */
 export const SUPPORT_PROFILE: Profile = {
   service: "support-bot",
@@ -1851,6 +1904,7 @@ export const SUPPORT_PROFILE: Profile = {
   systemPrompt: "You are a concise support agent. Answer in Markdown.",
   failedAnswer: FAILED_ANSWER,
   scores: (index) => (index % 2 === 0 ? scoresFor(index) : []),
+  traceMetadata: (index) => supportTraceMetadata(index),
   showcases: [SUPPORT_SHOWCASE],
 };
 
@@ -1956,6 +2010,8 @@ function withPreviews(
 ): Schema<"TraceSummary"> {
   return {
     ...trace,
+    // A drawn name becomes the topic's agent; a showcase's or a mark's own name stays.
+    ...(turn.topic.agent && profile.names.includes(trace.name) ? { name: turn.topic.agent } : {}),
     input_preview: turn.exchange.question,
     output_preview: firstLine(
       trace.error_count > 0 ? profile.failedAnswer : shortAnswer(turn.exchange),

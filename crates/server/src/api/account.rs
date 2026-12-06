@@ -111,6 +111,21 @@ pub struct OrgMembership {
     pub role: OrgRole,
 }
 
+/// `POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project (D-FR-1).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CreatedOrg {
+    /// Org id.
+    pub id: OrgId,
+    /// URL slug.
+    pub slug: String,
+    /// Display name.
+    pub name: String,
+    /// The caller's role: always `owner`.
+    pub role: OrgRole,
+    /// The org's first project.
+    pub project: Project,
+}
+
 /// Role on an org, and the caller's effective role on a project.
 ///
 /// Spec 04 `org_members.role` and spec 08 § Authorization. `none` is not a response value:
@@ -163,6 +178,12 @@ pub struct Project {
     )]
     #[schema(value_type = Option<String>, format = DateTime)]
     pub last_ingest_at: Option<i64>,
+    /// Whether `PATCH` may change the slug: true while no API key was ever created for the
+    /// project, revoked keys included (D-FR-6). Present when one project is read
+    /// (`GET /projects/{project}`) by a project admin or above; absent for other roles, API
+    /// keys, lists and the other answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug_changeable: Option<bool>,
     /// The caller's effective role. Omitted when the caller is an API key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<OrgRole>,
@@ -300,6 +321,10 @@ pub struct CreateOrgRequest {
     /// URL slug. Absent derives one from the name.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slug: Option<String>,
+    /// Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from
+    /// it. Absent names it "Default", slug `default` (D-FR-1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
 }
 
 /// `PATCH /api/v1/orgs/{org}`. The slug does not change.
@@ -334,6 +359,13 @@ pub struct UpdateProjectRequest {
     /// Display name. Absent leaves the name unchanged. A present value is trimmed to 1–100 characters.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// New URL slug, under the rules of project creation (2–48 characters of `[a-z0-9-]`, not
+    /// `-` at either end or doubled, never `settings`). Accepted while no API key was ever
+    /// created for the project (`slug_changeable`); otherwise `409`. A slug another project of
+    /// the org uses is `409` with a `slug` field error. The current slug is accepted and changes
+    /// nothing. Absent leaves the slug unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
     /// Days to keep data, from 1 to 36500. Null keeps data forever. Absent leaves retention unchanged.
     #[serde(default, deserialize_with = "optional_retention")]
     #[schema(value_type = Option<u32>, minimum = 1, maximum = 36500)]
@@ -457,6 +489,7 @@ mod tests {
             trace_completion_timeout_s: 60,
             genai_log_events: None,
             last_ingest_at: None,
+            slug_changeable: None,
             role: Some(OrgRole::Owner),
             created_at: CREATED_AT,
         };

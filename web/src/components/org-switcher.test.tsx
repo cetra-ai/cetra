@@ -10,6 +10,7 @@ import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import authConfig from "../../../fixtures/api/static/auth-config.json";
 import meFixture from "../../../fixtures/api/static/me.json";
+import orgCreated from "../../../fixtures/api/static/org-created.json";
 
 /**
  * The org home, reached in-app: opening the app on an org lands on a project's traces, so the
@@ -38,17 +39,23 @@ it("creates an organization and opens it", async () => {
     http.post("/api/v1/orgs", async ({ request }) => {
       body = await request.json();
       const created = {
+        ...orgCreated,
         id: "01900000-0000-7000-8000-000000000011",
         slug: "beta",
         name: "Beta",
-        role: "owner",
+        project: {
+          ...orgCreated.project,
+          org_id: "01900000-0000-7000-8000-000000000011",
+        },
       };
-      orgs.push(created);
+      orgs.push({
+        id: created.id,
+        slug: created.slug,
+        name: created.name,
+        role: created.role,
+      });
       return HttpResponse.json(created, { status: 201 });
     }),
-    http.get("/api/v1/orgs/beta/projects", () =>
-      HttpResponse.json({ data: [], next_cursor: null }),
-    ),
   );
 
   const { router, user } = await openOrgHome();
@@ -57,11 +64,10 @@ it("creates an organization and opens it", async () => {
   await user.click(screen.getByRole("button", { name: "Create organization" }));
 
   expect(body).toEqual({ name: "Beta" });
-  await waitFor(() => expect(router.state.location.pathname).toBe("/beta"));
-  expect(await screen.findByRole("heading", { name: "Beta" })).toBeInTheDocument();
+  await waitFor(() => expect(router.state.location.pathname).toBe("/beta/default/traces"));
 });
 
-it("lists the Demo org last, badged", async () => {
+it("lists the Demo org last, as cetra demo", async () => {
   server.use(
     http.get("/api/auth/me", () =>
       HttpResponse.json({
@@ -74,13 +80,12 @@ it("lists the Demo org last, badged", async () => {
   const { user } = await openOrgHome();
   await user.click(screen.getByRole("button", { name: "Acme" }));
   const items = screen.getAllByRole("menuitemradio");
-  expect(items.map((item) => item.textContent)).toEqual(["Acme", "AcmeDemo"]);
-  expect(items[1]).toHaveTextContent("Demo");
+  expect(items.map((item) => item.textContent)).toEqual(["Acme", "cetra demo"]);
   // One separator before the Demo org, one before "New organization".
   expect(within(screen.getByRole("menu")).getAllByRole("separator")).toHaveLength(2);
 });
 
-it("badges the trigger in the Demo org", async () => {
+it("names the trigger cetra demo in the Demo org, with no badge", async () => {
   server.use(
     http.get("/api/auth/me", () =>
       HttpResponse.json({ user: meFixture.user, orgs: [...meFixture.orgs, DEMO_MEMBERSHIP] }),
@@ -88,7 +93,9 @@ it("badges the trigger in the Demo org", async () => {
   );
 
   await renderApp("/demo");
-  expect(await screen.findByRole("button", { name: "Acme" })).toHaveTextContent("Demo");
+  expect(await screen.findByRole("button", { name: "cetra demo" })).toHaveTextContent(
+    /^cetra demo$/,
+  );
 });
 
 it("puts no separator above the Demo org when it is the only org", async () => {
@@ -99,13 +106,13 @@ it("puts no separator above the Demo org when it is the only org", async () => {
   );
 
   const { user } = await renderApp("/demo");
-  await user.click(await screen.findByRole("button", { name: "Acme" }));
+  await user.click(await screen.findByRole("button", { name: "cetra demo" }));
   const menu = screen.getByRole("menu");
   expect(
     within(menu)
       .getAllByRole("menuitemradio")
       .map((item) => item.textContent),
-  ).toEqual(["AcmeDemo"]);
+  ).toEqual(["cetra demo"]);
   // Only the separator before "New organization".
   expect(within(menu).getAllByRole("separator")).toHaveLength(1);
 });

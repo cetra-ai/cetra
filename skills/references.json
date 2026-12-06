@@ -9,7 +9,7 @@
     { "name": "typescript-context", "page": "reference/typescript/context.mdx" },
     { "name": "typescript-opentelemetry", "page": "reference/typescript/opentelemetry.mdx" },
     { "name": "typescript-runtimes", "page": "reference/typescript/runtimes.mdx" },
-    { "name": "opentelemetry", "page": "get-started/opentelemetry.mdx" },
+    { "name": "instrument", "page": "get-started/instrument.mdx" },
     { "name": "otlp", "page": "reference/otlp.mdx" },
     { "name": "attributes", "page": "reference/attributes.md" },
     { "name": "integrations", "page": "integrations/index.mdx" },
@@ -30,11 +30,10 @@
     { "name": "opentelemetry-genai", "page": "integrations/opentelemetry-genai.mdx" },
     { "name": "from-langfuse", "page": "integrations/from-langfuse.mdx" },
     { "name": "from-laminar", "page": "integrations/from-laminar.mdx" },
-    { "name": "sessions", "page": "tracing/sessions.mdx" },
-    { "name": "users", "page": "tracing/users.mdx" },
-    { "name": "metadata-and-tags", "page": "tracing/metadata-and-tags.mdx" },
-    { "name": "privacy-controls", "page": "tracing/privacy-controls.mdx" },
+    { "name": "sessions-and-users", "page": "tracing/sessions-and-users.mdx" },
+    { "name": "metadata-tags-releases", "page": "tracing/metadata-tags-releases.mdx" },
+    { "name": "privacy-and-sampling", "page": "tracing/privacy-and-sampling.mdx" },
     { "name": "sql-schema", "page": "reference/sql-schema.md" },
-    { "name": "troubleshooting", "page": "help/troubleshooting.mdx" }
+    { "name": "troubleshooting", "page": "platform/troubleshooting-and-support.mdx" }
   ]
 }

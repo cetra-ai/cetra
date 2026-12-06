@@ -1,25 +1,75 @@
 ---
 import type { Cell, Column } from "../data/features.mjs";
 
+interface Group {
+  id: string;
+  title: string;
+  rows: { label: string; href: string | null; cells: Cell[] }[];
+}
+
 interface Props {
   /** The table's id prefix, unique on the page. */
   id: string;
   /** The visually hidden caption. */
   caption: string;
   columns: Column[];
-  groups: {
-    id: string;
-    title: string;
-    rows: { label: string; href: string | null; cells: Cell[] }[];
-  }[];
+  groups: Group[];
   /** Show one column at a time at 720 px and below, picked with buttons. */
   picker?: boolean;
+  /** Heading for the compact grid of groups included on every plan. */
+  includedHeading?: string;
+  /** Heading for the focused table of groups where plans differ. */
+  diffHeading?: string;
 }
 
-const { id, caption, columns, groups, picker = false } = Astro.props;
+const {
+  id,
+  caption,
+  columns,
+  groups,
+  picker = false,
+  includedHeading = "Included on every plan",
+  diffHeading = "What differs by plan",
+} = Astro.props;
+
+const includedGroups = groups.filter(
+  (group) => group.rows.length > 0 && group.rows.every((row) => row.cells.every((c) => c === true)),
+);
+const diffGroups = groups.filter(
+  (group) => !group.rows.every((row) => row.cells.every((c) => c === true)),
+);
 ---
 
+{
+  includedGroups.length > 0 && (
+    <div class="included-wrap">
+      <div class="subhead-row">
+        <h3 class="subhead">{includedHeading}</h3>
+        <span class="subhead-badge">All {includedGroups.reduce((n, g) => n + g.rows.length, 0)} features included</span>
+      </div>
+      <div class="included-grid">
+        {includedGroups.map((group) => (
+          <article class="included-card">
+            <h4 class="included-title">{group.title}</h4>
+            <ul class="included-list" role="list">
+              {group.rows.map((row) => (
+                <li>
+                  <svg class="check check--sm" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+                    <path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" />
+                  </svg>
+                  <span>{row.href ? <a href={row.href}>{row.label}</a> : row.label}</span>
+                </li>
+              ))}
+            </ul>
+          </article>
+        ))}
+      </div>
+    </div>
+  )
+}
+
 <div class="matrix" id={id} data-matrix data-picker={picker ? "" : undefined}>
+  {includedGroups.length > 0 && <h3 class="subhead diff-heading">{diffHeading}</h3>}
   {
     picker && (
       <div class="picker" role="group" aria-label="Plan to show">
@@ -47,7 +97,7 @@ const { id, caption, columns, groups, picker = false } = Astro.props;
       </tr>
     </thead>
     {
-      groups.map((group) => (
+      diffGroups.map((group) => (
         <tbody>
           <tr class="group">
             <th scope="rowgroup">{group.title}</th>
@@ -107,8 +157,82 @@ const { id, caption, columns, groups, picker = false } = Astro.props;
 </script>
 
 <style>
-  .matrix {
+  .included-wrap {
     margin-top: var(--space-7);
+  }
+  .subhead-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-bottom: var(--space-4);
+  }
+  .subhead {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .subhead-badge {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    padding: 0.2rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+  .included-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .included-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .included-title {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .included-list {
+    list-style: none;
+    margin: var(--space-3) 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    font-size: var(--text-sm);
+  }
+  .included-list li {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-2);
+    line-height: 1.4;
+  }
+  .included-list a {
+    color: var(--fg);
+    text-decoration: underline;
+    text-decoration-color: var(--line-strong);
+    text-underline-offset: 3px;
+  }
+  .included-list a:hover {
+    text-decoration-color: var(--accent);
+  }
+  .check--sm {
+    flex: none;
+    margin-top: 0.2rem;
+  }
+  .matrix {
+    margin-top: var(--space-8);
+  }
+  .diff-heading {
+    margin-bottom: var(--space-4);
   }
   :global(.section:has(.matrix)) {
     overflow: visible;
@@ -182,6 +306,11 @@ const { id, caption, columns, groups, picker = false } = Astro.props;
   .picker {
     display: none;
   }
+  @media (max-width: 960px) {
+    .included-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
   @media (max-width: 900px) {
     .feature-table td,
     .feature-table thead th[data-col] {
@@ -190,6 +319,9 @@ const { id, caption, columns, groups, picker = false } = Astro.props;
     }
   }
   @media (max-width: 720px) {
+    .included-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
     .picker {
       display: flex;
       flex-wrap: wrap;
@@ -224,7 +356,6 @@ const { id, caption, columns, groups, picker = false } = Astro.props;
     .matrix[data-picker] .feature-table thead th:first-child {
       width: 60%;
     }
-    /* Two value columns without a picker: half for the labels, a quarter for each value. */
     .matrix:not([data-picker]) .feature-table thead th:first-child {
       width: 50%;
     }

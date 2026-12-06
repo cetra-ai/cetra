@@ -1,89 +1,54 @@
-<!-- Generated from website/src/content/docs/docs/help/troubleshooting.mdx by website/scripts/skill-references.mjs. Do not edit: run `just docs-gen`. -->
+<!-- Generated from website/src/content/docs/docs/platform/troubleshooting-and-support.mdx by website/scripts/skill-references.mjs. Do not edit: run `just docs-gen`. -->
 
-# Troubleshooting
+# Troubleshooting & support
 
-Find the cause of the common problems, from missing traces to rejected requests, by symptom, with a check and a fix for each.
+Diagnose missing traces, missing costs, HTTP error codes, health checks, and slow queries, collect redacted debug bundles, and report bugs or security issues.
 
-This page lists problems by what you see. Each one has a check and a fix.
+## Common issues
 
-## No traces at all
+### Traces are not showing up
 
-**Check:** Look at the dot in the top bar of the UI. Its tooltip says "Receiving spans" with the time of the last batch, "No spans in the last 5 minutes", or "No spans received since the server started". If spans arrive but the list is empty, open the **Include** menu in the list toolbar: the list hides evaluation traces and experiment traces until you tick them, and a time range or filter can hide the rest. If no spans arrive: is the API key right, and is it for the project you are looking at? Does the SDK reach the server? Look at the cetra log (`cetra serve` output or `docker logs cetra`): it names the reason when it refuses a request.
+1. **Process exited before flushing:** call `cetra.flush()` (Python) or `await flush()` (TypeScript) before scripts, workers, or serverless functions exit.
+2. **Wrong URL:** SDKs default to `http://localhost:8080`. On cetra Cloud, set `CETRA_BASE_URL` to your org's region URL (e.g. `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+3. **Key or flags:** confirm `CETRA_API_KEY` starts with `sk-cetra-` with `ingest` scope for the right project, `CETRA_ENABLED` isn't `false`, and `CETRA_SAMPLE_RATE=1.0`.
+4. **Hidden by default filters:** evaluation (`cetra-eval`), Playground (`cetra-playground`), Assistant (`cetra-assistant`), and experiment traces are hidden unless toggled in the **Include** menu.
+5. **Dropped by global provider filter:** with `use_global_provider=True`, non-LLM spans are dropped by default unless they carry recognized LLM/GenAI attributes or a custom `export_filter`.
 
-**Fix:** Use a key that starts with `sk-cetra-`, set `CETRA_BASE_URL` to the server's address (the SDKs default to `http://localhost:8080`), and make sure `CETRA_ENABLED` is not `false`. See the [quick start](https://cetra.sh/docs/get-started/quickstart/#nothing-showing-up).
+### Missing cost or unexpected queries
 
-## The SDK warns "no API key"
+- **Costs show `—`:** built-in pricing uses exact model names (add a [custom model price](https://cetra.sh/docs/tracing/cost-and-tokens/#custom-model-prices) for fine-tunes, new snapshots, or self-hosted providers like `vllm`), and costs are computed once at ingest (never retroactively). Test resolution in **Settings → Models → Which price applies?**.
+- **Slow queries / `422 query_too_large`:** narrow the time window first (scans daily partitions), or raise `storage.query.max_memory` (default `2GiB`). Note that `score('name')` is Filter-DSL only (`JOIN scores` in SQL), while SQL includes all environments unless filtered in `WHERE`.
+- **Locked out by broken org SSO (self-hosted):** instance admins can always sign in with a password at `/login?password=1`, or run `cetra admin org-sso disable <ORG_SLUG>` on the host (applied within 60 s).
 
-**Check:** The warning reads `cetra: no API key; set CETRA_API_KEY, or CETRA_ENABLED=false to silence this; tracing is disabled`.
+## Common HTTP error codes
 
-**Fix:** Set `CETRA_API_KEY` or pass `api_key` to `init()`. To run without tracing on purpose, set `CETRA_ENABLED=false`. See [Python SDK](https://cetra.sh/docs/reference/python/#initialize).
-
-## A short script loses its last spans
-
-**Check:** Does the process exit right after the last call? Spans are exported in the background, and a process that ends first never sends them.
-
-**Fix:** Call `flush()` (Python) or `await flush()` (TypeScript) before the process ends. See [Serverless](https://cetra.sh/docs/reference/python/opentelemetry/#serverless).
-
-## Spans are lost on serverless or an edge runtime
-
-**Check:** Does the platform freeze or stop the process when the handler returns?
-
-**Fix:** Call `await flush()` or `shutdown()` at the end of every invocation. The TypeScript SDK installs no signal handlers. See [Runtimes](https://cetra.sh/docs/reference/typescript/runtimes/).
-
-## Traces appear without input or output
-
-**Check:** Is `capture_content` turned off, or is a mask removing the values? Does your instrumentation send prompts and completions as log events? If it does, the UI shows a banner once per project: "GenAI content was sent as log events." It gives the number of dropped records, and you can dismiss it.
-
-**Fix:** Turn `capture_content` back on, or review your `mask`. cetra stores spans only, and drops logs and metrics, so set your instrumentation to put content on spans. See [Masking, sampling and truncation](https://cetra.sh/docs/tracing/privacy-controls/) and [OTLP endpoint](https://cetra.sh/docs/reference/otlp/#logs-and-metrics).
-
-## The tree is flat or spans are in the wrong place
-
-**Check:** Does each span carry the right parent span ID? A span whose parent never arrived shows as a root of its own.
-
-**Fix:** Make sure the work runs inside the parent's context, and that you flush so every span arrives. See [Traces](https://cetra.sh/docs/tracing/traces/) and [Context](https://cetra.sh/docs/reference/python/context/).
-
-## A span has no cost
-
-**Check:** Does the span have token counts and a model name? Cost is reported by your code, or computed from a price that matches the model and provider.
-
-**Fix:** Send token counts, or set a price for your model in the project. See [Cost and tokens](https://cetra.sh/docs/tracing/cost-and-tokens/).
-
-## Spans are rejected, or the time looks wrong
-
-**Check:** cetra rejects a span that starts before 2000-01-01, before the project's retention, or more than one day in the future. A host with a wrong clock sends such spans. The response is `200` with a `partial_success` message.
-
-**Fix:** Correct the clock of the machine that runs your application. See [Partial success](https://cetra.sh/docs/reference/otlp/#partial-success).
-
-## Ingest answers 401, 402, 403, 413, 429 or 503
-
-| Status | Check | Fix |
+| Status | `code` | Cause & fix |
 |---|---|---|
-| `401` | The key is missing or invalid. | Send `Authorization: Bearer sk-cetra-…`. |
-| `402` | The organization reached its monthly units cap. | Do not retry. Wait for the reset time in `Retry-After`, or raise the cap. See [Plans and licence](https://cetra.sh/docs/platform/plans-and-licence/). |
-| `403` | The credential is not a key with the `ingest` scope. | Create an API key with that scope. See [API keys and tokens](https://cetra.sh/docs/platform/api-keys/). |
-| `413` | The request is over a limit: its size or its span count. | Send smaller batches, or raise the limit in [`ingest`](https://cetra.sh/docs/self-hosting/configuration-reference/#ingest). |
-| `503` | The server is overloaded, out of disk space or shutting down. | Retry after `Retry-After`. Check free disk and the [resources](https://cetra.sh/docs/self-hosting/resources/). |
+| **400** | `bad_request`, `invalid_filter`, `query_failed` | Malformed request or Filter/SQL error (check `errors[].position`). |
+| **401** | `unauthorized` | Missing, expired, or revoked key, PAT, or session. |
+| **402** | `quota_exceeded` | Monthly Cloud unit cap reached (`Retry-After` gives seconds until next UTC month; gRPC returns `RESOURCE_EXHAUSTED`). |
+| **403** | `forbidden`, `sso_required`, `plan_limit`, `plan_required` | Insufficient role/scope, org SSO enforced, or feature/limit needs a higher plan or licence. |
+| **409** | `conflict`, `scim_managed` | Duplicate name/slug, referenced resource still in use, or editing a SCIM-managed user. |
+| **413** | `payload_too_large` | Body cap exceeded (`ingest.max_request_bytes` default `10MiB`, gRPC `32MiB`, SQL `256KiB`). |
+| **422** | `query_timeout`, `query_too_large`, `too_many_traces` | Query timed out (`60s` SQL / `30s` reads), exceeded memory cap, or filter delete > 100k traces. |
+| **429** | `rate_limited` | Per-user/IP limit on login, feedback, MCP, Assistant, or SCIM (OTLP ingest never returns `429`). |
+| **503** | `busy`, `restore_mode` | Server overloaded / low free disk (`Retry-After: 1`), or write called in `restore_mode`. |
 
-See the full list in [OTLP endpoint](https://cetra.sh/docs/reference/otlp/#answers).
+## Self-hosted diagnostics
 
-## OTLP/gRPC does not work through a proxy
+- **Health checks:** `GET /healthz` (liveness; `503` only on sticky storage failure), `GET /readyz` (readiness: `meta.db`, free disk, S3), or run `cetra health`. Optional Prometheus metrics on `CETRA_METRICS_ADDR` (off by default).
+- **Debug logs:** set `CETRA_LOG` (cetra does **not** read `RUST_LOG`):
+  ```bash
+  CETRA_LOG=cetra_server=debug,cetra_storage=info cetra serve
+  ```
+- **Debug bundle:** collect a single redacted JSON diagnostic file (works whether `cetra serve` is running or stopped; strips secrets, keys, emails, and never includes trace payloads):
+  ```bash
+  cetra debug-bundle --config /etc/cetra/cetra.toml
+  ```
 
-**Check:** Does the proxy speak HTTP/2 to cetra? Is port 4317 published?
+## Getting support
 
-**Fix:** Configure the proxy to use HTTP/2 to port 4317, or send OTLP/HTTP to port 8080 or 4318 instead. See [TLS](https://cetra.sh/docs/self-hosting/configuration/#tls).
+- **Bugs & feature requests:** [github.com/cetra-ai/cetra/issues](https://github.com/cetra-ai/cetra/issues) (include `cetra version` and a reviewed `cetra debug-bundle` if self-hosting).
+- **Cloud status:** [status.cetra.sh](https://status.cetra.sh) · **Paid / licence support:** `hello@cetra.sh`.
 
-## The setup link is lost
-
-**Check:** cetra logs `setup required: open http://localhost:8080/setup?token=…` on its first start with an empty database.
-
-**Fix:** Find it in the log: `docker logs cetra 2>&1 | grep 'setup required'`. To skip the page, set the `CETRA_INIT_*` variables. See [Install](https://cetra.sh/docs/self-hosting/install/#binary).
-
-## The UI is missing
-
-**Check:** Run `cetra version`. A build without the web UI prints `ui: not built`.
-
-**Fix:** Use a release binary or the Docker image, which include the UI. See [Install](https://cetra.sh/docs/self-hosting/install/).
-
-## Still stuck
-
-See [Support and security](https://cetra.sh/docs/help/support/).
+**Caution:** **Security vulnerabilities:** do **not** open a public GitHub issue. Report privately to **`security@cetra.sh`** or via [GitHub Security Advisories](https://github.com/cetra-ai/cetra/security/advisories/new).

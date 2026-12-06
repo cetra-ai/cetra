@@ -1,0 +1,65 @@
+---
+title: Search, filters & saved views
+description: Narrow traces, spans, and sessions with presets, click-to-filter, full-text search, the Filter DSL, and shareable saved views.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import tracesFilters from "../../../../assets/screenshots/traces-filters.png";
+
+**Traces**, **Spans**, **Sessions**, and **Users** share one filtering model. Use toolbar presets (**Errors**, **Slow**, **Expensive**, **Has score**, **Has issue**, or **LLM** on Spans), the collapsible **Filters** facet rail, click-to-filter, full-text search, or the Filter DSL — everything stays synced in the URL so you can copy the link to share an exact view.
+
+<Screenshot src={tracesFilters} label="Traces · Filters" alt="Traces list filtered to error traces, showing the expanded Filters facet rail on the left, active filter chip, stacked histogram, and matching rows." />
+
+## Click-to-filter & full-text search
+
+- **Click-to-filter:** hover any filterable table cell (`Status`, `Name`, `Models`, `Session`, `User`, `Env`, `Tags`, etc.) or any row under **Attributes** inside a span and click `+` to filter by that exact value (right-click a table cell to **Exclude** or **Copy value**).
+- **Full-text search (`/`):** on **Traces** and **Spans**, performs a case-insensitive literal substring match across `input`, `output`, `name`, and `system_instructions` (on Traces, matches if *any* span matches). Wildcard characters (`%`, `_`, `\`) are escaped automatically — use `ILIKE` in the Filter DSL when you want wildcards.
+
+## Filter DSL
+
+Press `f` (or click **Edit as text**) to edit the underlying SQL `WHERE` filter expression directly with autocomplete:
+
+```sql
+-- Slow production failures on a specific model
+environment = 'production'
+  AND status = 'error'
+  AND duration_ms >= 5000
+  AND models @> ['gpt-4o']
+
+-- Traces tagged for a rollout and belonging to one customer
+tags @> ['rag-v2'] AND metadata['customer'] = 'acme'
+
+-- Low-scoring or categorical score checks
+has_score('helpfulness') AND score('helpfulness') < 0.7
+score_label('tone') = 'terse'
+
+-- Pattern match or raw attribute filter (Spans view)
+span_kind = 'tool' AND name ILIKE 'stripe_%' AND status != 'ok'
+attributes['http.response.status_code']::BIGINT >= 500
+```
+
+Key syntax notes (full grammar in the [Filter language reference](/docs/reference/filter-language/)):
+
+- **Strings:** single quotes (`'error'`; escape inner quotes as `'it''s'`).
+- **Lists (`tags`, `models`, `prompts`):** use `@>` (`tags @> ['prod', 'vip']`) or `array_has(tags, 'prod')`.
+- **Maps (`metadata`, `attributes`, `resource_attributes`):** always use bracket syntax (`metadata['customer']`), not dot notation.
+- **Scores:** `score('name')` (latest numeric), `score_label('name')` (latest categorical/text), and `has_score('name')`.
+- **Casts:** `x::BIGINT`, `x::DOUBLE`, etc. are safe casts (invalid values return `NULL`). Use [SQL analytics](/docs/tracing/sql-analytics/) for joins, subqueries, `CASE`, or regex.
+
+<Aside>
+  List views hide internal environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and experiment traces by default. Toggle them in **Include**, or reference `environment` directly in your filter to lift the environment exclusion.
+</Aside>
+
+## Saved views
+
+Save any recurring filter, search, sort, time range, and column layout from the view menu (**Default view**) in the toolbar.
+
+- **Private vs. shared:** any user can save private views; Members and Admins can mark a view **Shared** for the whole project (shared views are also discoverable by coding agents over MCP).
+- **Defaults:** set one personal default and/or one project-wide shared default per page (`traces`, `spans`, `sessions`, `users`).
+
+## Next steps
+
+- [SQL analytics](/docs/tracing/sql-analytics/) — joins, percentiles, window functions, and CSV/Parquet exports.
+- [Dashboards](/docs/tracing/dashboards/) — pin filters onto recurring time-series and KPI widgets.
+- [Filter language reference](/docs/reference/filter-language/) — full operator and column list.

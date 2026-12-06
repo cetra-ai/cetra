@@ -79,15 +79,22 @@ export function openIssuesQuery(org: string, project: string) {
   });
 }
 
+/** The score metadata key of the span an occurrence came from (06 § Occurrences). */
+const OCCURRENCE_SPAN_KEY = "cetra.issue.span_id";
+
+/** An issue of a trace, with the spans its occurrence scores on the trace came from. */
+export type TraceIssue = { issue: Schema<"Issue">; spanIds: string[] };
+
 /**
  * The issues a trace has occurrences of: its `issue` scores, then the issues they name, in one
- * list. Merged issues are included, so their chip can show the merge.
+ * list, each with the spans its occurrences came from (`cetra.issue.span_id`; none for a
+ * trace-level occurrence). Merged issues are included, so their chip can show the merge.
  */
 export function traceIssuesQuery(org: string, project: string, traceId: string) {
   const path = { project: projectRef(org, project) };
   return queryOptions({
     queryKey: ["trace-issues", org, project, traceId],
-    queryFn: async ({ signal }): Promise<Schema<"Issue">[]> => {
+    queryFn: async ({ signal }): Promise<TraceIssue[]> => {
       const scores = await api.GET("/api/v1/projects/{project}/scores", {
         params: { path, query: { trace_id: traceId, source: "issue", limit: 100 } },
         signal,
@@ -98,9 +105,20 @@ export function traceIssuesQuery(org: string, project: string, traceId: string) 
       if (!scores.data) {
         throw new Error("Empty score list response");
       }
-      const ids = scores.data.data
-        .map((score) => issueIdFromScoreName(score.name))
-        .filter((id): id is string => id !== undefined);
+      const spans = new Map<string, string[]>();
+      for (const score of scores.data.data) {
+        const id = issueIdFromScoreName(score.name);
+        if (id === undefined) {
+          continue;
+        }
+        const ofIssue = spans.get(id) ?? [];
+        const spanId = score.metadata?.[OCCURRENCE_SPAN_KEY];
+        if (spanId !== undefined && !ofIssue.includes(spanId)) {
+          ofIssue.push(spanId);
+        }
+        spans.set(id, ofIssue);
+      }
+      const ids = [...spans.keys()];
       if (ids.length === 0) {
         return [];
       }
@@ -117,7 +135,7 @@ export function traceIssuesQuery(org: string, project: string, traceId: string) 
       if (!issues.data) {
         throw new Error("Empty issue list response");
       }
-      return issues.data.data;
+      return issues.data.data.map((issue) => ({ issue, spanIds: spans.get(issue.id) ?? [] }));
     },
   });
 }

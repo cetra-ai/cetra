@@ -24,7 +24,7 @@ use utoipa::openapi::{Content, InfoBuilder, OpenApi, OpenApiBuilder, Ref, RefOr,
 use utoipa::{IntoParams, PartialSchema, ToSchema};
 
 use super::account::{
-    AuthConfig, ChangePasswordRequest, CreateOrgRequest, CreateProjectRequest,
+    AuthConfig, ChangePasswordRequest, CreateOrgRequest, CreateProjectRequest, CreatedOrg,
     ForgotPasswordRequest, LoginRequest, Me, OrgMembership, Project, ResendVerificationRequest,
     ResetPasswordRequest, SetupRequest, SetupResponse, SignupRequest, SignupResponse,
     UpdateMeRequest, UpdateOrgRequest, UpdateProjectRequest, User, VerifyEmailRequest,
@@ -351,6 +351,7 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert_page::<InternalDrop>("InternalDropPage");
     set.insert::<Feature>();
     set.insert::<OrgMembership>();
+    set.insert::<CreatedOrg>();
     set.insert::<CreateOrgRequest>();
     set.insert::<UpdateOrgRequest>();
     set.insert::<CreateProjectRequest>();
@@ -740,16 +741,16 @@ pub fn openapi() -> OpenApi {
                 "Named score shapes that score writes and evaluators must fit.",
             ),
             tag("datasets", "Versioned datasets and their items."),
-            tag("playground", "Playground runs: one model run streamed over SSE, traced in cetra-playground (not billed)."),
+            tag("playground", "Playground runs: one model run streamed over SSE, traced in `cetra-playground`."),
             tag(
                 "prompts",
-                "The prompt registry: versioned prompts with labels (D-V-2).",
+                "The prompt registry: versioned prompts with labels.",
             ),
             tag(
                 "experiments",
                 "Experiments run by the SDK and their results.",
             ),
-            tag("model_prices", "Custom and built-in model prices"),
+            tag("model_prices", "Custom and built-in model prices."),
             tag("schema", "Filter and SQL catalog."),
             tag("saved_views", "Saved list views and SQL queries."),
             tag(
@@ -778,7 +779,7 @@ pub fn openapi() -> OpenApi {
             tag("issues", "Issue sources and the issues they find."),
             tag(
                 "assistant",
-                "The in-app assistant's conversations, private to their author (D-AS-10).",
+                "The in-app assistant's conversations, private to their author.",
             ),
             tag(
                 "internal",
@@ -793,6 +794,7 @@ pub fn openapi() -> OpenApi {
         .paths(paths())
         .build();
     drop_null_from_omitted_optionals(&mut document);
+    sanitize_descriptions(&mut document);
     document
 }
 
@@ -1522,7 +1524,7 @@ fn admin_paths(paths: PathsBuilder) -> PathsBuilder {
 fn analytics_paths(paths: PathsBuilder) -> PathsBuilder {
     let events = operation("post_analytics_events", "analytics", "Send product analytics events")
         .description(Some(
-            "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
+            "Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`, `first_run.shown`, `first_run.path_chosen`, `first_run.first_trace_seen`). An event's `project` is the page's project, or a project id alone. At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.",
         ))
         .securities(Some(vec![SecurityRequirement::new("session", [] as [&str; 0])]))
         .request_body(Some(json_body("AnalyticsEventsRequest")))
@@ -1845,7 +1847,7 @@ fn auth_paths(paths: PathsBuilder) -> PathsBuilder {
         .build();
     let saml_acs = operation("post_saml_acs", "auth", "Finish an org's SAML login")
         .description(Some(
-            "The assertion consumer service (D-SA-10, D-SA-12). The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated as D-SA-9 describes, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check (D141): the pending login and its binder cookie are the check. The form is at most 256 KiB.",
+            "The assertion consumer service. The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated against the organization's SAML identity provider settings, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check: the pending login and its binder cookie are the check. The form is at most 256 KiB.",
         ))
         .securities(Some(Vec::new()))
         .parameters(Some(vec![path_string("org_id", "Org UUID.")]))
@@ -2424,10 +2426,13 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         ))
         .build();
     let post_org = operation("post_org", "orgs", "Create an organization")
+        .description(Some(
+            "Creates the org and its first project in one transaction: named `project_name`, else \"Default\" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.",
+        ))
         .request_body(Some(json_body("CreateOrgRequest")))
         .responses(responses(
             "201",
-            json_of::<OrgMembership>("The new organization. The caller is its owner."),
+            json_of::<CreatedOrg>("The new organization, with its first project. The caller is its owner."),
             &[400, 401, 403, 409, 429],
         ))
         .build();
@@ -2495,12 +2500,15 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         ))
         .build();
     let patch_project = operation("patch_project", "projects", "Update a project")
+        .description(Some(
+            "A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error.",
+        ))
         .parameters(Some(vec![project_param()]))
         .request_body(Some(json_body("UpdateProjectRequest")))
         .responses(responses(
             "200",
             json_of::<Project>("The project."),
-            &[400, 401, 403, 404, 429],
+            &[400, 401, 403, 404, 409, 429],
         ))
         .build();
     let mut orgs = PathItem::new(HttpMethod::Get, list_orgs);
@@ -2584,7 +2592,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
     .build();
     let post_internal_org = operation("post_internal_org", "internal", "Create an org")
         .description(Some(
-            "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.",
+            "Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, \"Default\" (slug `default`).",
         ))
         .securities(Some(vec![SecurityRequirement::new(
             "bearer",
@@ -2599,7 +2607,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
                     json_of::<InternalOrg>("The org with this id already exists."),
                 ),
             ],
-            &[400, 401, 403, 409, 422, 429],
+            &[400, 401, 403, 409, 422, 429, 503],
         ))
         .build();
     let delete_internal_org = operation("delete_internal_org", "internal", "Drop an org")
@@ -2736,7 +2744,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
         "Look up a user's memberships",
     )
     .description(Some(
-        "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
+        "Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.",
     ))
     .securities(Some(internal_user_security()))
     .request_body(Some(json_body("MembershipLookupRequest")))
@@ -3284,6 +3292,9 @@ fn trace_paths(paths: PathsBuilder) -> PathsBuilder {
         ))
         .build();
     let span = operation("get_span", "spans", "Get a span")
+        .description(Some(
+            "Returns one span by trace and span ID, including its normalized input, output, messages, attributes, events, and links.",
+        ))
         .parameters(Some(vec![
             project_param(),
             path_ref("trace_id", "TraceId", "Trace id, 16 bytes as hex."),
@@ -3405,6 +3416,9 @@ fn session_paths(paths: PathsBuilder) -> PathsBuilder {
 
 fn score_paths(paths: PathsBuilder) -> PathsBuilder {
     let scores = operation("list_scores", "scores", "List scores")
+        .description(Some(
+            "Lists scores in the project, filtered by target, name, source, experiment, time range, or filter expression.",
+        ))
         .parameters(Some(with_query::<ScoreListParams>(vec![project_param()])))
         .responses(responses(
             "200",
@@ -3492,6 +3506,9 @@ fn score_paths(paths: PathsBuilder) -> PathsBuilder {
     ))
     .build();
     let schema = operation("get_schema", "schema", "Get the schema")
+        .description(Some(
+            "Returns the logical views, columns, and functions available to the filter language and SQL console.",
+        ))
         .parameters(Some(vec![project_param()]))
         .responses(responses(
             "200",
@@ -3551,7 +3568,7 @@ fn score_paths(paths: PathsBuilder) -> PathsBuilder {
 fn sql_paths(paths: PathsBuilder) -> PathsBuilder {
     let run = operation("run_sql", "sql", "Run a SQL query")
         .description(Some(
-            "Runs one read-only statement over the project's `spans`, `traces`, `sessions` and `scores` views (spec 05 § SQL console). `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.",
+            "Runs one read-only statement over the project's `traces`, `spans`, `sessions`, `scores`, `experiment_items`, and `dataset_items` views. `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.",
         ))
         .parameters(Some(vec![project_param()]))
         .request_body(Some(json_body("SqlQueryRequest")))
@@ -6812,9 +6829,334 @@ fn problem(code: u16) -> Response {
         .build()
 }
 
+/// Strips internal decision IDs (`D-…`, `D123`), spec/track citations (`Spec 09 § …`),
+/// and Rust intra-doc link brackets (`` [`Symbol`] ``) from OpenAPI descriptions so the
+/// published API contract contains only user-facing prose.
+fn sanitize_descriptions(openapi: &mut OpenApi) {
+    if let Some(tags) = openapi.tags.as_mut() {
+        for tag in tags {
+            sanitize_opt(&mut tag.description);
+        }
+    }
+    if let Some(components) = openapi.components.as_mut() {
+        for schema in components.schemas.values_mut() {
+            sanitize_schema(schema);
+        }
+    }
+    for path_item in openapi.paths.paths.values_mut() {
+        sanitize_opt(&mut path_item.description);
+        sanitize_parameters(path_item.parameters.as_mut());
+        for op in [
+            path_item.get.as_mut(),
+            path_item.put.as_mut(),
+            path_item.post.as_mut(),
+            path_item.delete.as_mut(),
+            path_item.options.as_mut(),
+            path_item.head.as_mut(),
+            path_item.patch.as_mut(),
+            path_item.trace.as_mut(),
+            path_item.query.as_mut(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            sanitize_opt(&mut op.description);
+            sanitize_parameters(op.parameters.as_mut());
+            if let Some(RefOr::T(body)) = op.request_body.as_mut() {
+                sanitize_opt(&mut body.description);
+            }
+            for response in op.responses.responses.values_mut() {
+                if let RefOr::T(response) = response {
+                    response.description = sanitize_text(&response.description);
+                }
+            }
+        }
+    }
+}
+
+fn sanitize_parameters(parameters: Option<&mut Vec<RefOr<Parameter>>>) {
+    let Some(parameters) = parameters else {
+        return;
+    };
+    for parameter in parameters {
+        if let RefOr::T(parameter) = parameter {
+            sanitize_opt(&mut parameter.description);
+            if let Some(schema) = parameter.schema.as_mut() {
+                sanitize_schema(schema);
+            }
+        }
+    }
+}
+
+fn sanitize_schema(schema: &mut RefOr<Schema>) {
+    let schema = match schema {
+        RefOr::Ref(reference) => {
+            reference.description = sanitize_text(&reference.description);
+            return;
+        }
+        RefOr::T(schema) => schema,
+    };
+    match schema {
+        Schema::Object(object) => {
+            sanitize_opt(&mut object.description);
+            for property in object.properties.values_mut() {
+                sanitize_schema(property);
+            }
+            if let Some(AdditionalProperties::RefOr(inner)) =
+                object.additional_properties.as_deref_mut()
+            {
+                sanitize_schema(inner);
+            }
+        }
+        Schema::Array(array) => {
+            sanitize_opt(&mut array.description);
+            if let ArrayItems::RefOrSchema(items) = &mut array.items {
+                sanitize_schema(items);
+            }
+        }
+        Schema::OneOf(one_of) => {
+            sanitize_opt(&mut one_of.description);
+            for item in &mut one_of.items {
+                sanitize_schema(item);
+            }
+        }
+        Schema::AllOf(all_of) => {
+            sanitize_opt(&mut all_of.description);
+            for item in &mut all_of.items {
+                sanitize_schema(item);
+            }
+        }
+        Schema::AnyOf(any_of) => {
+            sanitize_opt(&mut any_of.description);
+            for item in &mut any_of.items {
+                sanitize_schema(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn sanitize_opt(slot: &mut Option<String>) {
+    if let Some(text) = slot.as_deref() {
+        let cleaned = sanitize_text(text);
+        if cleaned.is_empty() {
+            *slot = None;
+        } else {
+            *slot = Some(cleaned);
+        }
+    }
+}
+
+fn sanitize_text(input: &str) -> String {
+    let unlinked = strip_rustdoc_links(input);
+    let no_parens = strip_internal_parens(&unlinked);
+    let paragraphs: Vec<String> = no_parens
+        .split("\n\n")
+        .map(strip_spec_sentences)
+        .filter(|p| !p.is_empty())
+        .collect();
+    paragraphs.join("\n\n")
+}
+
+/// Converts Rust intra-doc links `` [`Symbol`] `` into plain inline code `` `Symbol` ``.
+fn strip_rustdoc_links(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find("[`") {
+        out.push_str(&rest[..start]);
+        let after = &rest[start + 2..];
+        if let Some(end) = after.find("`]") {
+            let ident = &after[..end];
+            if !ident.is_empty()
+                && ident
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | ':'))
+            {
+                out.push('`');
+                out.push_str(ident);
+                out.push('`');
+                rest = &after[end + 2..];
+                continue;
+            }
+        }
+        out.push_str("[`");
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Removes internal decision/spec/track citations from parentheticals, dropping empty `()`.
+fn strip_internal_parens(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(open) = rest.find('(') {
+        let after = &rest[open + 1..];
+        let Some(close) = after.find(')') else {
+            break;
+        };
+        let inner = &after[..close];
+        // Skip nested parens so we only process leaf parentheticals.
+        if inner.contains('(') {
+            out.push_str(&rest[..=open]);
+            rest = after;
+            continue;
+        }
+        // Handle `(spec 09: helpful note)` by keeping the note without the spec prefix.
+        let lower_inner = inner.trim().to_ascii_lowercase();
+        if let Some(after_spec) = lower_inner.strip_prefix("spec ")
+            && let Some(colon) = after_spec.find(':')
+        {
+            let digits = after_spec[..colon].trim();
+            if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+                let note = inner.trim()[5 + colon + 1..].trim();
+                out.push_str(&rest[..open]);
+                if !note.is_empty() {
+                    out.push('(');
+                    out.push_str(note);
+                    out.push(')');
+                }
+                rest = &after[close + 1..];
+                continue;
+            }
+        }
+        let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
+        let has_internal = parts.iter().any(|part| is_internal_citation(part));
+        if !has_internal {
+            out.push_str(&rest[..open + 1 + close + 1]);
+            rest = &after[close + 1..];
+            continue;
+        }
+        let kept: Vec<&str> = parts
+            .into_iter()
+            .filter(|part| !part.is_empty() && !is_internal_citation(part))
+            .collect();
+        let prefix = &rest[..open];
+        if kept.is_empty() {
+            out.push_str(prefix.strip_suffix(' ').unwrap_or(prefix));
+        } else {
+            out.push_str(prefix);
+            out.push('(');
+            out.push_str(&kept.join(", "));
+            out.push(')');
+        }
+        rest = &after[close + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn is_internal_citation(part: &str) -> bool {
+    let s = part.trim();
+    if s.is_empty() {
+        return false;
+    }
+    let s = s
+        .strip_prefix("decision ")
+        .or_else(|| s.strip_prefix("decisions "))
+        .unwrap_or(s);
+    if is_decision_id(s) {
+        return true;
+    }
+    if let Some((a, b)) = s.split_once(" to ").or_else(|| s.split_once('–'))
+        && is_decision_id(a.trim())
+        && is_decision_id(b.trim())
+    {
+        return true;
+    }
+    // `spec 09`, `Spec 05 § SQL console`, `track EA M4`, `plan F § P12`.
+    let lower = s.to_ascii_lowercase();
+    if let Some(after) = lower.strip_prefix("spec ") {
+        let first = after
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .next()
+            .unwrap_or("");
+        return first == "readme"
+            || (!first.is_empty() && first.chars().all(|c| c.is_ascii_digit()));
+    }
+    if let Some(after) = lower.strip_prefix("track ") {
+        return !after.is_empty();
+    }
+    false
+}
+
+fn is_decision_id(s: &str) -> bool {
+    // Plain decision ID: `D61`, `D179`.
+    if let Some(digits) = s.strip_prefix('D') {
+        if !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) {
+            return true;
+        }
+        // Track decision ID: `D-SA-12`, `D-AO-3`, `D-P-77`.
+        if let Some(rest) = digits.strip_prefix('-')
+            && let Some((track, num)) = rest.split_once('-')
+        {
+            return !track.is_empty()
+                && track.chars().all(|c| c.is_ascii_uppercase())
+                && !num.is_empty()
+                && num.chars().all(|c| c.is_ascii_digit());
+        }
+    }
+    false
+}
+
+/// Drops standalone sentences beginning with `Spec <digits>` or `Spec README` from a paragraph.
+fn strip_spec_sentences(paragraph: &str) -> String {
+    let mut out = String::with_capacity(paragraph.len());
+    let mut rest = paragraph.trim();
+    while !rest.is_empty() {
+        if starts_with_spec_ref(rest) {
+            if let Some(period) = find_sentence_end(rest) {
+                rest = rest[period + 1..].trim_start();
+                continue;
+            }
+            break;
+        }
+        if let Some(period) = find_sentence_end(rest) {
+            out.push_str(&rest[..=period]);
+            rest = rest[period + 1..].trim_start();
+            if !rest.is_empty() {
+                out.push(' ');
+            }
+        } else {
+            out.push_str(rest);
+            break;
+        }
+    }
+    out.trim().to_owned()
+}
+
+fn starts_with_spec_ref(s: &str) -> bool {
+    let lower = s.to_ascii_lowercase();
+    let Some(after) = lower.strip_prefix("spec ") else {
+        return false;
+    };
+    let first = after
+        .split(|c: char| c.is_whitespace() || c == '.')
+        .next()
+        .unwrap_or("");
+    first == "readme" || (!first.is_empty() && first.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Finds the end-of-sentence `.` outside backtick code spans (so `org_members.role` is not split).
+fn find_sentence_end(s: &str) -> Option<usize> {
+    let bytes = s.as_bytes();
+    let mut in_code = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        if b == b'`' {
+            in_code = !in_code;
+        } else if b == b'.' && !in_code {
+            let next = bytes.get(i + 1).copied();
+            if next.is_none() || matches!(next, Some(b' ' | b'\n' | b'\r' | b'\t')) {
+                return Some(i);
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use super::collect_schemas;
+    use super::{collect_schemas, openapi, sanitize_text};
 
     #[test]
     fn component_names_are_unique_and_roles_differ() {
@@ -6825,5 +7167,56 @@ mod tests {
         assert_ne!(message, org);
         assert!(message.to_string().contains("MessageRole") || message["type"] == "string");
         assert!(org["enum"].as_array().is_some());
+    }
+
+    #[test]
+    fn sanitize_text_strips_internal_citations_and_rustdoc_links() {
+        assert_eq!(
+            sanitize_text("Issues a device code (RFC 8628, D-AO-3)."),
+            "Issues a device code (RFC 8628)."
+        );
+        assert_eq!(
+            sanitize_text("One alert rule (D-K-2, D-K-4)."),
+            "One alert rule."
+        );
+        assert_eq!(
+            sanitize_text(
+                "The SIEM destination (track EA M4, D-EA-11). An absent field is omitted (spec 09)."
+            ),
+            "The SIEM destination. An absent field is omitted."
+        );
+        assert_eq!(
+            sanitize_text("One score row.\n\nSpec 01 § Score. JSON omits empty fields (D64)."),
+            "One score row.\n\nJSON omits empty fields."
+        );
+        assert_eq!(
+            sanitize_text("Spans in pre-order. At most [`MAX_TRACE_SPANS`]."),
+            "Spans in pre-order. At most `MAX_TRACE_SPANS`."
+        );
+        assert_eq!(
+            sanitize_text(
+                "Role on an org.\n\nSpec 04 `org_members.role` and spec 08 § Authorization. `none` hides the project."
+            ),
+            "Role on an org.\n\n`none` hides the project."
+        );
+        assert_eq!(
+            sanitize_text("Create a prompt (D-V-2, D-V-5 to D-V-7)."),
+            "Create a prompt."
+        );
+    }
+
+    #[test]
+    fn published_openapi_has_no_internal_citations_or_rustdoc_links() {
+        let json = serde_json::to_string(&openapi()).unwrap();
+        for needle in ["(D-", "Spec 0", "spec 0", "[`"] {
+            if let Some(pos) = json.find(needle) {
+                let start = pos.saturating_sub(60);
+                let end = (pos + 80).min(json.len());
+                panic!(
+                    "internal reference `{needle}` leaked into openapi.json near: {}",
+                    &json[start..end]
+                );
+            }
+        }
     }
 }

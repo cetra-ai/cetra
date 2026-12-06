@@ -1,0 +1,132 @@
+---
+title: Scores & human annotation
+description: Record programmatic scores from Python, TypeScript, or REST, collect browser user feedback with public keys, define schemas, and run annotation queues.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import evalAnnotationQueue from "../../../../assets/screenshots/eval-annotation-queue.png";
+
+Every quality signal in cetra — code checks, end-user feedback, human reviews, or LLM judges — is stored as a typed score (`numeric`, `boolean`, `categorical`, or `text`) attached to a **trace**, **span**, or **session**.
+
+## Recording programmatic scores
+
+Use `cetra.score()` (Python) or `score()` (TypeScript) to attach checks or business outcomes asynchronously without throwing into your app path:
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+{/* test */}
+```python
+import cetra
+
+cetra.init()
+
+with cetra.span("answer_question", input="How do I export Parquet?") as span:
+    span.set_output("Run `cetra query --format parquet -o out.parquet ...`.")
+    trace_id = span.trace_id
+
+score_id = cetra.score(
+    name="helpfulness",
+    value=0.9,
+    trace_id=trace_id,
+    reason="Answered with the exact CLI flag",
+)
+
+# Reuse the returned UUIDv7 to update the same score later
+cetra.score(
+    score_id=score_id,
+    name="helpfulness",
+    value=1.0,
+    trace_id=trace_id,
+    reason="Verified by reviewer",
+)
+
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+{/* example:eval-score */}
+```ts
+import { flush, init, score, withSpan } from "@cetra-ai/sdk";
+
+init({ apiKey: process.env.CETRA_API_KEY });
+
+const traceId = withSpan("answer_question", { input: "How do I export Parquet?" }, (span) => {
+  span.setOutput("Run `cetra query --format parquet -o out.parquet ...`.");
+  return span.traceId;
+});
+
+const scoreId = score({
+  name: "helpfulness",
+  value: 0.9,
+  traceId,
+  reason: "Answered with the exact CLI flag",
+});
+
+// Reuse the returned UUIDv7 to update the same score later
+score({
+  scoreId,
+  name: "helpfulness",
+  value: 1.0,
+  traceId,
+  reason: "Verified by reviewer",
+});
+
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+- **Targets:** pass `trace_id` (trace), `trace_id` + `span_id` (span), or `session_id` (session).
+- **Types:** `number` → `numeric`, `bool` → `boolean`, `str` → `categorical` (pass `data_type="text"` / `dataType: "text"` for free-form text).
+- **Updates:** reuse the returned `score_id` (UUIDv7) to update a score in place. `reason` and `metadata` pass through your `mask` callback.
+
+## Collecting browser user feedback
+
+Capture thumbs up/down, ratings, or comments directly from a frontend using `@cetra-ai/sdk/browser` and a **`pk-cetra-`** public key (from **Settings → API keys**):
+
+{/* untested: runs in a browser against a live server with a pk-cetra- public key */}
+```ts
+import { feedback } from "@cetra-ai/sdk/browser";
+
+const { ok } = await feedback({
+  baseUrl: "https://eu1.cetra.sh",
+  publicKey: "pk-cetra-<YOUR_PUBLIC_KEY>",
+  traceId: currentReply.traceId,
+  name: "user_feedback",
+  value: true,
+  comment: "Solved my CSV export question",
+});
+```
+
+`feedback()` targets `traceId` (plus optional `spanId`), uses `keepalive: true`, never throws, and updates in place if the user changes their vote for the same `(target, name)`.
+
+## Score definitions
+
+Ad-hoc scores work without setup. Create **Score definitions** under **Settings → Score definitions** when you want schema enforcement, consistent annotation controls, or directional color-coding (required for **Bad scores** and **User feedback** issue sources):
+
+- Define `name`, `data_type`, optional bounds (`min_value`/`max_value`) or categories, and **`direction`** (`higher`, `lower`, or `none`).
+- Once live, every score write (SDK, REST, browser feedback, evaluators) is validated against the definition. Archiving stops enforcement without deleting historical scores.
+
+## Manual annotation & queues
+
+Annotate any trace, span, or session directly from its **Annotate** tab. For structured team reviews, create an **Annotation queue** (`g` then `r`) with review instructions and ordered score definitions:
+
+<Screenshot src={evalAnnotationQueue} label="Annotation queues · Relevance review" alt="Annotation queue review screen showing the trace inspection pane on the left and the rubric instructions, correctness and relevance score controls, and Complete and next button on the right." />
+
+- **Populate queues:** add rows from **Traces** / **Spans** / **Sessions** (single, checked, or bulk by filter), from an **Issue**, or via `client.annotation_queues` / `client.annotationQueues`.
+- **No duplicate reviews:** opening an item claims an automatic 5-minute lease so teammates working the same queue skip items already in progress. Press **`⌘↵` / `Ctrl+Enter`** to save and advance, or **Skip** / **Reopen** as needed.
+
+<Aside>
+  Completing reviews requires `Member` role or above via browser session or read-write PAT (`write` API keys can populate queues but cannot complete reviews).
+</Aside>
+
+## Next steps
+
+- [Evaluators & LLM judges](/docs/evaluation/evaluators/) — automate scoring with checks, LLM judges, and webhooks.
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — cluster bad scores and user feedback into triaged issues.
+- [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) — turn reviewed traces into versioned benchmark datasets.

@@ -1,0 +1,79 @@
+---
+import { Image } from "astro:assets";
+import type { ImageMetadata } from "astro";
+
+interface Props {
+  src: ImageMetadata;
+  /** What the screen shows, for screen readers. */
+  alt: string;
+  /** Text in the window's title bar, e.g. "Traces · Support bot". */
+  label?: string;
+  /** Optional visible caption rendered beneath the window frame. */
+  caption?: string;
+}
+
+const { src, alt, label, caption } = Astro.props;
+const cssWidth = Math.round(src.width / 2);
+---
+
+<figure class="shot-figure not-content">
+  <div class="shot-window">
+    <div class="shot-bar" aria-hidden="true">
+      <span class="shot-dot"></span><span class="shot-dot"></span><span class="shot-dot"></span>
+      {label && <span class="shot-label">{label}</span>}
+    </div>
+    <div class="shot-body">
+      <Image src={src} alt={alt} widths={[cssWidth, src.width]} sizes="(max-width: 900px) 100vw, 900px" />
+    </div>
+  </div>
+  {caption && <figcaption class="shot-caption">{caption}</figcaption>}
+</figure>
+
+<style>
+  .shot-figure {
+    margin: 1.5rem 0;
+  }
+  .shot-window {
+    border: 1px solid #3d3d3d;
+    border-radius: 0.75rem;
+    background: #141414;
+    box-shadow:
+      0 1px 0 rgb(255 255 255 / 0.04) inset,
+      0 20px 44px -24px rgb(0 0 0 / 0.55),
+      0 0 0 1px rgb(45 212 191 / 0.06);
+    overflow: hidden;
+  }
+  .shot-bar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 34px;
+    padding-inline: 0.875rem;
+    border-bottom: 1px solid #2e2e2e;
+    background: #232323;
+  }
+  .shot-dot {
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: #3d3d3d;
+  }
+  .shot-label {
+    margin-left: 0.5rem;
+    font-family: var(--sl-font-mono);
+    font-size: 0.75rem;
+    line-height: 1;
+    color: #a8a29e;
+  }
+  .shot-body :global(img) {
+    display: block;
+    width: 100%;
+    height: auto;
+  }
+  .shot-caption {
+    margin-top: 0.625rem;
+    font-size: var(--sl-text-sm);
+    color: var(--sl-color-gray-3);
+    text-align: center;
+  }
+</style>

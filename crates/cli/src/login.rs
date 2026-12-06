@@ -26,6 +26,9 @@ const MIN_INTERVAL: Duration = Duration::from_secs(1);
 const EXPIRED: &str = "the sign-in code expired; run `cetra login` again";
 const BAD_URL: &str = "the server sent an invalid sign-in URL";
 const BAD_CODE: &str = "the server sent an invalid sign-in code";
+const DEFAULT_CLOUD_URL: &str = "https://app.cetra.sh";
+const INVALID_SERVER: &str = "the server sent an invalid sign-in server";
+const MOVED_TWICE: &str = "sign-in failed: the server moved the sign-in twice";
 
 /// `cetra login`. `output` receives the sign-in URL, then the code, one line each.
 ///
@@ -33,17 +36,18 @@ const BAD_CODE: &str = "the server sent an invalid sign-in code";
 ///
 /// # Errors
 ///
-/// Returns an error when the server URL is refused by `credentials::server_url`, the server
-/// refuses to issue a code, the user denies the code or it expires, the server's token is not
-/// a personal access token or is rejected, or the credentials file cannot be written. The
-/// message does not include the token, and a refused URL is never printed.
+/// Returns an error when the server URL is refused by `credentials::server_url`, more than one
+/// server is saved without `--url`, the server refuses to issue a code, the user denies the code
+/// or it expires, a `moved` redirect is invalid or happens twice, the server's token is not a
+/// personal access token or is rejected, or the credentials file cannot be written. The message
+/// does not include the token, and a refused URL is never printed.
 pub(crate) async fn login(
-    raw: &str,
+    raw: Option<&str>,
     no_browser: bool,
     credentials: &Path,
     mut output: impl Write + Send,
 ) -> anyhow::Result<()> {
-    let server = server_url(raw)?;
+    let server = resolve_login_server(raw, credentials)?;
     let host = local_host().as_deref().and_then(sanitise_host);
     let client = http_client()?;
     let code = request_code(&client, &server, host.as_deref()).await?;
@@ -59,15 +63,28 @@ pub(crate) async fn login(
     if !no_browser {
         open_browser(sign_in_url.as_str());
     }
-    let token = poll_for_token(&client, &server, &code).await?;
+    let (answering, token) = poll_for_token(&client, &server, &code).await?;
     if !is_personal_token(&token) {
         anyhow::bail!("the server returned an invalid token");
     }
-    verify(&server, &token).await?;
+    verify(&answering, &token).await?;
     let mut file = load(credentials)?;
-    file.servers.insert(server, SavedToken { token });
+    file.servers.insert(answering, SavedToken { token });
     save(credentials, &file)?;
     Ok(())
+}
+
+/// Resolves the server URL for `cetra login`: explicit `--url` / `CETRA_URL`, else the single
+/// saved server, else `DEFAULT_CLOUD_URL` when no server is saved yet.
+fn resolve_login_server(raw: Option<&str>, credentials: &Path) -> anyhow::Result<String> {
+    if let Some(url) = raw {
+        return server_url(url);
+    }
+    let file = load(credentials)?;
+    if file.servers.is_empty() {
+        return Ok(DEFAULT_CLOUD_URL.to_owned());
+    }
+    chosen_server(None, &file)
 }
 
 /// `cetra logout`. Removes the saved server even when the revoke call fails.
@@ -123,24 +140,27 @@ async fn request_code(
 }
 
 /// Polls the token endpoint until the grant arrives, the user denies, or the code expires.
-/// A network error on one poll is not fatal: the poll is retried until the deadline. The
-/// server's interval is at least `MIN_INTERVAL` and its lifetime at most `MAX_EXPIRES_IN_S`.
+/// A network error on one poll is not fatal: the poll is retried until the deadline. One `moved`
+/// answer moves the polling to the cell it names; a second one fails the sign-in. The server's
+/// interval is at least `MIN_INTERVAL` and its lifetime at most `MAX_EXPIRES_IN_S`.
 async fn poll_for_token(
     client: &reqwest::Client,
     server: &str,
     code: &CodeAnswer,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<(String, String)> {
     let lifetime = Duration::from_secs(code.expires_in.min(MAX_EXPIRES_IN_S));
     let deadline = tokio::time::Instant::now() + lifetime.saturating_add(DEADLINE_SLACK);
     let mut interval = Duration::from_secs(code.interval).max(MIN_INTERVAL);
     let mut warned = false;
+    let mut poll_server = server.to_owned();
+    let mut moved = false;
     loop {
         tokio::time::sleep(interval).await;
         if tokio::time::Instant::now() >= deadline {
             anyhow::bail!(EXPIRED);
         }
         let response = match client
-            .post(format!("{server}/api/auth/device/token"))
+            .post(format!("{poll_server}/api/auth/device/token"))
             .json(&TokenRequest {
                 device_code: &code.device_code,
             })
@@ -162,7 +182,7 @@ async fn poll_for_token(
                 .json::<Grant>()
                 .await
                 .context("reading the sign-in grant")?;
-            return Ok(grant.token);
+            return Ok((poll_server, grant.token));
         }
         let body = response.bytes().await.unwrap_or_default();
         match step(status, &body) {
@@ -170,13 +190,22 @@ async fn poll_for_token(
             Step::SlowDown => interval = next_interval(interval),
             Step::Denied => anyhow::bail!("sign-in denied in the browser"),
             Step::Expired => anyhow::bail!(EXPIRED),
+            Step::Moved(target) => {
+                if moved {
+                    anyhow::bail!(MOVED_TWICE);
+                }
+                poll_server = moved_origin(&target, server)?;
+                moved = true;
+                let _ = writeln!(io::stderr(), "Continuing the sign-in at {poll_server}");
+            }
             Step::Failed(failed) => anyhow::bail!("sign-in failed (HTTP {failed})"),
         }
     }
 }
 
-/// What one poll answer means for the loop. A 400 with an RFC 8628 code continues it, and so
-/// does a 429 or a 502, 503 or 504 from a proxy: a blip does not end a live code.
+/// What one poll answer means for the loop. A 400 with an RFC 8628 code continues it, a 400
+/// `moved` names the cell in its `server` member, and a 429 or a 502, 503 or 504 from a proxy
+/// keeps a live code alive.
 fn step(status: u16, body: &[u8]) -> Step {
     if matches!(status, 429 | 502 | 503 | 504) {
         return Step::Wait;
@@ -184,16 +213,43 @@ fn step(status: u16, body: &[u8]) -> Step {
     if status != 400 {
         return Step::Failed(status);
     }
-    let code = serde_json::from_slice::<ProblemCodeOnly>(body)
-        .ok()
-        .and_then(|problem| problem.code);
-    match code.as_deref() {
+    let Ok(problem) = serde_json::from_slice::<ProblemAnswer>(body) else {
+        return Step::Failed(status);
+    };
+    match problem.code.as_deref() {
         Some("authorization_pending") => Step::Wait,
         Some("slow_down") => Step::SlowDown,
         Some("access_denied") => Step::Denied,
         Some("expired_token") => Step::Expired,
+        Some("moved") => problem.server.map_or(Step::Failed(status), Step::Moved),
         _ => Step::Failed(status),
     }
+}
+
+/// The origin a `moved` answer names. Only an `https` origin, or a loopback `http` origin when
+/// `typed` is also a loopback origin, is followed; path, query and fragment are dropped.
+fn moved_origin(value: &str, typed: &str) -> anyhow::Result<String> {
+    crate::credentials::check_server_url(value).map_err(|_| anyhow::anyhow!(INVALID_SERVER))?;
+    let target = reqwest::Url::parse(value).map_err(|_| anyhow::anyhow!(INVALID_SERVER))?;
+    let typed_url = reqwest::Url::parse(typed).map_err(|_| anyhow::anyhow!(INVALID_SERVER))?;
+    if target.scheme() == "https" {
+        return Ok(target.origin().ascii_serialization());
+    }
+    if target.scheme() == "http" && is_loopback_host(&target) && is_loopback_host(&typed_url) {
+        return Ok(target.origin().ascii_serialization());
+    }
+    anyhow::bail!(INVALID_SERVER)
+}
+
+/// `localhost`, `127.0.0.0/8` and `[::1]`.
+fn is_loopback_host(url: &reqwest::Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    matches!(host, "localhost" | "[::1]")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// The sign-in URL the server sent, parsed. Only `http` and `https` are accepted; the returned
@@ -301,10 +357,11 @@ impl fmt::Debug for Grant {
     }
 }
 
-/// The `code` of a problem answer; any other field is ignored.
+/// The `code` and optional `server` of a problem answer; any other field is ignored.
 #[derive(Deserialize)]
-struct ProblemCodeOnly {
+struct ProblemAnswer {
     code: Option<String>,
+    server: Option<String>,
 }
 
 /// What one poll means for the loop.
@@ -314,6 +371,7 @@ enum Step {
     SlowDown,
     Denied,
     Expired,
+    Moved(String),
     Failed(u16),
 }
 
@@ -520,7 +578,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
         let mut printed = Vec::new();
-        let error = login(&canned.url, true, &credentials, &mut printed)
+        let error = login(Some(&canned.url), true, &credentials, &mut printed)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), BAD_URL);
@@ -545,7 +603,7 @@ mod tests {
         let credentials = dir.path().join("cetra").join("credentials.toml");
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let error = login(
-            &canned.url,
+            Some(&canned.url),
             true,
             &credentials,
             LineWriter {
@@ -574,7 +632,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let credentials = dir.path().join("cetra").join("credentials.toml");
             let mut printed = Vec::new();
-            let error = login(&canned.url, true, &credentials, &mut printed)
+            let error = login(Some(&canned.url), true, &credentials, &mut printed)
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), BAD_CODE, "{user_code:?}");
@@ -605,7 +663,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
         let mut printed = Vec::new();
-        let error = login("http://user:pw@h", true, &credentials, &mut printed)
+        let error = login(Some("https://user:pw@h"), true, &credentials, &mut printed)
             .await
             .unwrap_err();
         let text = error.to_string();
@@ -629,7 +687,7 @@ mod tests {
         let credentials = dir.path().join("cetra").join("credentials.toml");
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         login(
-            &canned.url,
+            Some(&canned.url),
             true,
             &credentials,
             LineWriter {
@@ -688,7 +746,7 @@ mod tests {
         .await;
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
-        let error = login(&canned.url, true, &credentials, Vec::<u8>::new())
+        let error = login(Some(&canned.url), true, &credentials, Vec::<u8>::new())
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "sign-in denied in the browser");
@@ -704,7 +762,7 @@ mod tests {
         .await;
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
-        let error = login(&canned.url, true, &credentials, Vec::<u8>::new())
+        let error = login(Some(&canned.url), true, &credentials, Vec::<u8>::new())
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), EXPIRED);
@@ -720,7 +778,7 @@ mod tests {
         let canned = Canned::json(vec![(200, code_answer()), (200, grant(&token))]).await;
         let dir = tempfile::tempdir().unwrap();
         let credentials = dir.path().join("cetra").join("credentials.toml");
-        let error = login(&canned.url, true, &credentials, Vec::<u8>::new())
+        let error = login(Some(&canned.url), true, &credentials, Vec::<u8>::new())
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "the server returned an invalid token");
@@ -783,7 +841,7 @@ mod tests {
         let credentials_for_login = credentials.clone();
         let login_task = tokio::spawn(async move {
             login(
-                &server_for_login,
+                Some(&server_for_login),
                 true,
                 &credentials_for_login,
                 LineWriter {
@@ -851,5 +909,144 @@ mod tests {
 
         running.shutdown().await.unwrap();
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_login_server_falls_back_to_saved_or_cloud() {
+        use crate::credentials::CredentialsFile;
+
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("cetra").join("credentials.toml");
+
+        // Missing credentials file -> default cloud URL.
+        assert_eq!(
+            resolve_login_server(None, &credentials).unwrap(),
+            "https://app.cetra.sh"
+        );
+
+        // Empty credentials file -> default cloud URL.
+        save(&credentials, &CredentialsFile::default()).unwrap();
+        assert_eq!(
+            resolve_login_server(None, &credentials).unwrap(),
+            "https://app.cetra.sh"
+        );
+
+        // One saved server -> returns that server.
+        let mut one = CredentialsFile::default();
+        one.servers.insert(
+            "https://eu1.cetra.sh".to_owned(),
+            SavedToken {
+                token: example_token(),
+            },
+        );
+        save(&credentials, &one).unwrap();
+        assert_eq!(
+            resolve_login_server(None, &credentials).unwrap(),
+            "https://eu1.cetra.sh"
+        );
+
+        // Two saved servers -> refuses None, accepts explicit raw.
+        let mut two = one;
+        two.servers.insert(
+            "https://us1.cetra.sh".to_owned(),
+            SavedToken {
+                token: example_token(),
+            },
+        );
+        save(&credentials, &two).unwrap();
+        let error = resolve_login_server(None, &credentials).unwrap_err();
+        assert_eq!(error.to_string(), "more than one saved server; pass --url");
+        assert_eq!(
+            resolve_login_server(Some("https://us1.cetra.sh/"), &credentials).unwrap(),
+            "https://us1.cetra.sh"
+        );
+    }
+
+    #[test]
+    fn moved_origin_checks_scheme_loopback_and_credentials() {
+        assert_eq!(
+            moved_origin("https://eu1.cetra.sh/x?y", "https://app.cetra.sh").unwrap(),
+            "https://eu1.cetra.sh"
+        );
+        assert_eq!(
+            moved_origin("http://127.0.0.1:9999", "http://127.0.0.1:8888").unwrap(),
+            "http://127.0.0.1:9999"
+        );
+        assert!(moved_origin("http://127.0.0.1:9999", "https://app.cetra.sh").is_err());
+        assert!(moved_origin("http://evil.example", "http://127.0.0.1:8888").is_err());
+        assert!(moved_origin("https://user:pw@eu1.cetra.sh", "https://app.cetra.sh").is_err());
+    }
+
+    #[tokio::test]
+    async fn login_follows_moved_to_cell_and_saves_token_on_cell_only() {
+        let token = example_token();
+        let cell = Canned::json(vec![
+            (200, grant(&token)),
+            (200, r#"{"user":{}}"#.to_owned()),
+        ])
+        .await;
+        let moved_body = serde_json::json!({
+            "code": "moved",
+            "server": cell.url,
+        })
+        .to_string();
+        let origin = Canned::json(vec![(200, code_answer()), (400, moved_body)]).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("cetra").join("credentials.toml");
+        login(Some(&origin.url), true, &credentials, Vec::<u8>::new())
+            .await
+            .unwrap();
+
+        let origin_requests = origin.recorded();
+        let origin_targets: Vec<&str> = origin_requests.iter().map(|r| r.target.as_str()).collect();
+        assert_eq!(
+            origin_targets,
+            ["/api/auth/device/code", "/api/auth/device/token"]
+        );
+        for req in &origin_requests {
+            assert!(!req.head.contains(&token) && !req.body.contains(&token));
+        }
+
+        let cell_requests = cell.recorded();
+        let cell_targets: Vec<&str> = cell_requests.iter().map(|r| r.target.as_str()).collect();
+        assert_eq!(cell_targets, ["/api/auth/device/token", "/api/auth/me"]);
+
+        let saved = load(&credentials).unwrap();
+        assert_eq!(
+            saved
+                .servers
+                .get(&normalize_server_url(&cell.url))
+                .map(|s| s.token.as_str()),
+            Some(token.as_str())
+        );
+        assert!(
+            !saved
+                .servers
+                .contains_key(&normalize_server_url(&origin.url))
+        );
+    }
+
+    #[tokio::test]
+    async fn login_refuses_a_second_moved() {
+        let cell = Canned::json(vec![(
+            400,
+            r#"{"code":"moved","server":"https://eu2.cetra.sh"}"#.to_owned(),
+        )])
+        .await;
+        let moved_body = serde_json::json!({
+            "code": "moved",
+            "server": cell.url,
+        })
+        .to_string();
+        let origin = Canned::json(vec![(200, code_answer()), (400, moved_body)]).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let credentials = dir.path().join("cetra").join("credentials.toml");
+        let error = login(Some(&origin.url), true, &credentials, Vec::<u8>::new())
+            .await
+            .unwrap_err();
+        assert_eq!(error.to_string(), MOVED_TWICE);
+        assert!(!credentials.exists());
     }
 }

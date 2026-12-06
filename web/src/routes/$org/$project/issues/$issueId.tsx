@@ -16,7 +16,11 @@ import { FormError } from "@/components/form/form-error";
 import { IssueActions } from "@/components/issues/issue-actions";
 import { IssueHistory } from "@/components/issues/issue-history";
 import { IssueStateBadge } from "@/components/issues/issue-state-badge";
-import { OccurrenceChart, occurrenceWindow } from "@/components/issues/occurrence-chart";
+import {
+  OccurrenceChart,
+  occurrenceMarks,
+  occurrenceWindow,
+} from "@/components/issues/occurrence-chart";
 import { ITEM_TITLE_CLASS, PageToolbar, PageToolbarTitle } from "@/components/page-toolbar";
 import { RelativeTime } from "@/components/relative-time";
 import { useProject } from "@/components/shell/project-context";
@@ -161,14 +165,6 @@ function IssuePage() {
                 <RelativeTime value={issue.last_seen} />
               </Stat>
             </dl>
-            {occurrences.data ? (
-              <div className="flex flex-col gap-2.5 rounded-lg border bg-card p-4 card-elevated">
-                <h3 className="text-body font-semibold text-foreground">Occurrences over time</h3>
-                <OccurrenceChart days={days} fromMs={period.fromMs} />
-              </div>
-            ) : (
-              <Skeleton className="h-16 w-full" />
-            )}
           </section>
 
           <section className="flex flex-col gap-2.5">
@@ -200,6 +196,21 @@ function IssuePage() {
                   </li>
                 ))}
               </ul>
+            )}
+          </section>
+
+          <section className="flex flex-col gap-2.5">
+            {occurrences.data ? (
+              <div className="flex flex-col gap-2.5 rounded-lg border bg-card p-4 card-elevated">
+                <h3 className="text-body font-semibold text-foreground">Occurrences over time</h3>
+                <OccurrenceChart
+                  days={days}
+                  fromMs={period.fromMs}
+                  marks={occurrenceMarks(events.data?.data ?? [], period.fromMs)}
+                />
+              </div>
+            ) : (
+              <Skeleton className="h-16 w-full" />
             )}
           </section>
 
@@ -361,25 +372,9 @@ function IssueDescription({
     );
   }
 
+  // One muted line under the header; the editor replaces it while editing.
   return (
-    <section className="flex flex-col gap-2 rounded-lg border border-border/75 bg-foreground/[0.025] p-4">
-      <div className="flex items-center justify-between gap-2">
-        <h3 className="text-body font-semibold text-foreground">Description</h3>
-        {canEdit && !editing ? (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={() => {
-              setDraft(issue.description ?? "");
-              setError(undefined);
-              setEditing(true);
-            }}
-          >
-            Edit description
-          </Button>
-        ) : null}
-      </div>
+    <section aria-label="Description" className="flex flex-col gap-2">
       {editing ? (
         <div className="flex flex-col gap-2">
           <Textarea
@@ -409,10 +404,28 @@ function IssueDescription({
             </Button>
           </div>
         </div>
-      ) : issue.description ? (
-        <p className="whitespace-pre-wrap text-body text-foreground">{issue.description}</p>
       ) : (
-        <p className="text-caption text-muted-foreground">No description.</p>
+        <div className="flex items-start gap-1">
+          <p className="whitespace-pre-wrap text-body text-muted-foreground">
+            {issue.description ?? "No description."}
+          </p>
+          {canEdit ? (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="Edit description"
+              className="shrink-0 text-muted-foreground"
+              onClick={() => {
+                setDraft(issue.description ?? "");
+                setError(undefined);
+                setEditing(true);
+              }}
+            >
+              <Pencil />
+            </Button>
+          ) : null}
+        </div>
       )}
     </section>
   );

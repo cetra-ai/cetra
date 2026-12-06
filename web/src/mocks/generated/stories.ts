@@ -7,6 +7,7 @@ import alertRulesFixture from "../../../../fixtures/api/static/alert-rules.json"
 import queuesFixture from "../../../../fixtures/api/static/annotation-queues.json";
 import issuesFixture from "../../../../fixtures/api/static/issues.json";
 import projectAlertEventsFixture from "../../../../fixtures/api/static/project-alert-events.json";
+import { withSwitch } from "../alert-rule-switches";
 import { projectOfRef, type StoryId, storyProject } from "../projects";
 
 /**
@@ -122,6 +123,17 @@ type StoryIssue = {
    * is its own trace's question, so the examples show the questions the traces were asked.
    */
   reasons: readonly string[] | "input_preview";
+  /**
+   * The issue was resolved `resolvedDaysAgo` days before the dataset's clock and came back at its
+   * first occurrence from `regressedDaysAgo` days before it on: no occurrence falls between, the
+   * issue is open and `regressed`, and its history has both events (06 § Issues, Regression).
+   */
+  history?: {
+    resolvedDaysAgo: number;
+    regressedDaysAgo: number;
+    resolvedEventId: string;
+    regressedEventId: string;
+  };
 };
 
 const isSsoQuestion = (trace: Trace) =>
@@ -137,6 +149,31 @@ const contradictsSources = (trace: Trace, now: number) => {
   return now - Date.parse(trace.start_time) < 2 * DAY_MS ? pick % 70 === 5 : pick % 5 === 2;
 };
 
+/** The contradiction issue's resolution and regression (the Issues picture's chart marks them). */
+const CONTRADICTION_HISTORY = {
+  resolvedDaysAgo: 6,
+  regressedDaysAgo: 3,
+  resolvedEventId: "01900000-0000-7000-8000-000000570125",
+  regressedEventId: "01900000-0000-7000-8000-000000570135",
+} as const;
+
+/** Whether `trace` started while the issue stayed resolved: no occurrence then. */
+function whileResolved(
+  history: NonNullable<StoryIssue["history"]>,
+  trace: Trace,
+  now: number,
+): boolean {
+  const start = Date.parse(trace.start_time);
+  return (
+    start >= now - history.resolvedDaysAgo * DAY_MS &&
+    start < now - history.regressedDaysAgo * DAY_MS
+  );
+}
+
+/** The contradiction issue's occurrences: the contradictions, but none while it stayed resolved. */
+const contradictsSourcesAfterReopen = (trace: Trace, now: number) =>
+  contradictsSources(trace, now) && !whileResolved(CONTRADICTION_HISTORY, trace, now);
+
 /** The reason of the example of `trace` at `position`: the issue's list entry, or the trace's question. */
 function reasonOf(issue: StoryIssue, trace: Trace, position: number): string | undefined {
   if (issue.reasons === "input_preview") {
@@ -145,6 +182,38 @@ function reasonOf(issue: StoryIssue, trace: Trace, position: number): string | u
   const { reasons } = issue;
   return reasons.length === 0 ? undefined : reasons[position % reasons.length];
 }
+
+/** The homepage hero's support trace: its primary model call hits the rate limit. */
+const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
+
+/** The index of the trace with the id in the dataset, or -1 when it has none. */
+function traceIndex(traceId: string): (dataset: Dataset) => number {
+  return (dataset) => dataset.traces.findIndex((trace) => trace.trace_id === traceId);
+}
+
+/**
+ * The percent of a day's support traces the rate-limit issue takes, today first: it started six
+ * days ago and grows every day (the support dataset has about 700 traces a day over the last two
+ * days and about 35 a day before, so about 6, 9, 13, 18, 24, 35 and 35 occurrences a day).
+ */
+const RATE_LIMITED_PERCENT = [5, 5, 69, 51, 37, 26, 17] as const;
+
+/**
+ * The support traces of the rate-limit issue: the hero trace, its newest, and before it the traces
+ * of the last seven days, a growing share by trace id (`RATE_LIMITED_PERCENT`).
+ */
+const rateLimited = (trace: Trace, now: number) => {
+  if (trace.trace_id === SUPPORT_HERO_ERROR_TRACE_ID) {
+    return true;
+  }
+  const age = now - Date.parse(trace.start_time);
+  const percent = RATE_LIMITED_PERCENT[Math.floor(age / DAY_MS)];
+  return (
+    age > 2 * MINUTE_MS &&
+    percent !== undefined &&
+    Number.parseInt(trace.trace_id.slice(-4), 16) % 100 < percent
+  );
+};
 
 /** The scanned-PDF issue, which the extraction rule counts (M19). */
 const SCANNED_ISSUE_ID = "01900000-0000-7000-8000-000000570104";
@@ -227,6 +296,29 @@ export const STORY_ISSUES: readonly StoryIssue[] = [
     ],
   },
   {
+    // The homepage hero's issue: the hero trace's failed primary call, shown in its span panel.
+    id: "01900000-0000-7000-8000-000000570106",
+    story: "support",
+    eventId: "01900000-0000-7000-8000-000000570116",
+    sourceId: "01900000-0000-7000-8000-000000570306",
+    sourceName: "Errors",
+    kind: "error",
+    title: "RateLimitError: rate_limit_exceeded",
+    description: "The primary model's rate limit sends answers to the slower fallback model.",
+    hero: {
+      index: traceIndex(SUPPORT_HERO_ERROR_TRACE_ID),
+      spanId: errorSpan("draft answer (sonnet-4-5)"),
+    },
+    matches: rateLimited,
+    reasons: [
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 2 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 4 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 1 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 3 s",
+      "429 rate_limit_exceeded on claude-sonnet-4-5, retry after 6 s",
+    ],
+  },
+  {
     // The homepage's one Issues picture, for every story (M19 retake): answers that contradict their
     // sources, with one example from each kind of agent.
     id: "01900000-0000-7000-8000-000000570105",
@@ -238,8 +330,9 @@ export const STORY_ISSUES: readonly StoryIssue[] = [
     title: "Answer contradicts its sources",
     description:
       "The answer states a fact that the retrieved documents or tool results contradict.",
-    hero: { index: newestMatch(contradictsSources) },
-    matches: contradictsSources,
+    hero: { index: newestMatch(contradictsSourcesAfterReopen) },
+    matches: contradictsSourcesAfterReopen,
+    history: CONTRADICTION_HISTORY,
     reasons: [
       "Says refunds are open for 60 days; the policy says 30",
       "Quotes $49 a month; the pricing page says $59",
@@ -738,6 +831,26 @@ export const STORY_SCORE_DEFINITIONS: Schema<"ScoreDefinition">[] = [
     created_at: DEFINED_AT,
     updated_at: DEFINED_AT,
   },
+  {
+    id: "01900000-0000-7000-8000-000000570612",
+    name: "token_budget",
+    data_type: "boolean",
+    categories: [],
+    description: "Whether the call stays within its input token budget.",
+    direction: "higher",
+    created_at: DEFINED_AT,
+    updated_at: DEFINED_AT,
+  },
+  {
+    id: "01900000-0000-7000-8000-000000570613",
+    name: "latency_budget",
+    data_type: "boolean",
+    categories: [],
+    description: "Whether the voice turn answers within its latency budget.",
+    direction: "higher",
+    created_at: DEFINED_AT,
+    updated_at: DEFINED_AT,
+  },
 ];
 
 export const STORY_QUEUES: readonly StoryQueue[] = [
@@ -922,7 +1035,7 @@ export function storyIssue(dataset: Dataset, issue: StoryIssue): Schema<"Issue">
     description: issue.description,
     score_name: `issue:${issue.id}`,
     state: "open",
-    regressed: false,
+    regressed: issue.history !== undefined,
     merged_from: [],
     first_seen: oldest.start_time,
     last_seen: newest.start_time,
@@ -930,6 +1043,43 @@ export function storyIssue(dataset: Dataset, issue: StoryIssue): Schema<"Issue">
     updated_at: newest.start_time,
     count: matched.length,
     users: distinctUsers(matched),
+  };
+}
+
+/**
+ * The occurrence score of `issue` on the trace, as the issue writer stores it (06 § Occurrences):
+ * the hero's carries the span it came from in `cetra.issue.span_id`. Undefined when the trace is no
+ * occurrence of the issue.
+ */
+function occurrenceScore(
+  dataset: Dataset,
+  issue: StoryIssue,
+  traceId: string,
+): Schema<"Score"> | undefined {
+  const traces = matchedTraces(dataset, issue);
+  const trace = traces?.matched.find((candidate) => candidate.trace_id === traceId);
+  if (traces === undefined || trace === undefined) {
+    return undefined;
+  }
+  const spanId =
+    trace.trace_id === traces.hero?.trace_id
+      ? issue.hero.spanId?.(dataset, issue.hero.index(dataset))
+      : undefined;
+  return {
+    score_id: `${issue.id.slice(0, 24)}${traceId.slice(-12)}`,
+    project_id: storyProject(issue.story).id,
+    target: { type: "trace", trace_id: traceId },
+    name: `issue:${issue.id}`,
+    value: { data_type: "boolean", value: true },
+    source: "issue",
+    metadata: {
+      "cetra.issue.source_id": issue.sourceId,
+      ...(spanId === undefined ? {} : { "cetra.issue.span_id": spanId }),
+    },
+    created_at: trace.start_time,
+    updated_at: trace.start_time,
+    ingest_time: trace.start_time,
+    deleted: false,
   };
 }
 
@@ -942,7 +1092,44 @@ export function storyIssueEvents(
   if (first === undefined) {
     return undefined;
   }
-  return { data: [{ id: issue.eventId, kind: "created", at: first.start_time }] };
+  const created: Schema<"IssueEvent"> = {
+    id: issue.eventId,
+    kind: "created",
+    at: first.start_time,
+  };
+  const { history } = issue;
+  if (history === undefined || traces === undefined) {
+    return { data: [created] };
+  }
+  // Newest first: the regression at the first occurrence after the quiet days, then the resolution.
+  const regressedFrom = dataset.now - history.regressedDaysAgo * DAY_MS;
+  const back = oldestFirst(traces.matched).find(
+    (trace) => Date.parse(trace.start_time) >= regressedFrom,
+  );
+  const resolvedAt = new Date(dataset.now - history.resolvedDaysAgo * DAY_MS).toISOString();
+  return {
+    data: [
+      ...(back === undefined
+        ? []
+        : [
+            {
+              id: history.regressedEventId,
+              kind: "regressed",
+              at: back.start_time,
+              from_value: "resolved",
+              to_value: "open",
+            } satisfies Schema<"IssueEvent">,
+          ]),
+      {
+        id: history.resolvedEventId,
+        kind: "state_changed",
+        at: resolvedAt,
+        from_value: "open",
+        to_value: "resolved",
+      },
+      created,
+    ],
+  };
 }
 
 export function storyAlertRule(dataset: Dataset, rule: StoryRule): Schema<"AlertRule"> {
@@ -1089,18 +1276,33 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     return queue !== undefined && queue.itemId === itemId ? heroItem(queue) : undefined;
   };
   return [
-    http.get(`${prefix}/issues`, () =>
-      HttpResponse.json({
-        data: [
-          ...issues.flatMap((issue) => {
-            const detail = storyIssue(dataset, issue);
-            return detail === undefined ? [] : [detail];
-          }),
-          ...(withFixtures ? issuesFixture.data : []),
-        ],
+    http.get(`${prefix}/issues`, ({ request }) => {
+      // `ids` keeps the named issues only (the trace view's issue chips and span cards ask for them).
+      const ids = new URL(request.url).searchParams.get("ids")?.split(",");
+      const all = [
+        ...issues.flatMap((issue) => {
+          const detail = storyIssue(dataset, issue);
+          return detail === undefined ? [] : [detail];
+        }),
+        ...(withFixtures ? issuesFixture.data : []),
+      ];
+      return HttpResponse.json({
+        data: ids === undefined ? all : all.filter((issue) => ids.includes(issue.id)),
         next_cursor: null,
-      }),
-    ),
+      });
+    }),
+    // A trace's issue occurrences (`source=issue`); every other score read falls through.
+    http.get(`${prefix}/scores`, ({ request }) => {
+      const url = new URL(request.url);
+      const traceId = url.searchParams.get("trace_id");
+      if (url.searchParams.get("source") !== "issue" || traceId === null) {
+        return undefined;
+      }
+      return HttpResponse.json({
+        data: issues.flatMap((issue) => occurrenceScore(dataset, issue, traceId) ?? []),
+        next_cursor: null,
+      });
+    }),
     http.get(`${prefix}/issues/:id`, ({ params }) => {
       const issue = issueById(idParam(params.id));
       const detail = issue ? storyIssue(dataset, issue) : undefined;
@@ -1119,8 +1321,8 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     http.get(`${prefix}/alert-rules`, () =>
       HttpResponse.json({
         data: [
-          ...rules.map((rule) => storyAlertRule(dataset, rule)),
-          ...(withAlertFixtures ? alertRulesFixture.data : []),
+          ...rules.map((rule) => withSwitch(storyAlertRule(dataset, rule))),
+          ...(withAlertFixtures ? alertRulesFixture.data.map((rule) => withSwitch(rule)) : []),
         ],
         next_cursor: null,
       }),
@@ -1145,7 +1347,7 @@ export function storyHandlers(dataset: Dataset, project?: string): HttpHandler[]
     }),
     http.get(`${prefix}/alert-rules/:id`, ({ params }) => {
       const rule = ruleById(idParam(params.id));
-      return rule ? HttpResponse.json(storyAlertRule(dataset, rule)) : undefined;
+      return rule ? HttpResponse.json(withSwitch(storyAlertRule(dataset, rule))) : undefined;
     }),
     http.get(`${prefix}/alert-rules/:id/events`, ({ params }) => {
       const rule = ruleById(idParam(params.id));

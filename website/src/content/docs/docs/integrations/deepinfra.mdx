@@ -53,20 +53,14 @@ cetra.flush()
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports of the example below */}
+{/* untested: calls DeepInfra and needs DEEPINFRA_TOKEN */}
 ```ts
 import { init } from "@cetra-ai/sdk";
 import { openai } from "@cetra-ai/sdk/openai";
 import OpenAI from "openai";
-```
 
-{/* example:integration-openai */}
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-```
 
-{/* untested: calls DeepInfra and needs DEEPINFRA_TOKEN */}
-```ts
 const client = new OpenAI({ baseURL: "https://api.deepinfra.com/v1/openai", apiKey: process.env.DEEPINFRA_TOKEN });
 await client.chat.completions.create({
   model: "meta-llama/Meta-Llama-3.1-8B-Instruct",
@@ -84,14 +78,12 @@ await client.chat.completions.create({
 - Cost comes from the built-in prices.
 - With `cetra.init(instrument=["openai"])`, the endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
+## Notes
 
-- No spans of DeepInfra are captured in the repository. cetra maps the host `api.deepinfra.com` to the provider `deepinfra`.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

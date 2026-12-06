@@ -1,71 +1,63 @@
 ---
-title: Plans and licence
-description: What is open source and what needs a licence key, how to add a key, and what a self-hosted instance gets without one.
+title: Plans & licence
+description: Compare cetra Cloud plans, billable unit rules, MIT open-source core scope, and self-hosted Elastic License 2.0 enterprise licences.
 ---
 
-cetra is open core. The core is under the MIT licence. A small set of features lives in the `ee` directories under the Elastic License 2.0, and is compiled into the same binary. Those features stay locked until you add a licence key.
+import { Aside } from "@astrojs/starlight/components";
 
-## What needs a licence key
+cetra runs the same single binary, UI, SDKs, and APIs on **cetra Cloud** and **self-hosted**.
 
-| Feature | What it does |
+## cetra Cloud plans
+
+| Plan | Price | Included units / mo | Overage | Data access | Seats | Projects | Alerts | Rules | Issue sources | Queues |
+|---|---|---|---|---|---|---|---|---|---|---|
+| **Free** | $0 | 100k | Hard cap | 30 days | 1 | 1 | 1 | 1 | 1 | 1 |
+| **Starter** | $30/mo | 200k | $4 / 100k | 120 days | Unlimited | Unlimited | 20 | 10 | 3 | 3 |
+| **Pro** | $150/mo | 400k | $4 / 100k | 5 years | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+| **Enterprise** | Custom | Custom | Custom | Custom | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited | Unlimited |
+
+- **Viewers are free and unlimited** on every plan (only owners, admins, and members count as seats).
+- **No ingest rate limit:** OTLP ingest never returns `429`.
+- **Add-ons & Enterprise:** **Pro** adds custom project retention and priority support; the **Teams add-on** (+$300/mo on Pro) adds OIDC SSO, per-project role overrides, and shared Slack/Teams support; **Enterprise** adds dedicated regional cells, SAML 2.0, SCIM 2.0, audit logs, and custom SLAs.
+
+### Billable units
+
+**1 billable unit = 1 ingested span or 1 written score** per org per UTC month. Internal spans (`cetra-eval`, `cetra-playground`, `cetra-assistant`) and `issue` scores are **not billed**, and LLM judge tokens run on your own provider connection.
+
+Owners get email/banner warnings at **80%** and **100%**. On Free (or paid orgs with a spend cap), hitting the cap returns `402 quota_exceeded` on HTTP ingest/scores (`RESOURCE_EXHAUSTED` on gRPC) until the 1st of the next UTC month.
+
+## Open-source core (MIT) vs. Elastic License 2.0
+
+- **MIT License:** the entire observability, storage, query, evaluation, alerting, dashboard, prompt, dataset, experiment, Playground, Assistant, MCP, SDK, CLI, and S3-storage stack is MIT-licensed. Self-hosting without a licence has **zero volume, seat, project, rule, alert, or retention limits**.
+- **Elastic License 2.0:** applies only to enterprise code in five directories (`crates/server/src/ee/`, `crates/token/`, `crates/saml/`, `web/src/ee/`, `tools/license/`).
+
+## Self-hosted enterprise licences
+
+A self-hosted licence unlocks these six features (with no volume or seat caps) and includes email support from the cetra team, with a reply within 2 business days (`hello@cetra.sh`):
+
+| Feature | Unlocks |
 |---|---|
-| `project_roles` | Project-level role overrides. See [Organizations and roles](/docs/platform/organizations/). |
-| `sso_enforcement` | Require single sign-on for listed email domains (`auth.enforce_sso_domains`). |
-| `org_sso` | Per-org single sign-on with verified domains. See [Single sign-on](/docs/platform/sso/). |
-| `saml` | SAML 2.0 for an org's own provider. See [Single sign-on](/docs/platform/sso/#set-up-saml). |
-| `scim` | Provision and deprovision the org's members from an identity provider over SCIM 2.0. See [SCIM provisioning](/docs/platform/scim/). |
-| `audit_log` | Read and export the audit log of the org and of the instance. See [Audit log](/docs/platform/audit-log/). Recording the log needs no feature. |
+| `audit_log` | Reading, exporting (CSV/NDJSON), and SIEM streaming of audit logs |
+| `org_sso` | Per-org OIDC SSO, domain verification, and per-org SSO enforcement |
+| `project_roles` | Per-project role overrides (`admin`, `member`, `viewer`, `none`) |
+| `saml` | Per-org SAML 2.0 SSO (with `org_sso`) |
+| `scim` | SCIM 2.0 user and group provisioning (Okta & Entra ID) |
+| `sso_enforcement` | Instance-wide `CETRA_AUTH_ENFORCE_SSO_DOMAINS` |
 
-Licence keys issued before SAML existed do not list `saml`; ask for a new key to use it.
+### Installing a licence (100% offline)
 
-Everything else is core, including tracing, evaluation, datasets, experiments, alerts, the MCP server, deletion and retention.
+Purchase or renew at [app.cetra.sh/licenses](https://app.cetra.sh/licenses). Keys (`cetra1.…`) are Ed25519-signed and verified **completely offline** — zero phone-home.
 
-A licence also includes email support from the cetra team, with a reply within 2 business days.
+- **Env / config (takes precedence):** set `CETRA_LICENSE_KEY=cetra1.…` or `license_key` in `cetra.toml` and restart.
+- **Admin UI / API (no restart):** paste in **Admin → Settings → Licence** (or `PUT /api/v1/admin/license`).
 
-A locked feature answers with `403 plan_required`.
+Check active entitlements anytime with `cetra admin entitlements show <ORG>`. If a licence expires past its grace window, startup, ingestion, and existing security boundaries (`org_sso`, `project_roles`, SCIM deactivations) keep working — only new enterprise writes and audit reads lock until renewed.
 
-## Add a licence key
+<Aside>
+  cetra is not yet SOC 2 or ISO 27001 certified. For security questionnaires or procurement, contact `hello@cetra.sh`.
+</Aside>
 
-You can add a key in two ways. A key set in the configuration wins over a key installed from the admin settings.
+## Next steps
 
-### From the admin settings
-
-1. Open **Admin**, then **Settings**.
-2. Paste the key under **Install a licence key**.
-3. Click **Install**.
-
-The key applies at once. You do not restart cetra. cetra keeps the key in its database, so backups carry it.
-
-To renew, follow **Buy or renew a licence** on the licence card, then install the new key the same way. The new key replaces the installed one.
-
-### In the configuration
-
-Set the key in the environment of `cetra serve`:
-
-```bash
-export CETRA_LICENSE_KEY='<YOUR_LICENCE_KEY>'
-```
-
-Keep it in the same secret file as your other secrets. See [Configuration](/docs/self-hosting/configuration/).
-
-A key set here wins, and the licence card then shows no install form. Changing it needs a restart.
-
-A key is active before its expiry date, then in a grace period where features keep working and the server warns, then expired. If cetra refuses a key, it logs the reason and runs without a licence. When a licence lapses, restrictions you already set, such as role overrides and enforcement, keep applying. You can no longer set up new ones.
-
-## Without a key
-
-A self-hosted instance without a key has every core feature and no limits. To limit what orgs get, set `entitlements.defaults.*` in the configuration, for example `max_projects`, `max_seats`, `max_alert_rules` or `data_access_days`. The [configuration reference](/docs/self-hosting/configuration-reference/) lists them. A limit that is not set means unlimited.
-
-When an org reaches a count limit, such as seats or alert rules, the request fails with `403 plan_limit`. The limit `max_annotation_queues` caps the [annotation queues](/docs/evaluation/annotation-queues/) of an org. The Free plan allows one and Starter three.
-
-The limit `audit_retention_days` sets how many days an org's [audit log](/docs/platform/audit-log/) records are kept. `0` keeps them forever. Without it, the instance's `audit.retention_days` applies. When the limit is lapsed, the org returns to the instance's value.
-
-Issue sources are a count limit too: an org may have a number of enabled issue sources in its active projects. The Free cloud plan allows one and Starter three; Pro and Enterprise have no limit.
-
-## Usage
-
-The org's Plan page shows its monthly usage: spans and scores, bytes, and judge tokens and cost, by project and day. The same figures are available at `GET /api/v1/orgs/{org}/usage`.
-
-Owners and admins see a banner when the org has used 80% of its plan's included units this month, and again at 100%. It says whether new spans are being dropped or billed as overage. You can dismiss it until the next month or the next level, except when ingest has stopped. When a count limit blocks an action, the error names the plan's limit, for example "Free includes 1 enabled alert rule." If the instance sets `entitlements.upgrade_url`, the error has an **Upgrade for more** button. The banner and locked features have an upgrade button too. All of them open the org's Plan page in the same tab. There the banner's button reads **Upgrade** on the free plan and **Manage plan** on a paid one. On cetra Cloud the Plan page lists the plans, the Teams add-on and usage credits, with a table that compares the plans, and each paid button starts Stripe Checkout. Only owners see the buttons; other members read "Ask an owner to upgrade." On a self-hosted instance the Plan page keeps its link to `entitlements.upgrade_url`.
-
-For prices and cloud plans, see the cetra website.
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — configure licensed enterprise features.
+- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/) — collect debug bundles or contact support.

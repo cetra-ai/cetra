@@ -15,6 +15,7 @@ import {
 import { experimentHandlers } from "@/mocks/generated/experiments";
 import { STORY_SCORE_DEFINITIONS, storyHandlers } from "@/mocks/generated/stories";
 import { storyChannelHandlers, storyEvaluateHandlers } from "@/mocks/generated/story-evaluate";
+import { VOICE_AUDIO_TRACE_ID } from "@/mocks/generated/story-voice";
 import { tracePredicate, widgetQueryHandler } from "@/mocks/generated/widget-query";
 import {
   type SpanStreamSource,
@@ -646,6 +647,10 @@ function oneSpan(
 
 const SUPPORT_HERO_TRACE_ID = "a0000000000000000000000000000003";
 const SUPPORT_HERO_ERROR_TRACE_ID = "a000000000000000000000000000000b";
+/** The voice turn latency budget the voice preview's check holds the turn to, in seconds. */
+const VOICE_LATENCY_BUDGET_S = 1.5;
+/** The coding showcase (`CODING_SHOWCASE`): its "write patch" read a whole fixture into the context. */
+const CODING_HERO_TRACE_ID = "a0000000000000000000000000000004";
 const MOCK_PROJECT_ID = "01900000-0000-7000-8000-000000000001";
 const MOCK_EVALUATOR_ID = "01900000-0000-7000-8000-000000000501";
 const MOCK_AUTHOR_ID = "01900000-0000-7000-8000-000000000101";
@@ -658,6 +663,9 @@ function scoreReason(traceId: string, name: string, value: Schema<"ScoreValue">)
     if (name === "relevance") {
       return "Directly answers the user's question despite the primary model rate limit.";
     }
+  }
+  if (traceId === CODING_HERO_TRACE_ID && name === "tests_pass") {
+    return "Fails once, then 48 pass on the second attempt.";
   }
   if (traceId === SUPPORT_HERO_TRACE_ID) {
     if (name === "correctness") {
@@ -730,10 +738,43 @@ function listScores(dataset: Dataset, request: Request): Response | undefined {
         deleted: false,
       });
     });
+    // The voice audio turn (the site's voice preview) breaks its latency budget.
+    if (traceId === VOICE_AUDIO_TRACE_ID) {
+      scores.push({
+        score_id: deterministicScoreId(traceId, 50),
+        project_id: MOCK_PROJECT_ID,
+        target: { type: "trace", trace_id: traceId },
+        name: "latency_budget",
+        value: { data_type: "boolean", value: false },
+        source: "check",
+        reason: `${(detail.trace.duration_ns / 1e9).toFixed(1)} s turn, budget ${VOICE_LATENCY_BUDGET_S} s.`,
+        evaluator_id: MOCK_EVALUATOR_ID,
+        created_at: timestamp,
+        updated_at: timestamp,
+        ingest_time: timestamp,
+        deleted: false,
+      });
+    }
   }
 
   if (target !== "trace" && spanId) {
     const matchedSpan = detail.spans.find((row) => row.span.span_id === spanId)?.span;
+    if (traceId === CODING_HERO_TRACE_ID && matchedSpan?.name === "write patch") {
+      scores.push({
+        score_id: deterministicScoreId(traceId, 101),
+        project_id: MOCK_PROJECT_ID,
+        target: { type: "span", trace_id: traceId, span_id: spanId },
+        name: "token_budget",
+        value: { data_type: "boolean", value: false },
+        source: "check",
+        reason: "95.4k tokens, budget 20k.",
+        evaluator_id: MOCK_EVALUATOR_ID,
+        created_at: timestamp,
+        updated_at: timestamp,
+        ingest_time: timestamp,
+        deleted: false,
+      });
+    }
     if (
       matchedSpan &&
       (matchedSpan.name === "draft answer" ||

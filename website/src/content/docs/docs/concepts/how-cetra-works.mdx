@@ -1,35 +1,31 @@
 ---
 title: How cetra works
-description: How a span travels from your application to a query result, inside one process and one data directory.
+description: How a span travels from OTLP ingestion through the WAL, live memory, columnar storage files, and pure-Rust query engine inside one binary.
 ---
 
-Read this page to understand what cetra does with a span, and what is safe when something goes wrong.
+import architecture from "../../../../assets/diagrams/architecture.svg?raw";
+import Diagram from "../../../../components/Diagram.astro";
 
-cetra is one process. It receives spans, stores them in its own data directory, and serves the UI, the API, the SQL console and the MCP server from the same data. There is no separate database, queue or search service to run.
+cetra runs as **one binary on one data directory** — OTLP ingestion, WAL, columnar storage, SQL query engine, online evaluation, alerts, UI, and MCP all live inside a single Rust process with no external ClickHouse, Postgres, or Redis.
 
-## The path of a span
+<Diagram
+  svg={architecture}
+  alt="Architecture of cetra: applications send OTLP spans to the single cetra binary, which normalizes them, commits to the WAL and live memtable before returning 200 OK, flushes native Statam columnar files to local disk or S3 indexed by catalog.db, serves trace queries through the vectorized cetra-query engine, and stores application metadata separately in SQLite meta.db read by the server layer for UI, REST API, SQL, evaluators, alerts, and MCP."
+  caption="End-to-end span lifecycle inside a single cetra binary."
+/>
 
-1. **OTLP in.** Your application sends spans to cetra over OTLP. cetra checks the API key, the request size and the limits of your plan. See [OTLP endpoint](/docs/reference/otlp/).
-2. **Normalization.** cetra reads each span with the conventions it knows and fills the same fields whatever the source: kind, model, provider, input, output, token counts, session, user. It moves images and audio out of payloads, cuts oversized values, and works out the cost. See [Semantic conventions](/docs/concepts/conventions/).
-3. **Write-ahead log.** cetra appends the batch to a write-ahead log on disk and syncs it. cetra answers your request only after this step, so an acknowledged span survives a crash or a restart.
-4. **In memory.** The batch also goes into memory, so the span is queryable at once.
-5. **Parquet files.** In the background, cetra writes memory to Parquet files, a standard columnar format, and later merges small files into larger ones. The files live on local disk or in an S3-compatible bucket.
-6. **Queries.** The UI, the REST API, the SQL console, the CLI and the MCP server all read the same files and the same memory. A filter on the traces list and a SQL query run on the same engine.
+## Path of a span
 
-Evaluators and alerts run on top of this data. An online rule looks at new traces as they arrive and runs an evaluator on those that match. An alert rule queries the data on a schedule.
+1. **Ingest & normalize:** OTLP/HTTP (`:8080` / `:4318`) or OTLP/gRPC (`:4317`) authenticates the key, normalizes LLM semantic conventions, extracts inline binary media to `media://<sha256>` (written before the WAL), truncates oversized strings, and computes USD cost.
+2. **WAL & live memory:** accepted batches `fdatasync` to the write-ahead log (under default `storage.wal.sync = "always"`) and enter the in-memory memtable **before** returning `200 OK` — so spans are durable and queryable immediately with zero indexing lag.
+3. **Flush & compaction:** background tasks flush memtables into compact columnar files on local disk (`<data_dir>/objects/`) or S3, register them in `catalog.db`, compact small files, and reclaim old WAL segments.
+4. **Unified queries:** `cetra-query` scans live memory and flushed columnar files together for every UI filter, dashboard, SQL query, CLI query, alert, and MCP call. Application metadata (orgs, users, keys, prompts, datasets, rules, audit logs) lives in `meta.db` (SQLite).
 
-The metadata database is separate from your traces. It is a SQLite file in the same data directory and holds users, organizations, projects, API keys, settings and saved views.
+## What `200 OK` guarantees
 
-## What "acknowledged" means
+- **Crash-safe by default:** with `storage.wal.sync = "always"`, acknowledged spans survive process crashes and reboots via WAL replay (optional interval sync like `"5ms"` trades a few ms on hard power loss for higher write throughput).
+- **Backpressure, not silent drops:** overload returns `503 Service Unavailable` with `Retry-After` so SDKs/collectors retry; malformed spans are reported in OTLP `partial_success.rejected_spans`. Remember to call `flush()` before short-lived scripts exit.
 
-When cetra answers an OTLP request with success, the spans in that request are in the write-ahead log on disk. The SDKs send spans in batches, in the background. If your process exits before a batch is sent, those spans are lost, so call `flush()` before a short-lived process ends. See the [quick start](/docs/get-started/quickstart/).
+## Data layout
 
-If cetra cannot accept a request, it says so with a status code, and the SDK or your exporter retries. cetra never drops an accepted span silently. A span that cannot be read at all, for example because it has no valid trace ID, is rejected and counted in the answer to the request.
-
-## Where the data lives
-
-Everything is under one data directory: the write-ahead log, the Parquet files, the media files and the metadata database. With S3, the Parquet files and media move to the bucket and the rest stays local. Back up the directory, or the bucket together with the directory, and you have backed up cetra. The Parquet files are open files: other tools can read them.
-
-## Sizing
-
-How much memory, disk and CPU cetra needs depends on how many spans you send, how large their payloads are and how you query them. See [Resources](/docs/self-hosting/resources/) for what to plan for.
+Everything lives under `CETRA_DATA_DIR` (`./cetra-data` by default): `LOCK` (single-process lock), `wal/`, `objects/` (or S3 + local read cache), `catalog.db`, and `meta.db`. Export any SQL result directly as **Parquet**, **CSV**, or **NDJSON** whenever you want to analyze data in DuckDB, Polars, or Spark.

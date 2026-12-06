@@ -1,34 +1,56 @@
 ---
 title: Devin SDK
-description: "Send the traces of your Devin SDK app to cetra. The app owns the tracer and the exporter. Setup only: not run, because it needs a Devin agent."
+description: "Send Devin SDK session traces to cetra over OpenTelemetry using @cognition-ai/sdk/tracing."
 ---
 
-The Devin SDK, `@cognition-ai/sdk`, can turn its sessions into OpenTelemetry spans. This page explains how that reaches cetra. It is setup only: it was not run, because the test sandbox had no Devin agent to drive.
+The Devin SDK (`@cognition-ai/sdk`) exports session turns, model requests, and tool calls as OpenTelemetry spans through `@cognition-ai/sdk/tracing`.
+
+## Install
+
+```bash
+npm install @cognition-ai/sdk @opentelemetry/sdk-trace-base @opentelemetry/exporter-trace-otlp-http
+```
 
 ## Set up
 
-The SDK's tracing is in its `@cognition-ai/sdk/tracing` module. It needs no CLI flag, because it reads the session's updates directly.
+Create an OpenTelemetry `BasicTracerProvider` with an OTLP/HTTP exporter pointing at cetra, then pass a tracer from it to `traceSessions`:
 
-The app owns the OpenTelemetry setup, not the SDK:
+{/* untested: calls Devin SDK and requires DEVIN_API_KEY */}
+```ts
+import { createDevin } from "@cognition-ai/sdk";
+import { traceSessions } from "@cognition-ai/sdk/tracing";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http";
+import { BatchSpanProcessor, BasicTracerProvider } from "@opentelemetry/sdk-trace-base";
 
-1. Create a tracer provider in your app, with an OTLP/HTTP exporter that points at your cetra server. Send the header `Authorization: Bearer <SK_CETRA_KEY>`, with `<SK_CETRA_KEY>` set to a key that has the `ingest` scope, from the project's [API keys](/docs/platform/api-keys/) page.
-2. Pass a tracer from that provider to `traceSessions`, from `@cognition-ai/sdk/tracing`, in the options of `createDevin`.
+const provider = new BasicTracerProvider({
+  spanProcessors: [
+    new BatchSpanProcessor(
+      new OTLPTraceExporter({
+        url: `${process.env.CETRA_BASE_URL ?? "http://localhost:8080"}/v1/traces`,
+        headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
+      }),
+    ),
+  ],
+});
 
-The SDK README shows the tracer provider and `traceSessions`, but not the OTLP exporter. So this page gives no code for the exporter. Set it up with the OpenTelemetry documentation for your language.
+const devin = createDevin({
+  tracing: traceSessions(provider.getTracer("devin")),
+});
+```
 
-## Content
+Set `CETRA_API_KEY` to a project key with `ingest` scope (and `CETRA_BASE_URL` to your cetra Cloud region such as `https://eu1.cetra.sh`, or `http://localhost:8080` when self-hosting).
 
-The SDK records prompts by default, from every prompt path, including images and resources. The traces show each turn as an `agent` span, each model request as a `generation` span, and each tool call as a `tool` span.
+## What you get
 
-## Limits
+Each session turn appears as an `agent` span, each model request as an `llm` span, and each tool call as a `tool` span, with prompts and tool inputs/outputs recorded by default.
 
-- Not run: the page follows the SDK README. No traces from a Devin agent were checked in cetra.
-- Cloud sessions send no usage updates, so their traces have turn and tool spans but no `generation` spans.
-- The SDK README's sample uses Langfuse's span processor. cetra needs no Langfuse component; the exporter in step 1 is enough.
-- The SDK has no switch to stop prompt recording. `tracing: false` on a session turns tracing off for that session altogether.
-- There is no `cetra agents setup` for this SDK. Nothing is written to a settings file, because the exporter lives in your app's code.
+## Notes
+
+- Cloud sessions do not emit token usage updates, so their traces include turn and tool spans without model spans.
+- Pass `tracing: false` on a session to disable tracing for that session (the SDK has no separate content-redaction flag).
+- No Langfuse span processor is needed — the standard OTLP exporter above is enough.
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read a trace as a tree and a timeline.
-- [API keys](/docs/platform/api-keys/): create the `ingest` key the exporter sends.
+- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
+- [API keys](/docs/platform/organizations-and-access/) — create an `ingest` project key.

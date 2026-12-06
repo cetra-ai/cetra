@@ -255,7 +255,7 @@ const TRACES: &[ColumnInfo] = &[
         "prompts",
         ColumnKind::StringList,
         false,
-        "Registry prompts the trace used, as name@version (D-V-15).",
+        "Registry prompts the trace used, as name@version.",
     ),
 ];
 
@@ -361,7 +361,7 @@ const SPANS: &[ColumnInfo] = &[
         "prompt_name",
         ColumnKind::String,
         true,
-        "Registry prompt the span used (D-V-15).",
+        "Registry prompt the span used.",
     ),
     col(
         "prompt_version",
@@ -707,9 +707,14 @@ const SCORES: &[ColumnInfo] = &[
         "updated_at",
         ColumnKind::Timestamp,
         false,
-        "Last-writer-wins version.",
+        "Last update time.",
     ),
-    col("deleted", ColumnKind::Boolean, false, "Tombstone."),
+    col(
+        "deleted",
+        ColumnKind::Boolean,
+        false,
+        "Whether the score was deleted (always false in the live view).",
+    ),
     col(
         "ingest_time",
         ColumnKind::Timestamp,
@@ -723,7 +728,7 @@ pub fn view_catalog() -> Vec<ViewColumns> {
     vec![
         ViewColumns {
             view: ViewName::Traces,
-            description: "One row per trace. Merge bookkeeping columns are not exposed.",
+            description: "One row per trace.",
             columns: TRACES.to_vec(),
         },
         ViewColumns {

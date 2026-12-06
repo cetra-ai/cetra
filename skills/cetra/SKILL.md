@@ -33,7 +33,7 @@ Read the project's manifest (`pyproject.toml`, `requirements.txt`, `package.json
 | Python | [python.md](references/python.md), [python-tracing.md](references/python-tracing.md) |
 | TypeScript or JavaScript | [typescript.md](references/typescript.md), [typescript-tracing.md](references/typescript-tracing.md) |
 | A serverless or edge runtime | [typescript-runtimes.md](references/typescript-runtimes.md), [python-opentelemetry.md](references/python-opentelemetry.md) |
-| Another language, or its own OpenTelemetry setup | [opentelemetry.md](references/opentelemetry.md), [otlp.md](references/otlp.md), [python-opentelemetry.md](references/python-opentelemetry.md), [typescript-opentelemetry.md](references/typescript-opentelemetry.md) |
+| Another language, or its own OpenTelemetry setup | [instrument.md](references/instrument.md), [otlp.md](references/otlp.md), [python-opentelemetry.md](references/python-opentelemetry.md), [typescript-opentelemetry.md](references/typescript-opentelemetry.md) |
 | OpenAI | [openai.md](references/openai.md) |
 | Anthropic | [anthropic.md](references/anthropic.md) |
 | Amazon Bedrock | [bedrock.md](references/bedrock.md) |
@@ -59,10 +59,10 @@ Read the project's manifest (`pyproject.toml`, `requirements.txt`, `package.json
 - Install the SDK with the project's package manager: `cetra-sdk` with the extras of the libraries the app uses (for example `cetra-sdk[openai]`), or `@cetra-ai/sdk` with the instrumentation packages its reference page names.
 - Call `init` once, at startup, before the app creates its LLM clients. Pass the instrumentations the reference page gives for each library. Leave `api_key` and `base_url` out: the SDK reads `CETRA_API_KEY` and `CETRA_BASE_URL`.
 - Wrap the app's entry point or request handler with `observe`, so each request is one trace with the LLM calls under it.
-- When the app has conversations or signed-in users, set `session_id` and `user_id` with `context` (Python) or `withContext` (TypeScript). See [sessions.md](references/sessions.md) and [users.md](references/users.md).
+- When the app has conversations or signed-in users, set `session_id` and `user_id` with `context` (Python) or `withContext` (TypeScript). See [sessions-and-users.md](references/sessions-and-users.md).
 - In scripts, tests and serverless handlers, call `flush()` (Python) or `await flush()` (TypeScript) before the process ends. Otherwise the last spans are lost.
 - If the app already has its own OpenTelemetry setup, keep it, and read the OpenTelemetry page of its language before changing anything.
-- To leave prompts and answers out of the traces, set `CETRA_CAPTURE_CONTENT=false` (or `capture_content=False` / `captureContent: false` in `init`); see [privacy-controls.md](references/privacy-controls.md).
+- To leave prompts and answers out of the traces, set `CETRA_CAPTURE_CONTENT=false` (or `capture_content=False` / `captureContent: false` in `init`); see [privacy-and-sampling.md](references/privacy-and-sampling.md).
 
 ## 4. Run the app
 
@@ -79,7 +79,7 @@ npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_coun
 The command reads the server and the project from `.cetra/project.json`, which `npx @cetra-ai/cli init` wrote. The columns are in [sql-schema.md](references/sql-schema.md).
 
 - **Rows come back:** check that `llm_count` is above 0 and `error_count` is 0. To see the spans of a trace, query the `spans` view with `WHERE trace_id = '<id>'`.
-- **No rows:** read "No traces at all" and "A short script loses its last spans" in [troubleshooting.md](references/troubleshooting.md). The usual causes are a missing `flush()`, a key or URL the app did not load, or `init` called after the LLM client was created.
+- **No rows:** read "Traces are not showing up" in [troubleshooting.md](references/troubleshooting.md). The usual causes are a missing `flush()`, a key or URL the app did not load, or `init` called after the LLM client was created.
 
 If the user has the `cetra` binary and has run `cetra login`, `cetra query "<sql>" --project <org>/<project> --since 15m --format json` works too. An agent connected to cetra's MCP server can run the same SQL with its `query_sql` tool.
 
@@ -91,5 +91,5 @@ Tell the user which files changed, which libraries are traced, and where to see 
 
 - The whole documentation for agents: `https://cetra.sh/llms.txt`.
 - Search the docs with the docs MCP server at `https://cetra.sh/mcp`.
-- Span attributes cetra reads, for hand-made spans: [attributes.md](references/attributes.md) and [metadata-and-tags.md](references/metadata-and-tags.md).
+- Span attributes cetra reads, for hand-made spans: [attributes.md](references/attributes.md) and [metadata-tags-releases.md](references/metadata-tags-releases.md).
 - Tracing the coding agent itself (Claude Code, Codex, Gemini CLI, Copilot, Qwen Code, Pi, OpenClaw, OpenCode, Goose, Oh My Pi) is a different setup, `cetra agents setup`: see [Claude Code](https://cetra.sh/docs/integrations/claude-code/).

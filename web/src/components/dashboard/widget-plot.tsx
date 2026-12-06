@@ -2,6 +2,7 @@ import {
   type KeyboardEvent,
   useContext,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -96,6 +97,7 @@ export function WidgetPlot({
   onZoom?: (fromMs: number, toMs: number) => void;
 }) {
   const zone = useTimeZone();
+  const gradientPrefix = useId().replaceAll(":", "");
   const style = axisStyle(rows);
   const config = useMemo(() => chartConfig(columns), [columns]);
   const axis = useMemo(
@@ -218,6 +220,27 @@ export function WidgetPlot({
             strokeOpacity={0.65}
             vertical={false}
           />
+          {kind === "area" ? (
+            <defs>
+              {columns.map((column, index) => (
+                <linearGradient
+                  key={column.key}
+                  id={`${gradientPrefix}-area-${index}`}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" stopColor={column.color} stopOpacity={stacked ? 0.42 : 0.28} />
+                  <stop
+                    offset="100%"
+                    stopColor={column.color}
+                    stopOpacity={stacked ? 0.08 : 0.02}
+                  />
+                </linearGradient>
+              ))}
+            </defs>
+          ) : null}
           <XAxis
             dataKey="time"
             tick={AXIS_TICK}
@@ -253,7 +276,7 @@ export function WidgetPlot({
             cursor={{ stroke: "var(--border)" }}
           />
           {columns.length > 1 ? <Legend iconSize={8} wrapperStyle={{ fontSize: 11 }} /> : null}
-          {columns.map((column) => {
+          {columns.map((column, index) => {
             if (kind === "bar") {
               return (
                 <Bar
@@ -286,13 +309,14 @@ export function WidgetPlot({
                   dataKey={column.key}
                   name={column.label}
                   stroke={column.color}
-                  fill={column.color}
-                  fillOpacity={0.6}
+                  strokeWidth={1.75}
+                  fill={`url(#${gradientPrefix}-area-${index})`}
+                  fillOpacity={1}
                   stackId={stacked ? "stack" : undefined}
                   dot={false}
                   connectNulls={false}
                   isAnimationActive={false}
-                  type="linear"
+                  type="monotone"
                 />
               );
             }
@@ -302,13 +326,13 @@ export function WidgetPlot({
                 dataKey={column.key}
                 name={column.label}
                 stroke={column.color}
-                strokeWidth={1.5}
+                strokeWidth={1.75}
                 legendType="plainline"
                 dot={lineDot(column.key, openBucket, solitary(rows, column.key))}
                 activeDot={{ r: 3, strokeWidth: 1.5 }}
                 connectNulls={false}
                 isAnimationActive={false}
-                type="linear"
+                type="monotone"
               />
             );
           })}

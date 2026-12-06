@@ -1,27 +1,33 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { CircleCheck, Loader2 } from "lucide-react";
+import { useEffect } from "react";
 import { api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
 import { AuthLayout } from "@/components/auth/auth-layout";
-import { CopyButton } from "@/components/copy-button";
-import { TextField } from "@/components/form/text-field";
+import { FirstScreen } from "@/components/onboarding/first-screen";
 import { onboardingPollMs } from "@/components/onboarding/poll";
-import { SnippetTabs } from "@/components/onboarding/snippet-tabs";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
 import { Button } from "@/components/ui/button";
+import { demoOrgEnabled } from "@/lib/demo-org";
+import { claimWaitingProject, setWaitingProject } from "@/lib/waiting-project";
 
 /** The "Send your first trace" screen of the first run (D-L-3). */
 export function FirstTraceScreen({
   org,
   project,
+  projectId,
   projectName,
   secret,
+  userId,
 }: {
   org: string;
   project: string;
+  projectId: string;
   projectName: string;
   secret: string;
+  /** The signed-in user, whose browser keeps the waiting project (D-FR-8); undefined only if `me` is missing. */
+  userId: string | undefined;
 }) {
   const received =
     useQuery({
@@ -47,32 +53,30 @@ export function FirstTraceScreen({
         query.state.status === "error" || query.state.data === true ? false : onboardingPollMs(),
     }).data === true;
 
+  // The screen sets the waiting project (D-FR-8) and clears it when the trace is received.
+  useEffect(() => {
+    if (userId !== undefined) {
+      setWaitingProject(userId, projectId);
+    }
+  }, [userId, projectId]);
+  useEffect(() => {
+    if (received && userId !== undefined) {
+      // The result is ignored: this screen sends no event (D-FR-5).
+      claimWaitingProject(userId, projectId);
+    }
+  }, [received, userId, projectId]);
+
   return (
-    <AuthLayout
-      width="wide"
-      title="Send your first trace"
-      description={
-        <>
-          Your secret key for <strong>{projectName}</strong>.
-        </>
-      }
-    >
-      <div className="flex flex-col gap-1">
-        <div className="flex items-end gap-2">
-          <div className="min-w-0 flex-1">
-            <TextField
-              id="secret_key"
-              label="Secret key"
-              value={secret}
-              onChange={() => {}}
-              readOnly
-            />
-          </div>
-          <CopyButton value={secret} label="secret key" />
-        </div>
-        <p className="text-body text-muted-foreground">Copy it now. You won't see it again.</p>
-      </div>
-      <SnippetTabs origin={window.location.origin} apiKey={secret} />
+    <AuthLayout width="wide" title="Send your first trace">
+      <FirstScreen
+        origin={window.location.origin}
+        org={org}
+        project={project}
+        projectName={projectName}
+        canConnect
+        demo={demoOrgEnabled()}
+        secret={secret}
+      />
       {received ? (
         <p role="status" className="flex items-center gap-2 text-body">
           <CircleCheck aria-hidden="true" className="size-4" />

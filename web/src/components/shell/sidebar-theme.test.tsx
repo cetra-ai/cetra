@@ -41,6 +41,7 @@ it("offers the theme, palette and density, and sets the theme", async () => {
   }
   await user.click(screen.getByRole("menuitemradio", { name: "Dark" }));
   expect(document.documentElement).toHaveClass("dark");
+  expect(screen.getByRole("menu")).toBeInTheDocument();
 });
 
 it("restores the saved palette when the menu closes without a pick", async () => {

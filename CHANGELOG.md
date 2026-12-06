@@ -14,16 +14,34 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Added
 
+- The span panel shows a card for each issue that came from the span, with its last 24 hours and a 14-day trend.
 - Background loops restart after a panic, counted in `cetra_task_restarts_total`.
 - Hovering the red error dot of a span in the trace tree shows its error message.
+- An alert rule keeps its row in the list when it is toggled or changes state, until the page is opened again.
+- In the playground, a pinned version's template starts folded, and a later column pinned to another version shows what its template adds and removes compared with the first column's.
+- The experiment compare summary shows each score on one line per candidate (value, delta, improved and regressed counts), mutes the scores that did not change, and puts each column header on one line. Its item rows show only the scores that changed, as "before → after".
+- The issue page shows Resolve and Ignore with the other actions in a menu, the description as one line, the examples before the chart, and marks on the chart where the issue was resolved and where it regressed.
+- Assistant answers lead with a bold headline, compare values as before/after tiles, show the likely cause as a callout and end with next-step buttons, one of which can ask a follow-up question; tool steps are small pills until opened.
+- A search on the trace list marks the matching text in the Input and Output cells, starting the cell near the match, and the totals line shows how long the search took.
+- The trace tree shows a span's cost in amber when it is more than 20% of the trace's cost (at most three spans), the way slow durations are.
 - A Demo org in every account's org switcher: four sample projects you can explore and edit in the browser; changes reset on reload (D-C-35).
+- A project's slug can be changed in its settings until an API key is created for it; the project read answers `slug_changeable` to project admins (D-FR-6).
+- Every new organization comes with its first project, named Default unless you name it, so it opens on that project's traces.
+- A project with no traces opens on a first screen with two paths: connect your app with `npx @cetra-ai/cli@latest init` or a prompt for your coding agent, or explore the Demo org. Project admins can create an ingest-only key there, and the links for switching from Langfuse or Laminar are on it.
+- Project admins can name a new project and change its slug on its first screen until it has an API key, and rename it from there afterwards; where `[analytics]` is set, the first screen sends `first_run.shown` and `first_run.path_chosen` (D-FR-5, D-FR-6).
+- When a new project's first trace arrives, its traces page says so with **Open it**, and if you are elsewhere in the app (the Demo org included), a notice in the corner tells you, in the browser where you saw its first screen; where `[analytics]` is set, it sends `first_run.first_trace_seen` (D-FR-7, D-FR-8, D-FR-9).
 
 ### Changed
 
 - `cetra serve` exits with code 1 when a storage failure or a stopped listener needs a restart, instead of running on with ingest refused.
 - The control plane's `users/delete` call answers the deleted user's id as `user_id`, next to `sole_owner_of`; it is absent for an unknown user, as on a retry.
+- The Demo org is named "cetra demo" without a badge, and its org home shows current traces, costs and last ingest instead of frozen sample figures (D-C-36).
+- The Theme menu stays open when you pick a mode, density or palette, so you can try them one after another.
 - Opening cetra, or an organization's address, lands on the traces of the last project you opened in that organization, or its first project. The organization home still opens from the organization switcher and Home in the command palette.
 - The UI's Content-Security-Policy allows `blob:` media (`media-src 'self' blob:`), for the Demo org's images and audio (D-C-35).
+- `POST /api/v1/orgs` accepts `project_name` and answers the new org with its first `project`.
+- The control plane's org creation adds a random suffix to a taken slug and answers 503 `slug_unavailable` when it finds none; the membership lookup returns each org's name.
+- The snippets on the empty traces page, the setup screen and the API key dialog set the key through environment variables and no longer put it in code.
 
 ### Removed
 

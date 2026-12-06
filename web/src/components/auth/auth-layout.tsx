@@ -27,7 +27,7 @@ export function AuthLayout({
       </header>
       <main
         className={`mx-auto flex w-full flex-1 flex-col justify-center gap-6 px-4 py-10 ${
-          width === "wide" ? "max-w-2xl" : "max-w-sm"
+          width === "wide" ? "max-w-5xl" : "max-w-sm"
         }`}
       >
         <div className="flex flex-col gap-5 rounded-xl border bg-card p-6 text-card-foreground card-elevated">

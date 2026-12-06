@@ -11,6 +11,7 @@ import { SqlTabBody } from "@/components/sql/sql-tab-body";
 import { TimeRangePicker } from "@/components/time-range/time-range-picker";
 import { Button } from "@/components/ui/button";
 import { TooltipProvider } from "@/components/ui/tooltip";
+import { isEmbedMode } from "@/lib/embed";
 import { type SqlSearch, withoutView, withSqlRange } from "@/lib/search/sql";
 import type { SqlDraft } from "@/lib/sql/draft";
 import { usedParams } from "@/lib/sql/params";
@@ -38,9 +39,10 @@ export function SqlConsole({
 }) {
   const { org, project, ref } = useProject();
   const schema = useQuery(schemaQuery(org, project));
-  const tabs = useSqlTabs(ref);
+  const tabs = useSqlTabs(ref, search.query);
   const { activeTab } = tabs;
-  const [schemaOpen, setSchemaOpen] = useState(readSchemaPanelOpen);
+  // The site's previews open without the schema panel: the query and its result need the width.
+  const [schemaOpen, setSchemaOpen] = useState(() => !isEmbedMode() && readSchemaPanelOpen());
   const [insert, setInsert] = useState<{ text: string; seq: number; tabId: string } | undefined>();
   /** The ids of the tabs whose query runs. */
   const [running, setRunning] = useState<ReadonlySet<string>>(() => new Set());
@@ -233,6 +235,7 @@ export function SqlConsole({
                 onSavedView={(view) => savedInto(tab.id, view)}
                 onClearedView={() => clearedIn(tab.id)}
                 onRunningChange={onRunningChange}
+                autorun={search.autorun === 1 && tab.id === activeTab.id}
               />
             ))}
           </div>

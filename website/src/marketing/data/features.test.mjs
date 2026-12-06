@@ -147,7 +147,7 @@ test("the limit rows match the plans", () => {
 
   const overage = limitRow("Above the included amount").cloud;
   PLANS.forEach((plan, i) => {
-    const expected = plan.overage ? `${formatMoney(OVERAGE_PER_100K)} per 100,000` : "Hard limit";
+    const expected = plan.overage ? `${formatMoney(OVERAGE_PER_100K)} per 100,000` : false;
     assert.equal(overage?.[i], expected, `overage cell for ${plan.name}`);
   });
   assert.equal(overage?.[3], "Custom");
@@ -257,6 +257,6 @@ test("groupsFor drops rows and empty groups", () => {
 });
 
 test("docHref", () => {
-  assert.equal(docHref("tracing/traces"), "/docs/tracing/traces/");
+  assert.equal(docHref("tracing/inspecting-traces"), "/docs/tracing/inspecting-traces/");
   assert.equal(docHref("integrations"), "/docs/integrations/");
 });

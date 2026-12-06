@@ -281,6 +281,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn creating_an_org_sends_org_and_project_created() {
+        // The org's first project is created with the org (D-FR-1), so both events reach
+        // PostHog from the one request.
+        let receiver = Receiver::start(200).await;
+        let app = posthog_app(&receiver).await;
+        let seeded = app.seed().await;
+        let created = app
+            .request(Method::POST, "/api/v1/orgs")
+            .header("cookie", &seeded.cookie)
+            .json(&json!({ "name": "Widgets" }))
+            .send()
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED);
+        assert_eq!(
+            wait_for_named(&receiver, "org.created", 1, Duration::from_secs(2)).await,
+            1
+        );
+        assert_eq!(
+            wait_for_named(&receiver, "project.created", 1, Duration::from_secs(2)).await,
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn without_posthog_events_are_dropped_without_lookups() {
         // No sink: the events are validated and answered 204, and no org or project is
         // looked up.
@@ -576,6 +600,35 @@ mod tests {
             seeded.org_id.to_string()
         );
         assert!(event["properties"].get("project_id").is_none());
+    }
+
+    #[tokio::test]
+    async fn a_project_id_alone_resolves_the_project() {
+        let receiver = Receiver::start(200).await;
+        let app = posthog_app(&receiver).await;
+        let seeded = app.seed().await;
+        let body = json!({ "events": [{
+            "name": "first_run.first_trace_seen",
+            "project": seeded.project.id.to_string(),
+        }] });
+        assert_eq!(
+            post(&app, &seeded.cookie, &body).await,
+            StatusCode::NO_CONTENT
+        );
+        let bodies = receiver.wait_for(1, Duration::from_secs(2)).await;
+        let events = batch_events(&bodies);
+        let event = events
+            .iter()
+            .find(|event| event["event"] == "first_run.first_trace_seen")
+            .expect("the event reaches PostHog");
+        assert_eq!(
+            event["properties"]["project_id"],
+            seeded.project.id.to_string()
+        );
+        assert_eq!(
+            event["properties"]["$groups"]["org"],
+            seeded.org_id.to_string()
+        );
     }
 
     #[tokio::test]

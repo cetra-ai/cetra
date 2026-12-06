@@ -67,11 +67,16 @@ it("shows the secret once with a copy button", () => {
   expect(screen.queryByRole("tab")).toBeNull();
 });
 
-it("shows snippets for a secret key", () => {
-  setup();
+it("shows snippets for a secret key", async () => {
+  const { user } = setup();
   render(<Harness secret={SK_SECRET} showSnippets onDone={vi.fn()} />);
   expect(screen.getByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
   expect(screen.getByRole("dialog")).toHaveTextContent(`Authorization=Bearer ${SK_SECRET}`);
+  await user.click(screen.getByRole("tab", { name: "Python" }));
+  expect(screen.getByRole("dialog")).toHaveTextContent(`export CETRA_API_KEY=${SK_SECRET}`);
+  expect(screen.getByRole("dialog")).toHaveTextContent("cetra.init()");
+  expect(screen.getByRole("button", { name: "Copy Python environment" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Copy Python code" })).toBeInTheDocument();
 });
 
 it("shows no snippets unless asked for a secret key", () => {

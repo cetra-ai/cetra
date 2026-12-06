@@ -284,7 +284,7 @@ mod tests {
     fn openclaw_args(no_content: bool, print: bool) -> SetupArgs {
         SetupArgs {
             agent: Agent::OpenClaw,
-            url: URL.to_owned(),
+            url: Some(URL.to_owned()),
             key: Token::from_str("sk-cetra-test").unwrap(),
             user: None,
             no_content,

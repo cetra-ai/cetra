@@ -14,7 +14,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { cn } from "@/lib/cn";
 import { previewJson } from "@/lib/datasets";
-import { deltaDirection, deltaText, itemShortId } from "@/lib/experiments";
+import { deltaDirection, itemShortId } from "@/lib/experiments";
 
 type DataType = Schema<"ScoreSummary">["data_type"];
 
@@ -37,7 +37,7 @@ export function ExperimentColumnHeader({
 }) {
   const { org, project } = useProject();
   return (
-    <span className="flex flex-col items-start gap-1">
+    <span className="flex flex-wrap items-center gap-x-2 gap-y-1">
       <Link
         to="/$org/$project/experiments"
         params={{ org, project }}
@@ -185,10 +185,23 @@ function cellTint(cell: Schema<"CompareCell"> | undefined): string {
   return "align-top";
 }
 
+const BASELINE_CHIP_CLASS =
+  "rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none font-mono text-caption whitespace-nowrap text-muted-foreground tabular-nums";
+
+/** A score value of an item: "pass" or "fail" for a boolean score, three decimals otherwise. */
+export function itemScoreText(value: number, dataType: DataType | undefined): string {
+  if (dataType === "boolean") {
+    return value === 1 ? "pass" : value === 0 ? "fail" : value.toFixed(3);
+  }
+  return value.toFixed(3);
+}
+
 /**
- * One cell: the output preview, the error, and the scores. A candidate's scores show the
- * difference to the baseline's value for the item, coloured by direction; the baseline's show
- * their values. A ▲ or ▼ in the corner marks an improved or regressed cell.
+ * One cell: the output preview (two lines at most), the error, and the scores. The baseline
+ * shows its scores side by side, its passing boolean scores counted in one "N pass" chip. A candidate shows only the scores whose difference to
+ * the baseline's value for the item does not print as zero, as "name before → after" coloured by
+ * direction, and "no change" when none differs. A ▲ or ▼ in the corner marks an improved or
+ * regressed cell.
  */
 const CellView = memo(function CellView({
   cell,
@@ -202,6 +215,20 @@ const CellView = memo(function CellView({
   dataTypes: ReadonlyMap<string, DataType>;
 }) {
   const scores = Object.entries(cell.scores);
+  const passes = scores.filter(
+    ([name, value]) => dataTypes.get(name) === "boolean" && value === 1,
+  ).length;
+  const changes = baseline
+    ? []
+    : scores.flatMap(([name, value]) => {
+        const baseValue = baselineScores?.[name];
+        const dataType = dataTypes.get(name);
+        if (baseValue === undefined || dataType === undefined) {
+          return [];
+        }
+        const direction = deltaDirection(value - baseValue, dataType);
+        return direction === "same" ? [] : [{ name, value, baseValue, dataType, direction }];
+      });
   return (
     <div className="flex max-w-sm flex-col gap-2">
       <div className="flex items-start justify-between gap-2">
@@ -209,7 +236,7 @@ const CellView = memo(function CellView({
           {cell.output === undefined ? (
             <p className="text-body text-muted-foreground">No output</p>
           ) : (
-            <p className="line-clamp-3 font-mono text-body whitespace-normal break-words">
+            <p className="line-clamp-2 font-mono text-body whitespace-normal break-words">
               {previewJson(cell.output, OUTPUT_PREVIEW_CHARS)}
             </p>
           )}
@@ -243,37 +270,32 @@ const CellView = memo(function CellView({
           <TooltipContent>{cell.error}</TooltipContent>
         </Tooltip>
       )}
-      {scores.length > 0 ? (
+      {scores.length === 0 ? null : baseline ? (
         <div className="flex flex-wrap gap-1">
-          {scores.map(([name, value]) => {
-            const dataType = dataTypes.get(name);
-            if (baseline) {
-              return (
-                <span
-                  key={name}
-                  className="rounded-full border border-border/75 bg-foreground/[0.04] px-2 py-0.5 leading-none font-mono text-caption text-muted-foreground tabular-nums"
-                >
-                  {`${name} ${value.toFixed(3)}`}
-                </span>
-              );
-            }
-            const baseValue = baselineScores?.[name];
-            if (baseValue === undefined || dataType === undefined) {
-              return null;
-            }
-            const difference = value - baseValue;
-            return (
-              <Badge
-                key={name}
-                variant="outline"
-                className={`leading-none font-mono tabular-nums ${DELTA_PILL_CLASS[deltaDirection(difference, dataType)]}`}
-              >
-                {`${name} ${deltaText(difference, dataType)}`}
-              </Badge>
-            );
-          })}
+          {scores
+            .filter(([name, value]) => !(dataTypes.get(name) === "boolean" && value === 1))
+            .map(([name, value]) => (
+              <span key={name} className={BASELINE_CHIP_CLASS}>
+                {`${name} ${itemScoreText(value, dataTypes.get(name))}`}
+              </span>
+            ))}
+          {passes === 0 ? null : <span className={BASELINE_CHIP_CLASS}>{`${passes} pass`}</span>}
         </div>
-      ) : null}
+      ) : changes.length === 0 ? (
+        <span className="text-caption text-muted-foreground">no change</span>
+      ) : (
+        <div className="flex flex-wrap gap-1">
+          {changes.map((change) => (
+            <Badge
+              key={change.name}
+              variant="outline"
+              className={`leading-none font-mono whitespace-nowrap tabular-nums ${DELTA_PILL_CLASS[change.direction]}`}
+            >
+              {`${change.name} ${itemScoreText(change.baseValue, change.dataType)} → ${itemScoreText(change.value, change.dataType)}`}
+            </Badge>
+          ))}
+        </div>
+      )}
     </div>
   );
 });

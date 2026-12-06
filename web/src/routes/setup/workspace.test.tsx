@@ -2,29 +2,25 @@ import { screen, waitFor } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
 import { HttpResponse, http } from "msw";
 import { expect, it } from "vitest";
+import { readWaitingProject } from "@/lib/waiting-project";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
 import apiKeyCreated from "../../../../fixtures/api/static/api-key-created.json";
 import authConfig from "../../../../fixtures/api/static/auth-config.json";
 import meFixture from "../../../../fixtures/api/static/me.json";
-import orgFixture from "../../../../fixtures/api/static/org.json";
+import orgCreated from "../../../../fixtures/api/static/org-created.json";
 import projectFixture from "../../../../fixtures/api/static/project.json";
 
-function handlers(
-  options: { org?: () => Response; project?: () => Response; key?: () => Response } = {},
-) {
+const created = { ...orgCreated, project: projectFixture };
+
+function handlers(options: { org?: () => Response; key?: () => Response } = {}) {
   const orgBodies: unknown[] = [];
-  const projectCalls: { org: string; body: unknown }[] = [];
   const keyCalls: { project: string; body: unknown }[] = [];
   server.use(
     http.post("/api/v1/orgs", async ({ request }) => {
       orgBodies.push(await request.json());
-      return options.org?.() ?? HttpResponse.json(orgFixture, { status: 201 });
-    }),
-    http.post("/api/v1/orgs/:org/projects", async ({ params, request }) => {
-      projectCalls.push({ org: String(params.org), body: await request.json() });
-      return options.project?.() ?? HttpResponse.json(projectFixture, { status: 201 });
+      return options.org?.() ?? HttpResponse.json(created, { status: 201 });
     }),
     http.post("/api/v1/projects/:project/api-keys", async ({ params, request }) => {
       keyCalls.push({
@@ -34,7 +30,7 @@ function handlers(
       return options.key?.() ?? HttpResponse.json(apiKeyCreated, { status: 201 });
     }),
   );
-  return { orgBodies, projectCalls, keyCalls };
+  return { orgBodies, keyCalls };
 }
 
 async function fill(user: UserEvent) {
@@ -45,20 +41,22 @@ async function fill(user: UserEvent) {
 const create = (user: UserEvent, name = "Create workspace") =>
   user.click(screen.getByRole("button", { name }));
 
-it("creates the org, the project and a secret key, then shows the key", async () => {
+it("creates the org with its project and a secret key, then shows the key", async () => {
   const calls = handlers();
   const { user, queryClient } = await renderApp("/setup/workspace");
   await fill(user);
   await create(user);
   expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
-  expect(calls.orgBodies).toEqual([{ name: "Acme" }]);
-  expect(calls.projectCalls).toEqual([{ org: "acme", body: { name: "Support bot" } }]);
+  expect(calls.orgBodies).toEqual([{ name: "Acme", project_name: "Support bot" }]);
   expect(calls.keyCalls).toEqual([
     { project: "acme/support-bot", body: { kind: "secret", name: "Default" } },
   ]);
   expect(screen.getByLabelText("Secret key")).toHaveValue(
     "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0",
   );
+  expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByText(/--project acme\/support-bot/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   // gcTime 0 plus reset() drops the key mutation: its data holds the secret and its
   // variables the request that made it (`name: "Default"`). `reset()` alone would leave
   // both in the cache for the default five minutes.
@@ -76,6 +74,20 @@ it("creates the org, the project and a secret key, then shows the key", async ()
     expect(cached()).not.toContain("sk-cetra-EXAMPLE0");
     expect(cached()).not.toContain('"name":"Default"');
   });
+});
+
+it("remembers the org's first project as the waiting project", async () => {
+  handlers();
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { user } = await renderApp("/setup/workspace");
+  await fill(user);
+  await create(user);
+  expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
+  expect(readWaitingProject(meFixture.user.id)?.projectId).toBe(projectFixture.id);
 });
 
 it("links to the create URL instead of a form when users may not create orgs", async () => {
@@ -114,27 +126,6 @@ it("shows the text alone when users may not create orgs and no URL is set", asyn
   ).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "Create an organization" })).toBeNull();
   expect(screen.queryByLabelText("Organization name")).toBeNull();
-});
-
-it("does not create the org again when the project fails", async () => {
-  let tries = 0;
-  const calls = handlers({
-    project: () =>
-      ++tries === 1
-        ? problemResponse(503, "busy")
-        : HttpResponse.json(projectFixture, { status: 201 }),
-  });
-  const { user } = await renderApp("/setup/workspace");
-  await fill(user);
-  await create(user);
-  expect(await screen.findByRole("alert")).toHaveTextContent("Service Unavailable");
-  expect(screen.getByLabelText("Organization name")).toBeDisabled();
-  expect(screen.getByText("Created.")).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
-  await create(user, "Try again");
-  expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
-  expect(calls.orgBodies).toHaveLength(1);
-  expect(calls.projectCalls).toHaveLength(2);
 });
 
 it("keeps going when me cannot be refreshed", async () => {
@@ -183,7 +174,7 @@ it("opens the new project after creating it", async () => {
   handlers({
     org: () => {
       hasOrg = true;
-      return HttpResponse.json(orgFixture, { status: 201 });
+      return HttpResponse.json(created, { status: 201 });
     },
   });
   const { router, user } = await renderApp("/setup/workspace");
@@ -211,9 +202,9 @@ it("shows an invalid organization name under its field", async () => {
 
 it("shows an invalid project name under its field", async () => {
   handlers({
-    project: () =>
+    org: () =>
       problemResponse(400, "bad_request", {
-        errors: [{ field: "name", message: "must be 1 to 100 characters" }],
+        errors: [{ field: "project_name", message: "must be 1 to 100 characters" }],
       }),
   });
   const { user } = await renderApp("/setup/workspace");
@@ -221,8 +212,9 @@ it("shows an invalid project name under its field", async () => {
   await create(user);
   expect(await screen.findByText("must be 1 to 100 characters")).toBeInTheDocument();
   expect(screen.getByLabelText("Project name")).toHaveAttribute("aria-invalid", "true");
-  expect(screen.getByLabelText("Organization name")).toBeDisabled();
-  expect(screen.getByText("Created.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Organization name")).not.toBeDisabled();
+  expect(screen.getByLabelText("Organization name")).not.toHaveAttribute("aria-invalid");
+  expect(screen.queryByText("Created.")).toBeNull();
 });
 
 it("retries only the key when the key fails", async () => {
@@ -237,11 +229,13 @@ it("retries only the key when the key fails", async () => {
   await fill(user);
   await create(user);
   expect(await screen.findByRole("alert")).toHaveTextContent("Internal Server Error");
+  expect(screen.getByLabelText("Organization name")).toBeDisabled();
+  expect(screen.getByLabelText("Project name")).toBeDisabled();
+  expect(screen.getAllByText("Created.")).toHaveLength(2);
   expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
   await create(user, "Try again");
   expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
   expect(calls.orgBodies).toHaveLength(1);
-  expect(calls.projectCalls).toHaveLength(1);
   expect(calls.keyCalls).toHaveLength(2);
 });
 
@@ -257,7 +251,7 @@ it("explains rate limiting at any step", async () => {
 });
 
 it("shows an unlisted failure", async () => {
-  handlers({ project: () => problemResponse(503, "busy") });
+  handlers({ key: () => problemResponse(503, "busy") });
   const { user } = await renderApp("/setup/workspace");
   await fill(user);
   await create(user);
@@ -265,7 +259,7 @@ it("shows an unlisted failure", async () => {
 });
 
 it("shows a fallback when the request never reached the server", async () => {
-  handlers({ project: () => HttpResponse.error() });
+  handlers({ org: () => HttpResponse.error() });
   const { user } = await renderApp("/setup/workspace");
   await fill(user);
   await create(user);

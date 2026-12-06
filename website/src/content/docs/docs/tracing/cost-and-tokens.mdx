@@ -1,125 +1,98 @@
 ---
-title: Cost and tokens
-description: See where token counts and costs come from, how cetra computes a cost, and how to set prices for your own models.
+title: Cost & tokens
+description: Automatic token normalization, built-in model pricing, custom price overrides, and reporting usage on manual spans.
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import Screenshot from "../../../../components/Screenshot.astro";
+import modelPrices from "../../../../assets/screenshots/model-prices.png";
 
-Use this page to learn how cetra fills in the token counts and the cost of a model call, and how to correct them.
+cetra computes USD cost automatically at ingest for `llm` and `embedding` spans using a built-in catalog of 3,200+ models. If a gateway (like LiteLLM or Bifrost) or your code already reports cost on the span, cetra keeps the reported cost instead.
 
-cetra records tokens and cost on `llm` and `embedding` spans only. A parent span, such as a chain, shows no tokens of its own. A trace adds up the spans below it.
+## Inclusive token counts
 
-## Token counts
+Providers disagree on whether `input_tokens` includes cache tokens or whether `output_tokens` includes reasoning tokens. cetra normalizes every span at ingest so SQL queries and dashboards stay consistent across providers:
 
-cetra reads token counts from the attributes of each convention, and stores five counts per span: input, output, cache read, cache write and reasoning, plus a total. The [span attributes](/docs/reference/attributes/) page lists the names.
+- **`input_tokens`** always includes `cache_read_tokens` and `cache_write_tokens`.
+- **`output_tokens`** always includes `reasoning_tokens`.
+- **`total_tokens`** uses the reported total, or `input_tokens + output_tokens`.
 
-Counts follow OpenTelemetry's meaning:
+Cached and reasoning tokens are **not double-billed**: cetra bills `cache_read_tokens`, `cache_write_tokens`, and `reasoning_tokens` at their own rates, and only the remaining tokens at the base input/output rate. For example, 1,000 new prompt tokens + 4,000 cached read tokens are stored as `input_tokens = 5,000` and `cache_read_tokens = 4,000`, and billed as 1,000 base + 4,000 cache-read.
 
-- **Input tokens** include the cached tokens.
-- **Output tokens** include the reasoning tokens.
+## Manual spans & reported cost
 
-Some sources count differently, for example when a library reports the cache separately. cetra adds the cache or the reasoning back, so the stored counts mean the same whatever sent them. The total is the total the span reports, or input plus output.
-
-## Reported cost and computed cost
-
-Each span shows where its cost came from:
-
-- **Reported.** Your code, your instrumentation or a gateway such as LiteLLM Proxy or Bifrost sent a cost, and cetra keeps it. It never replaces it with a price table figure. One total counts as no report: exactly 0 on a span that counts tokens, whatever sent it, is priced from the table. OpenLIT writes a cost of 0 when its own price table has no row for the model.
-- **Computed.** cetra multiplied the token counts by a price.
-- **None.** cetra found no price, or the span has no token counts.
-
-To report a cost yourself:
+Auto-instrumented provider SDKs attach model and token counts automatically. On manual spans, pass `model` and call `set_usage` (for catalog pricing) or `set_cost` (to record an exact USD amount):
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
 
-{/* test */}
+{/* untested: partial snippet; full llm_span example is tested in reference/python/tracing.mdx */}
 ```python
-import cetra
-
-cetra.init()
-
-with cetra.llm_span(
-    "chat",
-    provider="acme",
-    model="acme-1",
-    input_messages=[{"role": "user", "content": "hi"}],
-) as s:
-    s.set_output_messages([{"role": "assistant", "content": "hello"}])
-    s.set_usage(input_tokens=12, output_tokens=3)
-    s.set_cost(total_usd=0.0004)
-
-cetra.flush()
+with cetra.llm_span("chat", provider="openai", model="gpt-4o-mini") as s:
+    s.set_usage(input_tokens=5000, output_tokens=300, cache_read_tokens=4000)
+    # Optional: override catalog pricing with your own USD total
+    s.set_cost(total_usd=0.0042)
 ```
 
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports line is part of the example below */}
+{/* untested: partial snippet; full withLlmSpan example is tested in reference/typescript/tracing.mdx */}
 ```ts
-import { withLlmSpan } from "@cetra-ai/sdk";
+withLlmSpan("chat", { provider: "openai", model: "gpt-4o-mini" }, (span) => {
+  span.setUsage({ inputTokens: 5000, outputTokens: 300, cacheReadTokens: 4000 });
+  // Optional: override catalog pricing with your own USD total
+  span.setCost(0.0042);
+});
 ```
-
-{/* example:with-llm-span */}
-```ts
-withLlmSpan(
-  "chat",
-  {
-    provider: "openai",
-    model: "gpt-4o-mini",
-    inputMessages: [{ role: "user", content: "hi" }],
-    params: { temperature: 0.2 },
-  },
-  (span) => {
-    span.setOutputMessages([{ role: "assistant", content: "hello" }]);
-    span.setUsage({ inputTokens: 12, outputTokens: 3 });
-  },
-);
-```
-
-Call `span.setCost(totalUsd)` on the handle to report a cost.
-
-  </TabItem>
-  <TabItem label="Attributes">
-
-Set `cetra.cost.total` to the cost in USD. cetra also reads `llm.cost.total`, `gen_ai.usage.cost` and `gen_ai.cost.total_cost`, with the parts `llm.cost.prompt`, `llm.cost.completion`, `gen_ai.usage.input_cost`, `gen_ai.usage.output_cost`, `gen_ai.cost.input_cost`, `gen_ai.cost.output_cost`, `bifrost.cost.input` and `bifrost.cost.output`.
 
   </TabItem>
 </Tabs>
 
-## How cetra computes a cost
-
-When a span has no reported cost, cetra looks for a price for its model and provider, as of the span's start time:
-
-1. It builds the list of prices that apply: your project's prices, then your organization's, then the built-in table that ships with cetra.
-2. A price applies when its model pattern matches the model name, ignoring case, its provider matches, and its start date is not after the span's start.
-3. The most specific wins: project over organization over built-in, then the latest start date, then the longest pattern.
-4. cetra prices uncached input, cache reads, cache writes, output and reasoning tokens separately, per million tokens. A price can have tiers for long inputs, chosen by the number of input tokens.
-
-Gateways (OpenRouter, Vercel AI Gateway, Helicone, Portkey, Cloudflare AI Gateway) are the exception: when no row of the gateway matches a model named `vendor/name`, the price of the model's publisher applies, without the gateway's fees.
-
-A model named with a provider prefix, such as `openai/gpt-4o-mini` from LiteLLM-style clients, is priced as `gpt-4o-mini` by that provider when no row matches the full name. This applies only when the span names no provider or the same one, so a reseller's own price is never replaced by the publisher's.
-
-Embedding spans use the input price only.
-
-If no price matches, the cost is empty and the UI shows a dash. cetra never shows zero for an unknown cost. A span whose token counts are missing also has no cost.
-
-cetra computes the cost once, when it receives the span. A change in prices does not change spans that are already stored.
+Sending raw OpenTelemetry? Set `gen_ai.request.model` (or `gen_ai.response.model`), `gen_ai.usage.input_tokens`, and `gen_ai.usage.output_tokens` — or `cetra.cost.total` to report cost directly. See the [attributes reference](/docs/reference/attributes/) for all accepted keys.
 
 ## Custom model prices
 
-Add prices for a model that cetra does not know, such as a fine-tuned or self-hosted model, or to override a built-in price.
+Add custom prices for negotiated enterprise rates, fine-tuned models, self-hosted deployments (vLLM, Ollama), or newly released model snapshots.
 
-1. Open **Settings**, then **Model prices**, in the organization or in the project. An organization's prices apply to all its projects. A project's prices apply to that project only and win over the organization's.
-2. Select **Add price**.
-3. Enter the **Model name**. Under **Match**, choose **Exact name**, or **Regular expression** to enter a **Pattern** that matches the model names your spans carry (matched against the whole name, ignoring case).
-4. Optionally enter a **Provider**. Leave it empty to match any provider.
-5. Optionally set **Valid from**. The price applies only to spans that start at or after that date. Leave it empty to apply to every span.
-6. Enter the prices per million tokens: **Input**, **Output**, and optionally **Cache read**, **Cache write** and **Reasoning**. Under **Long-context tiers** you can add prices that apply to long inputs.
-7. Save.
+<Screenshot src={modelPrices} label="Settings · Model prices" alt="Project Model prices settings showing negotiated project overrides, inherited organization prices, and the Which price applies live resolution tester." />
 
-The **Model prices** page has a **Which price applies?** check: enter a model and a provider and it shows the price cetra would use. An organization or project can hold up to 500 prices. New prices apply to spans received after you save them.
+Configure overrides in the UI or via the [REST API](/docs/reference/api/overview/) at two scopes:
 
-## Filter and query
+- **Organization** (**Org Settings → Models**) — applies to every project in the organization.
+- **Project** (**Project Settings → Models**) — overrides organization and built-in prices for one project.
 
-Filter on `cost_total > 0.10` or `total_tokens > 10000`. In SQL, `cost_source` tells you whether a span's cost was `reported`, `computed` or `none`. See the [SQL schema](/docs/reference/sql-schema/).
+Each price row defines:
+
+- **Model name / pattern:** exact match (default) or case-insensitive regex (e.g. `ft:gpt-4o-mini:acme:.*`).
+- **Provider (optional):** restrict to one canonical provider (such as `openai`, `aws.bedrock`, or `vllm`), or leave blank to match any.
+- **Valid from (optional):** effective timestamp (RFC 3339). When a vendor changes pricing, add a new row with the new date instead of editing the old one.
+- **Rates (USD per 1M tokens):** `input`, `output`, and optional `cache_read`, `cache_write`, `reasoning` (defaults to `output`), plus optional long-context tiers (`min_input_tokens`).
+
+Use **Which price applies?** at the bottom of **Settings → Models** to test any `(model, provider)` pair before traffic hits it.
+
+<Aside>
+  Costs are computed **once at ingest**. Adding or editing a custom price applies to newly ingested spans going forward; historical spans are not rewritten.
+</Aside>
+
+## Costs showing `—`?
+
+A span shows `—` (`cost_source = "none"`, never `$0`) when no cost could be resolved. Common causes:
+
+- **Missing model or token counts:** check the span header — only `llm` and `embedding` spans with a model and token counts are priced.
+- **Exact model name mismatch:** built-in rows match exact model IDs (including dated snapshots); add a custom price or regex for fine-tunes and new snapshots.
+- **Self-hosted or custom provider:** a span naming a provider like `vllm` will not inherit OpenAI's public rates unless you add a matching custom price.
+
+<details>
+<summary>Price resolution & precedence rules</summary>
+
+- **Reported cost wins:** any reported span cost (`cetra.cost.total`, `llm.cost.total`, `gen_ai.usage.cost`) overrides the price table, unless reported as `0` on a span with tokens `> 0`.
+- **Scope & tie-breaking:** project override → organization override → built-in catalog, then latest `valid_from` ≤ span start time, then longest `match_pattern`.
+
+</details>
+
+## Next steps
+
+- [Dashboards](/docs/tracing/dashboards/) — monitor spend by model, user, and environment.
+- [SQL analytics](/docs/tracing/sql-analytics/) — run custom cost breakdowns and cache hit-rate queries.
+- [Metadata, tags & releases](/docs/tracing/metadata-tags-releases/) — attribute spend to customers or features.

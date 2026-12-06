@@ -1,0 +1,51 @@
+---
+title: Organizations, roles & credentials
+description: Manage organizations, projects, RBAC roles, per-project overrides, secret and public API keys, and personal access tokens.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+
+cetra organizes work into **Organizations** (billing, members, LLM connections, SSO/SCIM, audit logs) and **Projects** (traces, scores, prompts, datasets, evaluators, dashboards, alerts, API keys).
+
+- A project's slug can be renamed under **Project Settings → General** until its first API key is created; organization slugs never change.
+- On self-hosted servers, **Instance admins** manage `/admin/*` instance settings and licences, with no implicit access to any org's or project's data.
+
+## Roles and permissions
+
+Four organization roles (`viewer < member < admin < owner`) inherit into every project (`owner` and `admin` are always project `admin`). With the `project_roles` enterprise entitlement, project admins can override an org `member` or `viewer`'s role per project (`admin`, `member`, `viewer`, or `none` to hide it) under **Project Settings → Members**.
+
+| Capability | `viewer` | `member` | `admin` | `owner` |
+|---|:---:|:---:|:---:|:---:|
+| Read traces, spans, sessions, dashboards, prompts, datasets, SQL | ✓ | ✓ | ✓ | ✓ |
+| Annotate, manage datasets, experiments, queues, evaluators, rules, alerts, dashboards, Playground, Assistant | | ✓ | ✓ | ✓ |
+| Project settings, API keys, model prices, role overrides, trace deletions / GDPR erasure | | | ✓ | ✓ |
+| Delete project, manage org members/invites, LLM connections, org model prices, audit log *(EE)* | | | ✓ *(org)* | ✓ |
+| Delete org, billing, SSO/SCIM, SIEM audit stream *(EE)* | | | | ✓ |
+
+## Credentials
+
+Send bearer tokens in `Authorization: Bearer <token>`. All credentials are stored as SHA-256 hashes and shown once at creation.
+
+| Credential | Prefix | Scope & use |
+|---|---|---|
+| **Project secret key** | `sk-cetra-…` | One project. Scopes: `ingest` (OTLP + scores), `read` (GET + SQL), `write` (datasets, experiments, prompts, queues, scores, `trace_ids` deletes). Cannot manage settings, members, evaluators, alerts, or `/mcp`. |
+| **Project public key** | `pk-cetra-…` | One project, `feedback` scope only. Safe to embed in frontend apps for `@cetra-ai/sdk/browser`. |
+| **Personal access token** | `pat-cetra-…` | Your user account across orgs/projects (created at `/account`, or saved by `cetra login` / `npx @cetra-ai/cli login`). `read` covers GET, SQL, and **`/mcp`** (the only credential `/mcp` accepts); `read, write` adds non-session-only API mutations. |
+
+<Aside>
+  When an organization enforces SSO or an account is disabled, PATs are rejected immediately (`401 unauthorized`). Project `sk-cetra-…` keys keep ingesting uninterrupted.
+</Aside>
+
+<details>
+<summary>Self-hosted sign-up, invitations & password resets</summary>
+
+- **Sign-up policy:** configure `CETRA_AUTH_SIGNUP` (`invite_only` default, `open`, or `disabled`), `CETRA_AUTH_SIGNUP_DOMAINS`, and `CETRA_AUTH_DISABLE_PASSWORD` (instance admins keep break-glass login at `/login?password=1`).
+- **Invitations & resets:** invites under **Org Settings → Members** last 7 days (copyable link when SMTP is not configured). Without SMTP, reset a user's password via `cetra admin reset-password --email <EMAIL>` or **Admin → Users**.
+
+</details>
+
+## Next steps
+
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — OIDC, SAML 2.0, SCIM 2.0 directory sync, and SIEM streaming.
+- [MCP server, Assistant & AI docs](/docs/platform/ai-and-mcp/) — connect Claude Code, Cursor, or Codex to `/mcp` with a read-only PAT.
+- [Data retention & deletion](/docs/platform/data-retention-and-deletion/) — retention windows and GDPR user erasure.

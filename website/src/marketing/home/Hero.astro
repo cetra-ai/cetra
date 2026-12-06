@@ -26,7 +26,7 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
       </p>
       <div class="actions">
         <Button href={CLOUD.signup} size="lg" external>Start free</Button>
-        <Button href="/docs/self-hosting/install/" size="lg" variant="ghost">Self-host →</Button>
+        <Button href="/docs/self-hosting/deploy/" size="lg" variant="ghost">Self-host →</Button>
       </div>
       <p class="micro muted">
         100,000 free spans a month · No credit card
@@ -40,9 +40,9 @@ if (!initialHero) throw new Error('Hero: missing "support" panel');
         iframeTitle="Interactive cetra trace view"
         label={initialHero.label}
         caption={initialHero.caption}
-        lazy={false}
-        height={600}
-        mobileHeight={460}
+        height={520}
+        mobileHeight={520}
+        alert={{ rule: "Error rate above 15%", channel: "Slack #support-oncall" }}
         mobileMinWidth={760}
       />
     </div>

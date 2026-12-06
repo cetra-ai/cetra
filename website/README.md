@@ -2,12 +2,10 @@
 
 The cetra website (D-W-1): the landing page at `https://cetra.sh/` and the user documentation at `https://cetra.sh/docs/`. It is an Astro project with the Starlight theme, a pnpm workspace package (`@cetra/website`). The plan is in `docs/plans/docs-site/`.
 
-Read `STYLE.md` before writing.
-
 ## Where pages live
 
 - `src/pages/index.astro` is the homepage (the marketing site); its sections are in `src/marketing/home/`.
-- Documentation pages are `.md` or `.mdx` files under `src/content/docs/docs/`. The URL is the path: `src/content/docs/docs/tracing/sessions.mdx` is `/docs/tracing/sessions/`, and `index.mdx` is the directory's page.
+- Documentation pages are `.md` or `.mdx` files under `src/content/docs/docs/`. The URL is the path: `src/content/docs/docs/tracing/sessions-and-users.mdx` is `/docs/tracing/sessions-and-users/`, and `index.mdx` is the directory's page.
 
 ## Marketing pages
 
@@ -39,7 +37,7 @@ Lints, tests the scripts, type-checks, checks terms and descriptions, and builds
 
 1. Create the file under `src/content/docs/docs/` with `title` and a one-sentence `description` (under 160 characters) in the frontmatter.
 2. Add it to the topic's `items` in `astro.config.mjs`.
-3. Link to other pages with absolute paths and a trailing slash, for example `/docs/tracing/sessions/`. The build fails on a broken link or anchor, and on a relative link.
+3. Link to other pages with absolute paths and a trailing slash, for example `/docs/tracing/sessions-and-users/`. The build fails on a broken link or anchor, and on a relative link.
 4. Run `just check-docs`.
 
 ## Screenshots
@@ -77,6 +75,6 @@ At the first release, delete the `NOT_RELEASED` banner default in `src/content.c
 
 ## Generated files and checks
 
-- `help/changelog.md` is generated from `CHANGELOG.md` at each dev start, build and check (`pnpm gen:changelog`); it is git-ignored.
+- `platform/changelog.md` is generated from `CHANGELOG.md` at each dev start, build and check (`pnpm gen:changelog`); it is git-ignored.
 - `llms.txt`, `llms-full.txt` and `llms-small.txt` are written by `starlight-llms-txt` at the site root.
 - `just docs-links` checks external links with lychee 0.24.2. The `links` job of `nightly.yml` runs it every night and opens or updates the `nightly` issue on failure.

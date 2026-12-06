@@ -5,7 +5,6 @@ import { type ReactNode, useState } from "react";
 import { authConfigQuery } from "@/api/auth";
 import { $api } from "@/api/client";
 import { NewOrgDialog } from "@/components/settings/new-org-dialog";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -60,7 +59,6 @@ export function OrgSwitcher() {
             className="h-7 gap-1 px-1.5 font-normal text-sidebar-foreground/75 hover:text-sidebar-foreground"
           >
             <span className="max-w-48 truncate text-body">{membership?.name ?? current}</span>
-            {isDemoOrg(current) ? <Badge variant="secondary">Demo</Badge> : null}
             <ChevronsUpDown className="size-3.5 text-muted-foreground" aria-hidden />
           </Button>
         </DropdownMenuTrigger>
@@ -79,10 +77,7 @@ export function OrgSwitcher() {
             {demo === undefined ? null : (
               <>
                 {ownOrgs.length === 0 ? null : <DropdownMenuSeparator />}
-                <DropdownMenuRadioItem value={demo.slug}>
-                  {demo.name}
-                  <Badge variant="secondary">Demo</Badge>
-                </DropdownMenuRadioItem>
+                <DropdownMenuRadioItem value={demo.slug}>{demo.name}</DropdownMenuRadioItem>
               </>
             )}
           </DropdownMenuRadioGroup>

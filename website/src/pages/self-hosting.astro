@@ -33,23 +33,23 @@ const needs = [
       lede="cetra runs as a single process with one data folder. No database server, no queue, no cache to run next to it."
     />
     <div class="install">
-      <CopyCommand id="sh-install" commands={INSTALL_COMMANDS} note="Install guide" noteHref="/docs/self-hosting/install/" />
+      <CopyCommand id="sh-install" commands={INSTALL_COMMANDS} note="Install guide" noteHref="/docs/self-hosting/deploy/" />
     </div>
   </Section>
 
   <Section tone="raised" divider labelledby="sh-ways-title">
     <SectionHeading title="Ways to run it" id="sh-ways-title" />
     <div class="cards cards--four">
-      <Card title="Binary" href="/docs/self-hosting/install/">
+      <Card title="Binary" href="/docs/self-hosting/deploy/">
         <p>An install script for Linux and macOS on Apple silicon, or a tarball with checksums.</p>
       </Card>
-      <Card title="Docker" href="/docs/self-hosting/install/#docker">
+      <Card title="Docker" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
         <p>A multi-arch image that runs as a non-root user on a read-only file system.</p>
       </Card>
-      <Card title="docker-compose" href="/docs/self-hosting/docker-compose/">
+      <Card title="docker-compose" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
         <p>One server, optionally with a local S3-compatible store.</p>
       </Card>
-      <Card title="Kubernetes" href="/docs/self-hosting/kubernetes/">
+      <Card title="Kubernetes" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
         <p>A Helm chart for clusters.</p>
       </Card>
     </div>
@@ -72,20 +72,20 @@ const needs = [
       }
     </dl>
     <div class="more">
-      <Button href="/docs/self-hosting/resources/" variant="ghost">Sizing guide →</Button>
+      <Button href="/docs/self-hosting/operate/#memory-budgets-and-host-sizing" variant="ghost">Sizing guide →</Button>
     </div>
   </Section>
 
   <Section tone="teal" divider labelledby="sh-day2-title">
     <SectionHeading title="Day two" id="sh-day2-title" />
     <div class="cards cards--three">
-      <Card title="Upgrades" href="/docs/self-hosting/upgrade/">
+      <Card title="Upgrades" href="/docs/self-hosting/operate/#upgrading">
         <p>Replace the binary or the image. Database migrations run on start, and an upgrade never rewrites your Parquet files.</p>
       </Card>
-      <Card title="Backups" href="/docs/self-hosting/backup/">
+      <Card title="Backups" href="/docs/self-hosting/operate/#backup-and-restore">
         <p>Back up a running server with one command, keep the secret key with it, and rehearse the restore.</p>
       </Card>
-      <Card title="Monitoring" href="/docs/self-hosting/monitoring/">
+      <Card title="Monitoring" href="/docs/self-hosting/operate/#health-checks-prometheus-and-self-monitoring">
         <p>Health and readiness endpoints, and Prometheus metrics on a private port.</p>
       </Card>
     </div>

@@ -2,8 +2,9 @@ import { mkdtemp, readFile, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { credentialsPath, saveToken } from "./credentials.js";
 import { CliError, Exit, type Io } from "./errors.js";
-import { login } from "./login.js";
+import { login, resolveLoginServer } from "./login.js";
 import { type CannedServer, startCanned } from "./test-server.js";
 
 const PAT = `pat-cetra-${"A".repeat(32)}`;
@@ -121,13 +122,45 @@ describe.skipIf(process.platform !== "linux")("cetra-cli login", () => {
     });
   });
 
-  it("needs --url, CETRA_URL or one saved server", async () => {
-    const { io } = fakeIo({ XDG_CONFIG_HOME: await tempDir() });
+  it("reuses the only saved server when --url and CETRA_URL are unset", async () => {
+    const config = await tempDir();
+    const newPat = `pat-cetra-${"Z".repeat(32)}`;
+    const server = await startCanned([
+      { status: 200, body: CODE },
+      { status: 200, body: { server: "http://127.0.0.1:8080", token: newPat } },
+      { status: 200, body: { user: {} } },
+    ]);
+    servers.push(server);
+    const credPath = credentialsPath({ XDG_CONFIG_HOME: config });
+    await saveToken(credPath, server.url, PAT);
+    const { io, stderr } = fakeIo({ XDG_CONFIG_HOME: config });
+
+    const code = await login(["--no-browser"], io, fast);
+
+    expect(code).toBe(Exit.Ok);
+    expect(stderr).toContain(`Signed in to ${server.url}. The token expires in 90 days.`);
+    const saved = await readFile(credPath, "utf8");
+    expect(saved).toBe(`[servers."${server.url}"]\ntoken = "${newPat}"\n`);
+  });
+
+  it("refuses with Exit.Usage when multiple servers are saved and --url and CETRA_URL are unset", async () => {
+    const config = await tempDir();
+    const credPath = credentialsPath({ XDG_CONFIG_HOME: config });
+    await saveToken(credPath, "http://127.0.0.1:8081", PAT);
+    await saveToken(credPath, "http://127.0.0.1:8082", PAT);
+    const { io } = fakeIo({ XDG_CONFIG_HOME: config });
+
     const error = await failureOf(login(["--no-browser"], io, fast));
     expect(error).toMatchObject({
-      message: "no saved server; run `cetra-cli login --url <URL>`",
+      message: "more than one saved server; pass --url",
       code: Exit.Usage,
     });
+  });
+
+  it("defaults resolveLoginServer to https://app.cetra.sh when no server is saved", async () => {
+    const config = await tempDir();
+    const credPath = credentialsPath({ XDG_CONFIG_HOME: config });
+    expect(await resolveLoginServer(undefined, credPath)).toBe("https://app.cetra.sh");
   });
 
   it("takes the server from CETRA_URL when --url is not given", async () => {

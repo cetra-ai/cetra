@@ -1,7 +1,7 @@
 import { type HttpHandler, HttpResponse, http } from "msw";
 import assistantConversations from "../../../fixtures/api/responses/assistant-conversations.json";
 import { turnStream } from "../test/turn-stream";
-import { projectOfRef, type StoryId } from "./projects";
+import { MOCK_ORG, projectOfRef, type StoryId } from "./projects";
 import { STORY_DASHBOARD_IDS, storyDashboards } from "./story-dashboards";
 
 const PROJECT = "/api/v1/projects/:project/assistant";
@@ -277,6 +277,21 @@ async function readTurnRequest(
   }
 }
 
+/**
+ * The header the Demo org's dispatcher (`demo-org.ts`) sets to the org of the page, since it sends
+ * every request to the mocks' org: answer links take that org (D-C-35).
+ */
+export const LINK_ORG_HEADER = "x-cetra-link-org";
+
+/** The token a story answer writes in its app links, for the org of the page. */
+const ORG_TOKEN = "/{org}/";
+
+/** `value` with the answers' `{org}` link token replaced by the request's link org (the mocks' by default). */
+function withLinkOrg<T>(value: T, request: Request): T {
+  const org = request.headers.get(LINK_ORG_HEADER) ?? MOCK_ORG;
+  return JSON.parse(JSON.stringify(value).replaceAll(ORG_TOKEN, `/${org}/`)) as T;
+}
+
 /** Today's script: one scripted turn, whatever the question was. */
 const DEFAULT_SCRIPT: Script = {
   title: scriptedTitle,
@@ -550,6 +565,9 @@ export type Story = {
   turns: [TurnSpec];
 };
 
+/** The follow-up the support answer's "Build a quality dashboard" button asks (its `ask:` link). */
+export const QUALITY_DASHBOARD_QUESTION = "Build a dashboard of answer quality by prompt version";
+
 export const STORIES: Story[] = [
   {
     story: "support",
@@ -583,15 +601,17 @@ export const STORIES: Story[] = [
         },
         rows: 2,
         answer: [
-          "**kb-answer v13** got worse. It shipped with release v2.14 on Tuesday:",
+          "**kb-answer v13 got worse over 1,317 answers since release v2.14 shipped on Tuesday.**",
           "",
-          "- correctness 0.85 → **0.78** over **1,317** answers",
-          "- thumbs-down 8% → **15%**",
-          "- cost flat, $0.0064 → $0.0065",
+          "```metrics",
+          "Correctness | 0.85 | 0.78 | worse",
+          "Thumbs-down | 8% | 15% | worse",
+          "Cost per answer | $0.0064 | $0.0065 | flat",
+          "```",
           "",
-          "**62%** of its downvotes (**41** of 66) quote the old `pricing-2025.md`.",
+          "> **Likely cause:** 62% of its downvotes (41 of 66) quote the old `pricing-2025.md`.",
           "",
-          "Want me to build a dashboard that tracks quality by prompt version?",
+          `[Build a quality dashboard](ask:${encodeURIComponent(QUALITY_DASHBOARD_QUESTION)}) [Open the 41 traces](${ORG_TOKEN}support-bot/traces?range=7d&filter=${encodeURIComponent(`tags @> ['old-pricing']`)})`,
         ].join("\n"),
       },
     ],
@@ -678,13 +698,86 @@ export const STORIES: Story[] = [
   },
 ];
 
-/** Every story's question, lowercased and trimmed, with its script. */
-const SCRIPTS = new Map<string, Script>(
-  STORIES.map((story): [string, Script] => {
+/** A follow-up turn that drafts `dashboard` and closes: no SQL call before it. */
+function dashboardScript(question: string, dashboard: Fields, traceId: string): Script {
+  const intro = "I'll draft a dashboard of answer quality, cost and feedback by prompt version.";
+  const reply = { status: "complete", turn_trace_id: traceId, created_at: "" };
+  return {
+    title: question,
+    events: (turnId) => [
+      { event: "start", data: { turn_id: turnId, trace_id: traceId } },
+      { event: "text", data: { delta: intro } },
+      ...dashboardEvents(dashboard),
+      {
+        event: "done",
+        data: { finish_reason: "stop", usage: USAGE, cost_usd: COST_USD, steps: 1 },
+      },
+    ],
+    messages: (context) => [
+      {
+        seq: 1,
+        role: "user",
+        parts: [{ type: "text", content: question }],
+        ...(context === undefined ? {} : { context }),
+        status: "complete",
+        created_at: "",
+      },
+      {
+        seq: 2,
+        role: "assistant",
+        parts: [
+          { type: "text", content: intro },
+          {
+            type: "tool_call",
+            id: DASHBOARD_CALL_ID,
+            name: "draft_dashboard",
+            arguments: dashboard,
+          },
+        ],
+        ...reply,
+      },
+      {
+        seq: 3,
+        role: "tool",
+        parts: [
+          {
+            type: "tool_result",
+            id: DASHBOARD_CALL_ID,
+            name: "draft_dashboard",
+            ok: true,
+            result: { status: "drafted" },
+            ...dashboardSummaryOf(dashboard),
+            stubbed: false,
+          },
+          { type: "draft", id: `draft_${DASHBOARD_CALL_ID}`, kind: "dashboard", draft: dashboard },
+        ],
+        ...reply,
+      },
+      {
+        seq: 4,
+        role: "assistant",
+        parts: [{ type: "text", content: DASHBOARD_CLOSING }],
+        ...reply,
+      },
+    ],
+  };
+}
+
+/** Every story's question, lowercased and trimmed, with its script, and the support answer's follow-up. */
+const SCRIPTS = new Map<string, Script>([
+  ...STORIES.map((story): [string, Script] => {
     const [turn] = story.turns;
     return [turn.question.trim().toLowerCase(), storyScript(turn, story.heroTraceId)];
   }),
-);
+  [
+    QUALITY_DASHBOARD_QUESTION.toLowerCase(),
+    dashboardScript(
+      QUALITY_DASHBOARD_QUESTION,
+      dashboardDraft(STORY_DASHBOARD_IDS.answerQuality),
+      traceIdAt(3),
+    ),
+  ],
+]);
 
 /** The script that answers `message`: a story's when it is that question (trimmed, any case), else today's. */
 export function scriptFor(message: string): Script {
@@ -774,15 +867,17 @@ export function assistantHandlers(eventDelayMs: number = EVENT_DELAY_MS): HttpHa
     http.get(`${PROJECT}/conversations`, ({ params }) =>
       HttpResponse.json(conversationList(params.project)),
     ),
-    http.get(`${PROJECT}/conversations/:id`, ({ params }) => {
+    http.get(`${PROJECT}/conversations/:id`, ({ params, request }) => {
       if (params.id === NEW_CONVERSATION_ID) {
-        return HttpResponse.json(newConversationDetail());
+        return HttpResponse.json(withLinkOrg(newConversationDetail(), request));
       }
       if (!servedIn(params.id, params.project)) {
         return undefined;
       }
       const story = STORIES.find((item) => item.conversationId === params.id);
-      return story === undefined ? undefined : HttpResponse.json(storyDetail(story));
+      return story === undefined
+        ? undefined
+        : HttpResponse.json(withLinkOrg(storyDetail(story), request));
     }),
     http.patch(`${PROJECT}/conversations/:id`, async ({ params, request }) => {
       if (!servedIn(params.id, params.project)) {
@@ -809,7 +904,7 @@ export function assistantHandlers(eventDelayMs: number = EVENT_DELAY_MS): HttpHa
       if (isNew) {
         ran.push({ script, context: turn.context });
       }
-      return turnStream(script.events(turnId), { delayMs: eventDelayMs });
+      return turnStream(withLinkOrg(script.events(turnId), request), { delayMs: eventDelayMs });
     }),
   ];
 }

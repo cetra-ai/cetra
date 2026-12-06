@@ -4,14 +4,23 @@ import { readEventStream } from "@/lib/event-stream";
 /** The Demo org's URL slug (D-C-35). The server reserves it, so no real org takes it. */
 export const DEMO_ORG_SLUG = "demo";
 
+/** The Demo org project the first screen opens (D-FR-3): the mocks' `support-bot`. */
+export const DEMO_PROJECT_SLUG = "support-bot";
+
 /**
- * The membership the web app adds to the signed-in user's orgs (D-C-35). Its id and name are the
- * mocks' org (`fixtures/api/static/org.json`); `owner`, so no control is hidden.
+ * The Demo org's name in the app (D-C-48): the mocks call their org "Acme", which a user's own org
+ * may be named too. The website previews keep "Acme".
+ */
+export const DEMO_ORG_NAME = "cetra demo";
+
+/**
+ * The membership the web app adds to the signed-in user's orgs (D-C-35). Its id is the mocks' org
+ * (`fixtures/api/static/org.json`); `owner`, so no control is hidden.
  */
 export const DEMO_MEMBERSHIP: Schema<"OrgMembership"> = {
   id: "01900000-0000-7000-8000-000000000010",
   slug: DEMO_ORG_SLUG,
-  name: "Acme",
+  name: DEMO_ORG_NAME,
   role: "owner",
 };
 

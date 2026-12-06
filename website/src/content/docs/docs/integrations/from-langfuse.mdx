@@ -3,11 +3,7 @@ title: Migrating from Langfuse
 description: "Keep the Langfuse Python SDK and send its spans to cetra: what carries over (sessions, users, tags, metadata, cost) and what changes."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans that the Langfuse Python SDK produces, so you can keep your Langfuse instrumentation while you move.
-
-<Backing fixtures={["langfuse/observe-nested", "langfuse/openai-wrapper-chat", "langfuse/generation-usage-cost", "langfuse/level-error", "langfuse/completion-start-time", "langfuse/cost-details-reported", "langfuse/generation-usage-details"]} />
 
 ## Point the exporter at cetra
 
@@ -25,18 +21,16 @@ langfuse = Langfuse()
 trace.get_tracer_provider().add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://localhost:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
         )
     )
 )
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-` API key.
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 ## What carries over
-
-The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them:
 
 - `@observe` spans, with `as_type="tool"` becoming a `tool` span and generations becoming `llm` spans.
 - The input and output of decorated functions, and the messages of the OpenAI drop-in.
@@ -48,16 +42,11 @@ The fixtures show the Langfuse SDK 5.1.0 producing these, and cetra reading them
 
 ## What changes
 
-- Scores and datasets are not spans, so they do not move with the exporter. Write scores with the cetra SDK or the API. See [Scores](/docs/evaluation/scores/).
+- Scores and datasets are not spans, so they do not move with the exporter. Write scores with the cetra SDK or the API. See [Scores](/docs/evaluation/scores-and-annotation/).
 - Spans arrive in cetra under cetra's own names and fields. See [Span attributes](/docs/reference/attributes/) for the Langfuse attributes cetra reads.
-
-## Limits
-
-- The fixtures are Python only.
-- The exporter wiring above is not covered by a test. The fixtures cover the spans, not their delivery.
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

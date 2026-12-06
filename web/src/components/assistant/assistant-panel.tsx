@@ -28,6 +28,7 @@ import {
   bubblesOf,
 } from "@/lib/assistant/transcript";
 import { parseTurnEvent, type TurnEvent } from "@/lib/assistant/types";
+import { isEmbedMode, notifyEmbedBlocked } from "@/lib/embed";
 import { postEventStream, StreamRequestError } from "@/lib/event-stream";
 import { providerLabel } from "@/lib/llm-adapters";
 import { shortcutLabel } from "@/lib/shortcuts";
@@ -345,6 +346,17 @@ export function AssistantPanel({ layout }: { layout: PanelLayout }) {
               project={project}
               conversationId={current ?? ""}
               bubbles={bubbles}
+              onAsk={
+                streaming
+                  ? undefined
+                  : (question) => {
+                      if (isEmbedMode()) {
+                        notifyEmbedBlocked();
+                        return;
+                      }
+                      send(question);
+                    }
+              }
               empty={
                 <EmptyChat
                   project={projectData.name}

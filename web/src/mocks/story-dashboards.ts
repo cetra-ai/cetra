@@ -1,3 +1,4 @@
+import { HALF, LLM, query } from "@/lib/dashboards/preset";
 import type { Dashboard, Widget, WidgetQuery } from "@/lib/dashboards/types";
 import type { StoryId } from "./projects";
 
@@ -19,6 +20,7 @@ export const STORY_DASHBOARD_IDS = {
   voiceLatency: "01900000-0000-7000-8000-000000570403",
   invoiceExtraction: "01900000-0000-7000-8000-000000570404",
   codingAgents: "01900000-0000-7000-8000-000000570405",
+  productionCost: "01900000-0000-7000-8000-000000570406",
 } as const;
 
 /** The story of each story dashboard, by dashboard id: the dashboard is served in that story's project only. */
@@ -28,6 +30,7 @@ export const STORY_DASHBOARD_STORIES: Readonly<Record<string, StoryId>> = {
   [STORY_DASHBOARD_IDS.voiceLatency]: "voice",
   [STORY_DASHBOARD_IDS.invoiceExtraction]: "extraction",
   [STORY_DASHBOARD_IDS.codingAgents]: "coding",
+  [STORY_DASHBOARD_IDS.productionCost]: "support",
 };
 
 /** The 2x2 grid of a story dashboard: widgets 0 and 1 on the first row, 2 and 3 on the second. */
@@ -227,6 +230,74 @@ export function storyDashboards(): Dashboard[] {
             ],
             breakdown: { field: "metadata['repository']", limit: 5, other: false },
           },
+        },
+      ],
+    ),
+    dashboard(
+      STORY_DASHBOARD_IDS.productionCost,
+      "Production & cost",
+      "Spend by feature and model alongside LLM latency percentiles and correctness.",
+      [
+        {
+          id: "cost-by-feature",
+          title: "Cost by feature",
+          layout: { x: 0, y: 0, w: HALF, h: 6 },
+          kind: "chart",
+          chart: { type: "table", share: true },
+          query: query(
+            "traces",
+            [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Traces" },
+            ],
+            {
+              filter: "metadata['feature'] IS NOT NULL",
+              breakdown: { field: "metadata['feature']", limit: 5, other: false },
+            },
+          ),
+        },
+        {
+          id: "cost-by-model",
+          title: "Cost by model",
+          layout: { x: HALF, y: 0, w: HALF, h: 6 },
+          kind: "chart",
+          chart: { type: "table", share: true },
+          query: query(
+            "spans",
+            [
+              { agg: "sum", field: "cost_total", label: "Cost" },
+              { agg: "count", label: "Calls" },
+            ],
+            {
+              filter: LLM,
+              breakdown: { field: "model", limit: 5, other: false },
+            },
+          ),
+        },
+        {
+          id: "llm-latency-percentiles",
+          title: "LLM latency (p50 vs p95)",
+          layout: { x: 0, y: 6, w: HALF, h: 6 },
+          kind: "chart",
+          chart: { type: "line" },
+          query: query(
+            "spans",
+            [
+              { agg: "p50", field: "duration_ns", label: "p50" },
+              { agg: "p95", field: "duration_ns", label: "p95" },
+            ],
+            { filter: LLM },
+          ),
+        },
+        {
+          id: "correctness-score",
+          title: "Correctness score",
+          layout: { x: HALF, y: 6, w: HALF, h: 6 },
+          kind: "chart",
+          chart: { type: "area" },
+          query: query("scores", [{ agg: "avg", field: "value_num", label: "Correctness" }], {
+            filter: "name = 'correctness'",
+          }),
         },
       ],
     ),

@@ -325,6 +325,35 @@ describe.skipIf(process.platform !== "linux")("cetra-cli query", () => {
     expect(error).toMatchObject({ message: ".cetra/project.json is invalid", code: Exit.Error });
   });
 
+  it("reuses the single saved server and its saved token outside a linked project, without sending CETRA_TOKEN", async () => {
+    const server = await canned([{ status: 200, body: ONE_ROW }]);
+    const { config, cwd } = await dirs();
+    await saveToken(credentialsPath({ XDG_CONFIG_HOME: config }), server.url, PAT);
+    const { io, stdout } = fakeIo({ XDG_CONFIG_HOME: config, CETRA_TOKEN: ENV_TOKEN }, cwd);
+
+    const code = await query(["SELECT 1 AS n", "--project", "acme/demo"], io, deps);
+
+    expect(code).toBe(Exit.Ok);
+    expect(stdout).toEqual(["n", "-", "1"]);
+    expect(server.requests[0]?.path).toBe(PROJECT_PATH);
+    expect(server.requests[0]?.headers.authorization).toBe(`Bearer ${PAT}`);
+  });
+
+  it("refuses with Exit.Usage outside a linked project when multiple servers are saved and --url is unset", async () => {
+    const { config, cwd } = await dirs();
+    const credPath = credentialsPath({ XDG_CONFIG_HOME: config });
+    await saveToken(credPath, "http://127.0.0.1:8081", PAT);
+    await saveToken(credPath, "http://127.0.0.1:8082", PAT);
+    const { io } = fakeIo({ XDG_CONFIG_HOME: config }, cwd);
+
+    const error = await failureOf(query(["SELECT 1", "--project", "acme/demo"], io, deps));
+
+    expect(error).toMatchObject({
+      message: "more than one saved server; pass --url",
+      code: Exit.Usage,
+    });
+  });
+
   it("names what is missing: the server, the project, the token", async () => {
     const { config, cwd } = await dirs();
     const env = { XDG_CONFIG_HOME: config };

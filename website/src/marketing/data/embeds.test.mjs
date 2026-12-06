@@ -2,17 +2,18 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
   buildEmbedSrc,
-  CODING_COST_EMBED_ROUTE,
   DEFAULT_DEMO_ORIGIN,
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
   EMBED_READY_EVENT,
   EMBED_VISIBLE_EVENT,
+  EXPLORE_EXAMPLE_ROUTES,
+  FEATURE_COST_EMBED_ROUTE,
   HERO_EMBED_ROUTES,
   resolveDemoOrigin,
   SHOWCASE_EMBED_ROUTES,
 } from "./embeds.mjs";
-import { PICTURES, STORIES } from "./stories.mjs";
+import { EXPLORE_EXAMPLES, PICTURES, STORIES } from "./stories.mjs";
 
 test("embed bridge event constants are defined", () => {
   assert.equal(DEFAULT_DEMO_ORIGIN, "https://demo.cetra.sh");
@@ -40,7 +41,7 @@ test("every shared showcase chapter has a valid embed path", () => {
   const sharedChapters = PICTURES.filter((p) => p.shared !== undefined).map((p) => p.id);
   assert.deepEqual(sharedChapters, ["explore", "issues", "evaluate", "prompts", "alert"]);
 
-  for (const id of sharedChapters) {
+  for (const id of sharedChapters.filter((chapter) => chapter !== "explore")) {
     const route = SHOWCASE_EMBED_ROUTES[id];
     assert.ok(route, `missing showcase route for ${id}`);
     assert.ok(route.path.startsWith("/acme/"), `${id}: path must start with /acme/`);
@@ -48,7 +49,6 @@ test("every shared showcase chapter has a valid embed path", () => {
     assert.equal(embedUrl.searchParams.get("embed"), null);
   }
 
-  assert.ok(SHOWCASE_EMBED_ROUTES.explore.path.includes("/embed/assistant"));
   const promptsEmbed = new URL(SHOWCASE_EMBED_ROUTES.prompts.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(promptsEmbed.searchParams.get("autorun"), "1");
   assert.ok(promptsEmbed.searchParams.get("vars"));
@@ -56,13 +56,13 @@ test("every shared showcase chapter has a valid embed path", () => {
   assert.equal(alertsEmbed.pathname, "/acme/support-bot/alerts");
   assert.equal(alertsEmbed.searchParams.get("rule"), null);
 
-  const codingCostEmbed = new URL(CODING_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
+  const featureCostEmbed = new URL(FEATURE_COST_EMBED_ROUTE.path, DEFAULT_DEMO_ORIGIN);
   assert.equal(
-    codingCostEmbed.pathname,
-    "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405",
+    featureCostEmbed.pathname,
+    "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406",
   );
-  assert.equal(codingCostEmbed.searchParams.get("widget"), "cost-per-repository");
-  assert.equal(codingCostEmbed.searchParams.get("embed"), null);
+  assert.equal(featureCostEmbed.searchParams.get("widget"), "cost-by-feature");
+  assert.equal(featureCostEmbed.searchParams.get("embed"), null);
 });
 
 test("buildEmbedSrc appends embed=1 while preserving existing query parameters", () => {
@@ -122,4 +122,22 @@ test("resolveDemoOrigin normalizes buildDefault and rejects non-http/https schem
   );
   assert.equal(resolveDemoOrigin("https://cetra.sh/", "javascript:alert(1)"), DEFAULT_DEMO_ORIGIN);
   assert.equal(resolveDemoOrigin("not-a-url", ""), DEFAULT_DEMO_ORIGIN);
+});
+
+test("every Explore example has a valid embed path", () => {
+  assert.deepEqual(
+    Object.keys(EXPLORE_EXAMPLE_ROUTES),
+    EXPLORE_EXAMPLES.map((example) => example.id),
+  );
+  for (const route of Object.values(EXPLORE_EXAMPLE_ROUTES)) {
+    assert.ok(route.path.startsWith("/acme/"));
+    assert.equal(new URL(route.path, DEFAULT_DEMO_ORIGIN).searchParams.get("embed"), null);
+  }
+  assert.ok(EXPLORE_EXAMPLE_ROUTES.ask.path.includes("/embed/assistant"));
+  const sql = new URL(EXPLORE_EXAMPLE_ROUTES.sql.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(sql.pathname, "/acme/support-bot/sql");
+  assert.equal(sql.searchParams.get("autorun"), "1");
+  assert.match(sql.searchParams.get("query") ?? "", /^SELECT\n/);
+  const search = new URL(EXPLORE_EXAMPLE_ROUTES.search.path, DEFAULT_DEMO_ORIGIN);
+  assert.equal(search.searchParams.get("search"), "password");
 });

@@ -1,0 +1,140 @@
+---
+title: Deploy
+description: Run cetra in production as a single binary with systemd, Docker Compose, or the Kubernetes Helm chart, including ports, storage ownership, and bootstrap.
+---
+
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+
+cetra runs as a single self-contained binary with its UI, SQLite metadata, WAL, columnar storage, and query engine embedded — no external ClickHouse, Postgres, or Redis required. Everything lives in `CETRA_DATA_DIR`, with optional S3-compatible object storage for flushed columnar files and media blobs.
+
+## Ports
+
+Terminate TLS at a reverse proxy in front of cetra:
+
+| Port | Config key | Purpose |
+|---|---|---|
+| `8080` | `http_addr` | Web UI, REST API, OTLP/HTTP (`/v1/traces`), `/mcp`, `/healthz`, `/readyz` |
+| `4317` | `grpc_addr` | OTLP/gRPC (HTTP/2; `""` disables) |
+| `4318` | `otlp_http_addr` | Dedicated OTLP/HTTP (`""` disables) |
+| `9464` | `metrics_addr` | Unauthenticated Prometheus `/metrics` (off by default; bind privately) |
+
+<Aside type="caution">
+  **Single replica only:** cetra holds an exclusive lock on `<data_dir>/LOCK` and uses local SQLite + WAL. Always run **one replica** per persistent volume (`replicas: 1`), scaling vertically and offloading cold data to S3.
+</Aside>
+
+## Choose a deployment method
+
+<Tabs>
+<TabItem label="Single binary + systemd">
+
+Install static binaries (Linux `x86_64`/`aarch64`, macOS `aarch64`) with checksum verification:
+
+```bash
+curl -fsSL https://cetra.sh/install.sh | sudo env CETRA_INSTALL_DIR=/usr/local/bin sh
+sudo useradd --system --home /var/lib/cetra --shell /usr/sbin/nologin cetra
+sudo install -d -m 0750 -o root -g cetra /etc/cetra
+```
+
+Write `/etc/cetra/cetra.env` (`chmod 0640`, owned by `root:cetra`):
+
+```ini
+CETRA_DATA_DIR=/var/lib/cetra
+CETRA_PUBLIC_URL=https://cetra.example.com
+CETRA_TRUSTED_PROXIES=127.0.0.1/32
+```
+
+Install `/etc/systemd/system/cetra.service` (keep `TimeoutStopSec=60` for clean WAL flush):
+
+```ini
+[Unit]
+Description=cetra LLM observability server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=cetra
+Group=cetra
+StateDirectory=cetra
+StateDirectoryMode=0700
+EnvironmentFile=/etc/cetra/cetra.env
+ExecStart=/usr/local/bin/cetra serve
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cetra
+```
+
+</TabItem>
+<TabItem label="Docker Compose">
+
+Multi-arch images (`ghcr.io/cetra-ai/cetra`) run non-root as **`65532:65532`** with `CETRA_DATA_DIR=/data` and a built-in `cetra health` check. Use the manifests in `deploy/compose/`:
+
+```bash
+cd deploy/compose
+cp cetra.env.example cetra.env
+# Set CETRA_PUBLIC_URL, CETRA_TRUSTED_PROXIES, etc. (leave unused vars commented out)
+docker compose up -d
+```
+
+With the bundled local Garage S3 overlay:
+
+```bash
+cp .env.example .env
+# Fill GARAGE_* secrets in .env
+docker compose -f compose.yaml -f compose.s3.yaml up -d
+```
+
+For host bind mounts instead of a named volume, `chown -R 65532:65532 /path/to/data`.
+
+</TabItem>
+<TabItem label="Kubernetes (Helm)">
+
+Install from `oci://ghcr.io/cetra-ai/charts/cetra` (source in `deploy/helm/cetra/`):
+
+```bash
+helm upgrade --install cetra oci://ghcr.io/cetra-ai/charts/cetra \
+  --namespace cetra --create-namespace \
+  --set publicUrl=https://cetra.example.com \
+  --set ingress.enabled=true \
+  --set ingress.host=cetra.example.com \
+  --set persistence.size=50Gi
+```
+
+- Runs as a single-replica `StatefulSet` (`65532:65532`, read-only rootfs, `enableServiceLinks: false`, 60 s graceful termination, `ReadWriteOnce` PVC with `Retain` policy, `/healthz` + `/readyz` probes).
+- Pass secrets via `secret.existingSecret`, TOML overrides under `config.*`, and set `metrics.enabled=true` for pod-scraped Prometheus on `:9464`.
+- The optional `Ingress` routes `:8080` only — send OTLP/gRPC (`:4317`) to the cluster `Service` or a dedicated HTTP/2 ingress.
+
+</TabItem>
+</Tabs>
+
+## First-start bootstrap
+
+On an empty data directory, choose either interactive browser setup or headless env-var bootstrap:
+
+- **Interactive:** open the one-time setup URL logged at startup (`https://cetra.example.com/setup?token=…`) to create the first admin, org, project, and API key.
+- **Headless (CI / Terraform / Helm):** set all four required variables before first start (ignored once `users` is non-empty):
+
+```bash
+CETRA_INIT_ADMIN_EMAIL=admin@example.com
+CETRA_INIT_ADMIN_PASSWORD='<strong-password-10-to-128-chars>'
+CETRA_INIT_ORG=acme
+CETRA_INIT_PROJECT=production
+# Optional deterministic keys (sk-cetra- + 32 alphanumeric chars)
+CETRA_INIT_SECRET_KEY=sk-cetra-...
+CETRA_INIT_READ_KEY=sk-cetra-...
+```
+
+## Next steps
+
+- [Configure](/docs/self-hosting/configure/) — reverse proxy, HTTPS, OAuth/OIDC, SMTP, and S3 object storage.
+- [Operate](/docs/self-hosting/operate/) — backups, upgrades, monitoring, and host sizing.
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — network hardening, encryption, and telemetry opt-out.

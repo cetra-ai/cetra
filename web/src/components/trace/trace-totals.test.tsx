@@ -11,6 +11,7 @@ function renderLine(props: {
   list?: Totals;
   listStatus?: "pending" | "error" | "success";
   loaded?: number;
+  searchMs?: number;
 }): HTMLElement {
   render(
     <TraceTotalsLine
@@ -18,6 +19,7 @@ function renderLine(props: {
       list={props.list}
       listStatus={props.listStatus ?? "success"}
       loaded={props.loaded}
+      searchMs={props.searchMs}
     />,
   );
   return screen.getByRole("region", { name: "Totals" });
@@ -93,4 +95,12 @@ it("renders loaded outside the Totals region in the outer bar", () => {
   const loaded = screen.getByText("25 loaded");
   expect(loaded).toBeInTheDocument();
   expect(totals).not.toContainElement(loaded);
+});
+
+it("adds the search time after the totals", () => {
+  const totals = renderLine({
+    list: { traceCount: 115, errorTraceCount: 0, costTotal: 0.74 },
+    searchMs: 19,
+  });
+  expect(totals.textContent).toBe("115 traces · 0 errors · $0.74 · 19 ms");
 });

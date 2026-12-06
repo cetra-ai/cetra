@@ -53,20 +53,14 @@ cetra.flush()
   </TabItem>
   <TabItem label="TypeScript">
 
-{/* untested: the imports of the example below */}
+{/* untested: calls Volcengine Ark and needs ARK_API_KEY */}
 ```ts
 import { init } from "@cetra-ai/sdk";
 import { openai } from "@cetra-ai/sdk/openai";
 import OpenAI from "openai";
-```
 
-{/* example:integration-openai */}
-```ts
 init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
-```
 
-{/* untested: calls Volcengine Ark and needs ARK_API_KEY */}
-```ts
 const client = new OpenAI({ baseURL: "https://ark.cn-beijing.volces.com/api/v3", apiKey: process.env.ARK_API_KEY });
 await client.chat.completions.create({
   model: "<ENDPOINT_ID>",
@@ -84,15 +78,13 @@ await client.chat.completions.create({
 - Cost comes from the built-in prices for model names, not endpoint ids.
 - With `cetra.init(instrument=["openai"])`, the endpoint host is in `server.address`, and cetra names the provider from it.
 
-## Limits
+## Notes
 
 - Model ids come from your Ark console.
-- No spans of Volcengine Ark are captured in the repository. cetra maps the host `ark.cn-beijing.volces.com` to the provider `volcengine`.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

@@ -152,7 +152,7 @@ Copy here is **direction**, not final wording; M2 drafts it and reviews it with 
 7. **Integrations.** A logo grid of frameworks and SDKs, each linking to its docs page; "and anything that speaks OpenTelemetry".
 8. **Your data, your rules.** Self-host by default, no telemetry (to confirm in the code before stating it), retention and GDPR deletion, open Parquet files. Links to Security.
 9. **Cloud or self-hosted.** Two cards, the audience routing. **Cloud:** start free, plans from $30. **Self-hosted:** free with no limits, licence key for SSO and audit, "talk to us". Links to Pricing and Self-hosting.
-10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
+10. **How cetra compares.** Off since 2026-11-26 with the compare pages (the user); the benchmark table that replaced it (`home/HomeCompare.astro`) was removed on 2026-12-04 (the user), and the numbers stay on the Speed band and `/benchmarks/`; `home/Compare.astro` stays for when they return. A short honest table (setup, services to run, self-host limits, SQL access, OTel) linking to `/compare/`. This is the light paper band.
 11. **FAQ.** The objections from `positioning.md` §7, as plain questions: "Will one machine handle my traffic?", "Is this a toy?", "What if the project disappears?", "Cloud or self-host?".
 12. **Closing call to action.** "Start free" and the install command, repeated (§9.11).
 13. **Footer.**
@@ -348,6 +348,8 @@ Rules for these pictures:
 
 Answers of 2026-11-25 on what the UI can't show yet (the user): the playground compares prompt versions side by side, an `issue_occurrences` alert rule gets a chart, and the trace list gets a total of the selected or filtered rows; the "App UI changes on main" session builds the three, and the pictures that need them wait for them on main. The coding Evaluate picture shows the online rule page of the `tests_pass` check with its hourly pass-rate line (no daily chart). Planner's choices, not objected to: the issue pictures show the kind through the source's name ("Topics", "Errors", "Bad scores") and counts, not percentages; the voice judge picture is the evaluator's Configuration tab with a test result on one call; the coding cost rule's step happens within the chart's last 24 hours; the assistant's actions are the Filter card's "Open in traces" and the Dashboard card's "Open in dashboard editor"; the hero pictures stay as they are.
 
+On 2026-12-04 (the user), the Explore chapter's live preview gained three example tabs like the Trace chapter's: Ask (the assistant), SQL (the console running the same question and showing the numbers the assistant quotes) and Search (a full-text search for "password" over the week's traces, with the matches marked and the search time in the footer), so every chip of the chapter has a picture.
+
 Answers of 2026-11-25, evening (the user, after the M19 retake; D-W-27): the Explore, Issues, Prompts and Alert pictures looked too much alike across the stories. These chapters now show **one picture shared by every story**, without the story picker; Trace and Evaluate keep a picture per story. The table above stays as the record of the per-story pictures; for the shared chapters it is replaced by:
 - **Issues:** a new bad-score issue in the support project, "Answer contradicts its sources", generic across the agent kinds: five examples from a refund policy, a price, a booking, an invoice total and a test log, and occurrences on every day of the 14-day chart.
 - **Prompts:** the support picture (support-reply v2 and v3 side by side).
@@ -356,7 +358,7 @@ Answers of 2026-11-25, evening (the user, after the M19 retake; D-W-27): the Exp
 
 Answers of 2026-11-26 (the user, after the shared pictures; D-W-27, D-W-28):
 - **Evaluate** is shared too: the extraction picture (extract-invoice v3 against v4 on 300 invoices), so only Hero and Trace keep a picture per story.
-- **Pictures at their own size.** A picture is never scaled down: each shot is taken at most as wide as the column it sits in (736 CSS px beside the text at the 1,200 px container), so its text is the hero's size. The Prompts playground can't fit that column, so its chapter puts the text above a full-width picture.
+- **Pictures at their own size.** A picture is never scaled down: each shot is taken at most as wide as the column it sits in (736 CSS px beside the text at the 1,200 px container), so its text is the hero's size. The Prompts playground can't fit that column, so its chapter puts the text above a full-width picture; so does the Alerts chapter, whose rules table needs the width for its conditions and trends (the user, 2026-12-04).
 - **No jump on a story switch, no fixed frame.** A story chapter's pictures share one grid cell and the hidden ones keep their box, so the cell is as tall as the tallest and each frame fits its own picture. The coding transcript, much taller than the others, scrolls in a frame as tall as the tallest other picture and opens at its first patch.
 
 ### Milestones

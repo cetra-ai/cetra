@@ -18,6 +18,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { COMPLETION_TIMEOUT_MAX_S, COMPLETION_TIMEOUT_MIN_S } from "@/lib/completion-timeout";
 import { removeProjectReads } from "@/lib/deletions";
+import { useProjectRename } from "@/lib/project-rename";
 import { atLeast } from "@/lib/roles";
 
 export const Route = createFileRoute("/$org/$project/settings/general")({
@@ -27,87 +28,56 @@ export const Route = createFileRoute("/$org/$project/settings/general")({
 const REASON = "Only project admins can change these settings";
 const RETENTION_MAX_DAYS = 36500;
 
-/** Name of the project: the only field this card saves. */
+/** Name and, while it can change, slug of the project (D-FR-6). */
 function ProjectNameCard() {
-  const { org, project, ref, data } = useProject();
+  const { data } = useProject();
   const canEdit = atLeast(data.role, "admin");
-  const queryClient = useQueryClient();
-  const mutation = $api.useMutation("patch", "/api/v1/projects/{project}");
-  const [name, setName] = useState(data.name);
-  const [touched, setTouched] = useState(false);
-  const [serverError, setServerError] = useState<string | undefined>();
-  const [error, setError] = useState<string | undefined>();
-  const [saved, setSaved] = useState(false);
-
-  const trimmed = name.trim();
-  const clientError = trimmed.length === 0 ? "Enter a name." : undefined;
-  const dirty = trimmed !== data.name;
-
-  function onSubmit() {
-    setSaved(false);
-    setError(undefined);
-    setServerError(undefined);
-    mutation.reset();
-    if (clientError !== undefined) {
-      setTouched(true);
-      return;
-    }
-    mutation.mutate(
-      { params: { path: { project: ref } }, body: { name: trimmed } },
-      {
-        onSuccess: () => {
-          setSaved(true);
-          void queryClient.invalidateQueries({ queryKey: projectQuery(org, project).queryKey });
-          void queryClient.invalidateQueries({ queryKey: projectListOptions(org).queryKey });
-        },
-        onError: (caught) => {
-          const message = fieldErrors(caught).name;
-          if (message !== undefined) {
-            setServerError(message);
-            return;
-          }
-          if (problemOf(caught)?.status === 403) {
-            setError("Only project admins can change these settings.");
-            return;
-          }
-          setError(problemMessage(caught, "Could not save the project."));
-        },
-      },
-    );
-  }
+  const rename = useProjectRename({
+    slugChangeable: data.slug_changeable === true,
+    target: "/$org/$project/settings/general",
+  });
 
   return (
     <SettingsFormCard
       title="Project"
-      dirty={dirty}
-      invalid={clientError !== undefined}
-      pending={mutation.isPending}
-      saved={saved}
-      error={error}
+      dirty={rename.dirty}
+      invalid={rename.invalid}
+      pending={rename.pending}
+      saved={rename.saved}
+      error={rename.error}
       disabledReason={canEdit ? undefined : REASON}
-      onSubmit={onSubmit}
+      onSubmit={rename.submit}
     >
       <TextField
         id="project-name"
         label="Name"
-        value={name}
+        value={rename.name}
         required
         maxLength={100}
-        error={(touched ? clientError : undefined) ?? serverError}
-        disabled={!canEdit || mutation.isPending}
-        onChange={(value) => {
-          setName(value);
-          setTouched(true);
-          setSaved(false);
-          setServerError(undefined);
-        }}
+        error={rename.nameError}
+        disabled={!canEdit || rename.pending}
+        onChange={rename.setName}
       />
-      <ReadOnlyCodeField
-        id="project-slug"
-        label="Slug"
-        value={data.slug}
-        description="Part of every URL of this project; cannot be changed."
-      />
+      {rename.slugEditable ? (
+        <TextField
+          id="project-slug"
+          label="Slug"
+          value={rename.slug}
+          required
+          maxLength={48}
+          error={rename.slugError}
+          description="Part of every URL of this project. It can change until an API key is created for the project."
+          disabled={!canEdit || rename.pending}
+          onChange={rename.setSlug}
+        />
+      ) : (
+        <ReadOnlyCodeField
+          id="project-slug"
+          label="Slug"
+          value={data.slug}
+          description="Part of every URL of this project. It is fixed once the project has an API key."
+        />
+      )}
     </SettingsFormCard>
   );
 }

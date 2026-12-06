@@ -1,0 +1,36 @@
+---
+title: Navigating the UI
+description: Workspace shortcuts, the command palette, and shareable views in the cetra web UI.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import uiWorkspace from "../../../../assets/screenshots/ui-workspace.png";
+
+<Screenshot src={uiWorkspace} label="Workspace · Support bot" alt="The cetra workspace showing the left navigation sidebar, top breadcrumb bar with ingestion dot and command palette, and the traces list." />
+
+## Worth knowing
+
+- **Shareable views:** filters, search, time range, sort, and columns live in the URL — copy the link to share an exact view, or save it from the top bar.
+- **Live ingestion dot:** the green dot in the top bar lights up when spans arrived in the last 5 minutes. Click it to jump to Traces.
+- **Command palette (`⌘K` / `Ctrl+K`):** switch projects or pages, toggle theme or time zone, or **paste a trace ID (32 hex) or span ID (16 hex)** to jump straight to it.
+- **Side-by-side browsing:** click any row in Traces, Spans, Sessions, or Users to open the detail panel next to the table, then step through items with `j` and `k`.
+
+## Keyboard shortcuts
+
+Press `?` anywhere in the UI for the full list.
+
+| Shortcut | Action | Where |
+|---|---|---|
+| `⌘K` / `Ctrl+K` | Command palette (or paste a trace/span ID) | Anywhere |
+| `⌘I` / `Ctrl+I` | Open or close Ask AI | Project |
+| `?` | Show all keyboard shortcuts | Anywhere |
+| `/` | Focus search | Lists |
+| `f` | Edit filter expression | Lists |
+| `j` / `k` or `↓` / `↑` | Move between rows, spans, or turns | Lists, trace view, sessions |
+| `Enter` / `Esc` | Open row / close panel | Lists |
+| `t` | Cycle **Tree**, **Timeline**, and **Transcript** | Trace view |
+| `0` | Fit timeline to full trace | Trace view |
+| `⌘↵` / `Ctrl+Enter` | Run SQL or submit annotation | SQL, Annotation queues |
+| `g` then a letter | Jump to a page (e.g. `g t` Traces, `g d` Dashboard, `g q` SQL) | Project |
+
+Hover any sidebar item to see its `g <key>` chord.

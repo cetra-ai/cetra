@@ -4,11 +4,8 @@ description: "Trace Claude Agent SDK runs with cetra from Python and TypeScript,
 ---
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
 
 Trace Claude Agent SDK runs with cetra from Python and TypeScript, through Claude Code's OpenTelemetry spans. The SDK runs Claude Code, and Claude Code exports the spans.
-
-<Backing fixtures={["claude_code/bash-tool"]} />
 
 ## Install
 
@@ -67,7 +64,7 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
   </TabItem>
 </Tabs>
 
-Replace `<CETRA_URL>` with your server's URL and `<SK_CETRA_KEY>` with your `sk-cetra-…` key. These variables do not run the hooks of `cetra agents setup`, so a turn that starts this way has no branch from the hook.
+Replace `<CETRA_URL>` with your cetra server URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting) and `<SK_CETRA_KEY>` with your `sk-cetra-…` key. These variables do not run the hooks of `cetra agents setup`, so a turn that starts this way has no branch from the hook.
 
 ## What you get
 
@@ -77,15 +74,12 @@ A turn started by the SDK is one trace, with the shape the [Claude Code](/docs/i
 - each model call as an `llm` span, with the model and its token counts;
 - each tool call as a `tool` span named after the tool.
 
-## Limits
+## Notes
 
-- The captured spans are Claude Code's, recorded from the Claude Code process that the SDK runs.
 - The application's own span (the parent of the Claude Code turn) is whatever your application's tracing produces.
-- Tested with Claude Code 2.1.323. Claude Code's span names and attributes are in beta, and they can change between versions.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

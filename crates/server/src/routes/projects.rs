@@ -24,7 +24,7 @@ use crate::http::error::{self, ApiError};
 use crate::meta::members::project_override;
 use crate::meta::orgs::{self, SlugError};
 use crate::meta::projects::{
-    self, COMPLETION_TIMEOUT_MAX_S, COMPLETION_TIMEOUT_MIN_S, ProjectPatch, ProjectRow,
+    self, COMPLETION_TIMEOUT_MAX_S, COMPLETION_TIMEOUT_MIN_S, ProjectPatch, ProjectRow, SlugChange,
 };
 use crate::meta::usage::genai_log_events;
 
@@ -222,7 +222,23 @@ pub(crate) async fn project_detail(
     project.genai_log_events =
         Some(genai_log_events(state.meta.reader(), access.project.id).await?);
     project.last_ingest_at = state.last_ingest.get(access.project.id);
+    if access.role == Some(Role::Admin) {
+        project.slug_changeable =
+            Some(!projects::project_had_a_key(state.meta.reader(), access.project.id).await?);
+    }
     Ok(project)
+}
+
+/// What the `PATCH` transaction did.
+enum ProjectUpdate {
+    /// The row is gone; nothing was written.
+    Missing,
+    /// Every requested change was written.
+    Updated,
+    /// The slug can no longer change; nothing was written.
+    SlugFixed,
+    /// The slug is taken; nothing was written.
+    SlugTaken,
 }
 
 async fn update_project(
@@ -236,6 +252,13 @@ async fn update_project(
     let name = match body.name {
         None => None,
         Some(name) => Some(trimmed_name(&name)?),
+    };
+    let slug = match body.slug {
+        None => None,
+        Some(slug) => {
+            orgs::validate_project_slug(&slug).map_err(slug_error)?;
+            Some(slug)
+        }
     };
     let retention_days = match body.retention_days {
         None => None,
@@ -257,15 +280,15 @@ async fn update_project(
     let id = access.project.id;
     let role = access.role;
     let now = state.clock.now_ns();
-    state
+    let outcome = state
         .meta
         .write(move |conn| {
             Box::pin(async move {
                 // The old values are read in this write transaction, so each record states the
                 // change this request made. The timeout is stored in `settings`, read as
                 // `project_by_id` reads it.
-                let old: Option<(String, Option<i64>, Option<i64>)> = sqlx::query_as(
-                    "SELECT name, retention_days, \
+                let old: Option<(String, String, Option<i64>, Option<i64>)> = sqlx::query_as(
+                    "SELECT name, slug, retention_days, \
                      CAST(CASE WHEN json_valid(settings) AND json_type(settings) = 'object' \
                      THEN json_extract(settings, '$.trace_completion_timeout_s') END AS INTEGER) \
                      FROM projects WHERE id = ?",
@@ -275,8 +298,8 @@ async fn update_project(
                 .await
                 .map_err(crate::meta::MetaError::from)?;
                 // No row: the update would change nothing, so there is nothing to record.
-                let Some((old_name, old_retention, old_timeout)) = old else {
-                    return Ok(());
+                let Some((old_name, old_slug, old_retention, old_timeout)) = old else {
+                    return Ok(ProjectUpdate::Missing);
                 };
                 let old_retention = old_retention.and_then(|days| u32::try_from(days).ok());
                 let old_timeout = old_timeout
@@ -294,6 +317,17 @@ async fn update_project(
                 let timeout_change = timeout
                     .filter(|new| Some(*new) != old_timeout)
                     .map(|new| (old_timeout, Some(new)));
+                // A slug equal to the stored one is skipped, so it is never refused (D-FR-6).
+                let slug_changed = match slug.as_deref() {
+                    Some(new) if new != old_slug => {
+                        match projects::change_project_slug(conn, id, new, now).await? {
+                            SlugChange::Changed => true,
+                            SlugChange::Fixed => return Ok(ProjectUpdate::SlugFixed),
+                            SlugChange::Taken => return Ok(ProjectUpdate::SlugTaken),
+                        }
+                    }
+                    _ => false,
+                };
                 projects::update_project(
                     conn,
                     id,
@@ -310,6 +344,18 @@ async fn update_project(
                         conn,
                         &ctx,
                         Event::new(ProjectAction::Renamed)
+                            .org(org_id)
+                            .project(id)
+                            .target(TargetKind::Project, id),
+                        now,
+                    )
+                    .await?;
+                }
+                if slug_changed {
+                    audit::record(
+                        conn,
+                        &ctx,
+                        Event::new(ProjectAction::SlugChanged)
                             .org(org_id)
                             .project(id)
                             .target(TargetKind::Project, id),
@@ -344,10 +390,15 @@ async fn update_project(
                     )
                     .await?;
                 }
-                Ok(())
+                Ok(ProjectUpdate::Updated)
             })
         })
         .await?;
+    match outcome {
+        ProjectUpdate::SlugFixed => return Err(slug_conflict(SLUG_FIXED, SLUG_FIXED_MESSAGE)),
+        ProjectUpdate::SlugTaken => return Err(slug_conflict("slug taken", "is taken")),
+        ProjectUpdate::Missing | ProjectUpdate::Updated => {}
+    }
     if let Some(Some(days)) = retention_days {
         crate::retention::apply_now(&state, id, days).await;
     }
@@ -359,7 +410,7 @@ async fn update_project(
     Ok(error::Json(json))
 }
 
-fn project_json(project: &ProjectRow, role: Option<Role>) -> Project {
+pub(crate) fn project_json(project: &ProjectRow, role: Option<Role>) -> Project {
     Project {
         id: project.id,
         org_id: project.org_id,
@@ -369,6 +420,7 @@ fn project_json(project: &ProjectRow, role: Option<Role>) -> Project {
         trace_completion_timeout_s: project.completion_timeout_s(),
         genai_log_events: None,
         last_ingest_at: None,
+        slug_changeable: None,
         role: role.map(api_role),
         created_at: project.created_at,
     }
@@ -389,6 +441,10 @@ fn may_manage_retention(state: &AppState, org: OrgId) -> bool {
 }
 
 const RETENTION_PLAN: &str = "data retention management is part of the Pro plan";
+
+/// The `409` detail and field message when the project has had an API key (D-FR-6).
+const SLUG_FIXED: &str = "slug fixed";
+const SLUG_FIXED_MESSAGE: &str = "cannot change once an API key was created for the project";
 
 /// Whether a `PATCH` changes retention to a set value, which needs the entitlement (D177).
 /// Clearing it (`Some(None)`), leaving it alone (`None`) and sending the stored value again
@@ -418,6 +474,18 @@ fn checked_timeout(seconds: u32) -> Result<u32, ApiError> {
 
 fn slug_error(error: SlugError) -> ApiError {
     field_error("slug", &error.to_string())
+}
+
+/// `409` with a `slug` field error (D-FR-6).
+fn slug_conflict(detail: &'static str, message: &str) -> ApiError {
+    ApiError::ConflictWith {
+        detail,
+        errors: vec![FieldError {
+            field: "slug".to_owned(),
+            message: message.to_owned(),
+            position: None,
+        }],
+    }
 }
 
 fn trimmed_name(value: &str) -> Result<String, ApiError> {
@@ -607,25 +675,26 @@ mod tests {
         };
         assert_eq!(create("one").await.status, 201);
 
+        // The org's first project, "Default", counts too (D-FR-1): two projects exist here.
         set_limits(
             &app,
             org.id,
             "2026-01-01T00:00:00Z",
-            &serde_json::json!({"max_projects": 1}),
+            &serde_json::json!({"max_projects": 2}),
         );
         let refused = create("two").await;
         assert_eq!(refused.status, 403);
         assert_eq!(refused.problem().code, ProblemCode::PlanLimit);
         assert_eq!(
             refused.problem().detail.as_deref(),
-            Some("Your plan allows 1 project.")
+            Some("Your plan allows 2 projects.")
         );
 
         set_limits(
             &app,
             org.id,
             "2026-01-01T00:01:00Z",
-            &serde_json::json!({"max_projects": 2}),
+            &serde_json::json!({"max_projects": 3}),
         );
         assert_eq!(create("two").await.status, 201);
     }
@@ -699,9 +768,14 @@ mod tests {
             .send()
             .await;
         let members: Page<Project> = members.json();
-        assert_eq!(members.data.len(), 1);
-        assert_eq!(members.data[0].slug, "support-bot");
-        assert_eq!(members.data[0].role, Some(OrgRole::Member));
+        // The org's first project, "Default", is visible to a member too (D-FR-1).
+        assert_eq!(members.data.len(), 2);
+        let support_bot = members
+            .data
+            .iter()
+            .find(|project| project.slug == "support-bot")
+            .unwrap();
+        assert_eq!(support_bot.role, Some(OrgRole::Member));
 
         let viewers = app
             .request(Method::GET, "/api/v1/orgs/acme/projects")
@@ -709,7 +783,7 @@ mod tests {
             .send()
             .await;
         let viewers: Page<Project> = viewers.json();
-        assert_eq!(viewers.data.len(), 2);
+        assert_eq!(viewers.data.len(), 3);
         assert!(
             viewers
                 .data
@@ -723,7 +797,7 @@ mod tests {
             .send()
             .await;
         let owners: Page<Project> = owners.json();
-        assert_eq!(owners.data.len(), 2);
+        assert_eq!(owners.data.len(), 3);
         assert!(
             owners
                 .data
@@ -1016,10 +1090,12 @@ mod tests {
             .await
             .json();
 
+        // The org's first project was recorded with the org (D-FR-1); this create is the second.
         let rows = audit_rows(&app, "project.created").await;
+        assert_eq!(rows.len(), 2);
         assert_eq!(
-            rows,
-            vec![(Some(created.id.to_string()), serde_json::json!({}))]
+            rows[1],
+            (Some(created.id.to_string()), serde_json::json!({}))
         );
     }
 
@@ -1049,7 +1125,8 @@ mod tests {
         );
         assert_eq!(create("two").await.status, 403);
 
-        assert_eq!(audit_rows(&app, "project.created").await.len(), 1);
+        // The first project (D-FR-1) and "one"; the refused "two" records nothing.
+        assert_eq!(audit_rows(&app, "project.created").await.len(), 2);
     }
 
     #[tokio::test]
@@ -1394,7 +1471,312 @@ mod tests {
             .await;
         assert_eq!(response.status, 200);
         let body: serde_json::Value = response.json();
-        assert_eq!(body["data"].as_array().map(Vec::len), Some(1));
-        assert!(body["data"][0].get("last_ingest_at").is_none());
+        // The org's first project, "Default", is listed too (D-FR-1).
+        assert_eq!(body["data"].as_array().map(Vec::len), Some(2));
+        assert!(
+            body["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|project| project.get("last_ingest_at").is_none())
+        );
+    }
+
+    /// Creates a secret key of `project` with `cookie`; the answer carries `key.id`.
+    async fn make_key(
+        app: &TestApp,
+        cookie: &str,
+        project: &Project,
+        scopes: &[&str],
+    ) -> serde_json::Value {
+        let created = app
+            .request(
+                Method::POST,
+                &format!("/api/v1/projects/{}/api-keys", project.id),
+            )
+            .header(header::COOKIE.as_str(), cookie)
+            .json(&serde_json::json!({ "kind": "secret", "scopes": scopes }))
+            .send()
+            .await;
+        assert_eq!(created.status, 201);
+        created.json()
+    }
+
+    async fn read_project(app: &TestApp, cookie: &str, path: &str) -> serde_json::Value {
+        let response = app
+            .request(Method::GET, path)
+            .header(header::COOKIE.as_str(), cookie)
+            .send()
+            .await;
+        assert_eq!(response.status, 200);
+        response.json()
+    }
+
+    async fn send_patch(
+        app: &TestApp,
+        cookie: &str,
+        path: &str,
+        body: serde_json::Value,
+    ) -> crate::test_support::TestResponse {
+        app.request(Method::PATCH, path)
+            .header(header::COOKIE.as_str(), cookie)
+            .json(&body)
+            .send()
+            .await
+    }
+
+    #[tokio::test]
+    async fn get_project_says_the_slug_can_change_until_a_key_exists() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+        assert_eq!(
+            read_project(&app, &ada, &path).await["slug_changeable"],
+            true
+        );
+
+        let created = make_key(&app, &ada, &project, &["ingest"]).await;
+        assert_eq!(
+            read_project(&app, &ada, &path).await["slug_changeable"],
+            false
+        );
+
+        let key_id = created["key"]["id"].as_str().unwrap();
+        let revoked = app
+            .request(Method::DELETE, &format!("{path}/api-keys/{key_id}"))
+            .header(header::COOKIE.as_str(), &ada)
+            .send()
+            .await;
+        assert!(revoked.status.is_success());
+        assert_eq!(
+            read_project(&app, &ada, &path).await["slug_changeable"],
+            false
+        );
+    }
+
+    #[tokio::test]
+    async fn slug_changeable_is_only_on_an_admin_read() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let (member_id, member) = signed_in(&app, "member@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        add_member(&app, project.org_id, member_id, OrgRole::Member).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        assert!(
+            read_project(&app, &member, &path)
+                .await
+                .get("slug_changeable")
+                .is_none()
+        );
+
+        let listed: serde_json::Value = app
+            .request(Method::GET, "/api/v1/orgs/acme/projects")
+            .header(header::COOKIE.as_str(), &ada)
+            .send()
+            .await
+            .json();
+        assert!(listed["data"][0].get("slug_changeable").is_none());
+
+        let created = make_key(&app, &ada, &project, &["read"]).await;
+        let secret = created["secret"].as_str().unwrap().to_owned();
+        let by_key = app
+            .request(Method::GET, &path)
+            .header(header::AUTHORIZATION.as_str(), &format!("Bearer {secret}"))
+            .send()
+            .await;
+        assert_eq!(by_key.status, 200);
+        assert!(
+            by_key
+                .json::<serde_json::Value>()
+                .get("slug_changeable")
+                .is_none()
+        );
+
+        let patched: serde_json::Value =
+            send_patch(&app, &ada, &path, serde_json::json!({ "name": "Bot" }))
+                .await
+                .json();
+        assert!(patched.get("slug_changeable").is_none());
+    }
+
+    #[tokio::test]
+    async fn patch_changes_the_slug_and_records_it() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        let patched = send_patch(&app, &ada, &path, serde_json::json!({ "slug": "bot" })).await;
+        assert_eq!(patched.status, 200);
+        assert_eq!(patched.json::<Project>().slug, "bot");
+        let fetched = read_project(&app, &ada, "/api/v1/projects/acme%2Fbot").await;
+        assert_eq!(fetched["id"], project.id.to_string());
+        let old = app
+            .request(Method::GET, "/api/v1/projects/acme%2Fsupport-bot")
+            .header(header::COOKIE.as_str(), &ada)
+            .send()
+            .await;
+        assert_eq!(old.status, 404);
+
+        assert_eq!(
+            audit_rows(&app, "project.slug_changed").await,
+            vec![(Some(project.id.to_string()), serde_json::json!({}))]
+        );
+        assert!(audit_rows(&app, "project.renamed").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn patch_changes_the_name_and_slug_together() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        let patched = send_patch(
+            &app,
+            &ada,
+            &path,
+            serde_json::json!({ "name": "Bot", "slug": "bot" }),
+        )
+        .await;
+        assert_eq!(patched.status, 200);
+        let body: Project = patched.json();
+        assert_eq!((body.name.as_str(), body.slug.as_str()), ("Bot", "bot"));
+        assert_eq!(audit_rows(&app, "project.renamed").await.len(), 1);
+        assert_eq!(audit_rows(&app, "project.slug_changed").await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn patch_refuses_a_slug_once_a_key_was_created() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+        make_key(&app, &ada, &project, &["ingest"]).await;
+
+        let refused = send_patch(
+            &app,
+            &ada,
+            &path,
+            serde_json::json!({ "slug": "bot", "name": "Other" }),
+        )
+        .await;
+        assert_eq!(refused.status, 409);
+        let problem = refused.problem();
+        assert_eq!(problem.code, ProblemCode::Conflict);
+        assert_eq!(problem.detail.as_deref(), Some("slug fixed"));
+        assert_eq!(problem.errors[0].field, "slug");
+
+        let fetched = read_project(&app, &ada, &path).await;
+        assert_eq!(fetched["name"], "Support bot");
+        assert_eq!(fetched["slug"], "support-bot");
+        assert!(audit_rows(&app, "project.renamed").await.is_empty());
+        assert!(audit_rows(&app, "project.slug_changed").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn patch_refuses_a_taken_slug() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+        let other = app
+            .request(Method::POST, "/api/v1/orgs/acme/projects")
+            .header(header::COOKIE.as_str(), &ada)
+            .json(&serde_json::json!({ "name": "Playground", "slug": "playground" }))
+            .send()
+            .await;
+        assert_eq!(other.status, 201);
+
+        let refused = send_patch(
+            &app,
+            &ada,
+            &path,
+            serde_json::json!({ "slug": "playground", "trace_completion_timeout_s": 120 }),
+        )
+        .await;
+        assert_eq!(refused.status, 409);
+        let problem = refused.problem();
+        assert_eq!(problem.detail.as_deref(), Some("slug taken"));
+        assert_eq!(problem.errors[0].field, "slug");
+
+        let fetched = read_project(&app, &ada, &path).await;
+        assert_eq!(fetched["trace_completion_timeout_s"], 60);
+        assert_eq!(fetched["slug"], "support-bot");
+        assert!(audit_rows(&app, "project.slug_changed").await.is_empty());
+        assert!(
+            audit_rows(&app, "project.completion_timeout_changed")
+                .await
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn patch_accepts_the_current_slug_after_a_key() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+        make_key(&app, &ada, &project, &["ingest"]).await;
+
+        let patched = send_patch(
+            &app,
+            &ada,
+            &path,
+            serde_json::json!({ "slug": "support-bot", "name": "Renamed" }),
+        )
+        .await;
+        assert_eq!(patched.status, 200);
+        assert_eq!(patched.json::<Project>().name, "Renamed");
+        assert!(audit_rows(&app, "project.slug_changed").await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn patch_validates_the_slug() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        for slug in ["settings", "A", "-bot"] {
+            let refused = send_patch(&app, &ada, &path, serde_json::json!({ "slug": slug })).await;
+            assert_eq!(refused.status, 400, "slug {slug:?}");
+            assert_eq!(refused.problem().errors[0].field, "slug", "slug {slug:?}");
+        }
+        assert_eq!(read_project(&app, &ada, &path).await["slug"], "support-bot");
+    }
+
+    #[tokio::test]
+    async fn a_member_cannot_change_the_slug() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let (member_id, member) = signed_in(&app, "member@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        add_member(&app, project.org_id, member_id, OrgRole::Member).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        let refused = send_patch(&app, &member, &path, serde_json::json!({ "slug": "bot" })).await;
+        assert_eq!(refused.status, 403);
+        assert_eq!(read_project(&app, &ada, &path).await["slug"], "support-bot");
+    }
+
+    #[tokio::test]
+    async fn a_name_change_never_derives_a_slug() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let project = support_bot(&app, &ada).await;
+        let path = format!("/api/v1/projects/{}", project.id);
+
+        let patched = send_patch(
+            &app,
+            &ada,
+            &path,
+            serde_json::json!({ "name": "Totally new" }),
+        )
+        .await;
+        assert_eq!(patched.status, 200);
+        assert_eq!(read_project(&app, &ada, &path).await["slug"], "support-bot");
     }
 }

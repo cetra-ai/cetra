@@ -5,6 +5,7 @@ import { expect, it } from "vitest";
 import { NO_SIGN_IN_METHOD } from "@/components/auth/messages";
 import { ONBOARDING_POLL_MS, setOnboardingPollMs } from "@/components/onboarding/poll";
 import { WAITING_LINE } from "@/components/onboarding/snippets";
+import { readWaitingProject } from "@/lib/waiting-project";
 import { server } from "@/mocks/node";
 import { problemResponse } from "@/test/problem";
 import { renderApp } from "@/test/render";
@@ -105,6 +106,9 @@ it("creates the admin, the org and the project, then shows the key", async () =>
   expect(screen.getByLabelText("Secret key")).toHaveValue(
     "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0",
   );
+  expect(screen.getByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
+  expect(screen.getByText(/--project acme\/support-bot/)).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   expect(screen.getByRole("link", { name: "Go to project" })).toHaveAttribute(
     "href",
     "/acme/support-bot/traces",
@@ -345,6 +349,32 @@ it("links to sign in only when the server is already set up", async () => {
     "The setup token is wrong. Copy the full link from the server log again.",
   );
   expect(screen.queryByRole("link", { name: "Sign in" })).toBeNull();
+});
+
+it("remembers the new project as the waiting project", async () => {
+  needsSetup();
+  setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
+  server.use(
+    http.get("/api/v1/projects/:project/traces", () =>
+      HttpResponse.json({ data: [], next_cursor: null }),
+    ),
+  );
+  const { user } = await renderApp("/setup?token=tok123");
+  await fillForm(user);
+  await submit(user);
+  expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
+  expect(readWaitingProject(setupResponse.user.id)?.projectId).toBe(setupResponse.project.id);
+});
+
+it("clears the waiting project when the first trace is received", async () => {
+  needsSetup();
+  setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
+  server.use(http.get("/api/v1/projects/:project/traces", () => HttpResponse.json(tracesFixture)));
+  const { user } = await renderApp("/setup?token=tok123");
+  await fillForm(user);
+  await submit(user);
+  expect(await screen.findByText("First trace received")).toBeInTheDocument();
+  expect(readWaitingProject(setupResponse.user.id)).toBeUndefined();
 });
 
 it("shows no password form when passwords are off", async () => {

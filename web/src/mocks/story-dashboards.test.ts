@@ -110,6 +110,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     voiceLatency: "01900000-0000-7000-8000-000000570403",
     invoiceExtraction: "01900000-0000-7000-8000-000000570404",
     codingAgents: "01900000-0000-7000-8000-000000570405",
+    productionCost: "01900000-0000-7000-8000-000000570406",
   });
   const dashboards = storyDashboards();
   expect(dashboards.map((dashboard) => dashboard.id)).toEqual([
@@ -118,14 +119,16 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "01900000-0000-7000-8000-000000570403",
     "01900000-0000-7000-8000-000000570404",
     "01900000-0000-7000-8000-000000570405",
+    "01900000-0000-7000-8000-000000570406",
   ]);
-  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(5);
+  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(6);
   expect(dashboards.map((dashboard) => dashboard.name)).toEqual([
     "Prompt quality by version",
     "Code agent health",
     "Voice latency",
     "Invoice extraction",
     "Coding agents",
+    "Production & cost",
   ]);
   expect(dashboards.map((dashboard) => dashboard.definition.widgets.map((w) => w.title))).toEqual([
     [
@@ -138,6 +141,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     ["p95 reply time", "Reply time by day", "Calls over 3 s", "Calls per day"],
     ["Invoices per day", "Schema check failures", "Cost per invoice", "Invoices by model"],
     ["Cost by repository", "Cost by coding agent", "Cost per repository"],
+    ["Cost by feature", "Cost by model", "LLM latency (p50 vs p95)", "Correctness score"],
   ]);
   for (const dashboard of dashboards) {
     for (const widget of dashboard.definition.widgets) {
@@ -328,6 +332,33 @@ it("the coding agents dashboard's cost by repository sums each repository's cost
     const repository = trace.metadata?.repository;
     if (repository !== undefined) {
       expected.set(repository, (expected.get(repository) ?? 0) + (trace.cost_total ?? 0));
+    }
+  }
+  expect(body.rows.map((row) => row.group)).toEqual(
+    [...expected.entries()].sort((left, right) => right[1] - left[1]).map(([name]) => name),
+  );
+  for (const row of body.rows) {
+    expect(row.values[0]).toBeCloseTo(expected.get(row.group ?? "") ?? Number.NaN, 6);
+  }
+});
+
+it("the support dashboard's cost by feature sums each feature's cost from trace metadata", async () => {
+  const support = datasetOf("support", 5000);
+  server.use(...largeHandlers(support));
+  const byFeature = storyDashboard(STORY_DASHBOARD_IDS.productionCost).definition.widgets.find(
+    (widget) => widget.id === "cost-by-feature",
+  );
+  if (byFeature === undefined) {
+    throw new Error("no cost-by-feature widget");
+  }
+  const answer = await ask(byFeature, "total");
+  expect(answer.status).toBe(200);
+  const body = answer.json as { rows: { group?: string; values: number[] }[] };
+  const expected = new Map<string, number>();
+  for (const trace of inRangeTraces(support)) {
+    const feature = trace.metadata?.feature;
+    if (feature !== undefined) {
+      expected.set(feature, (expected.get(feature) ?? 0) + (trace.cost_total ?? 0));
     }
   }
   expect(body.rows.map((row) => row.group)).toEqual(

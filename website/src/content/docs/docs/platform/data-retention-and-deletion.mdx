@@ -1,0 +1,64 @@
+---
+title: Data retention & deletion
+description: Configure project retention windows, run bulk or filtered trace deletions, and handle GDPR end-user erasure across traces, scores, datasets, and queues.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import platformDataDeletion from "../../../../assets/screenshots/platform-data-deletion.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+
+Manage disk usage, clean up staging runs, or fulfill GDPR right-to-erasure requests directly from the UI or API without offline maintenance.
+
+## Project retention
+
+Set automatic expiration under **Project Settings → General → Data retention** (project `admin`, `1` to `36,500` days; default keeps data forever):
+
+- **How expiration works:** hourly sweeps drop whole UTC daily partitions (`spans`, `traces`, `scores`) plus expired annotation queue items; orphaned media blobs are reclaimed by daily media GC. Datasets, prompts, evaluators, and dashboards are never expired by project retention.
+- **cetra Cloud:** plans define a `data_access_days` visibility window (see [Plans & licence](/docs/platform/plans-and-licence/)). Data older than the window is hidden from reads and kept for an extra 30-day buffer before physical deletion so plan changes don't destroy data abruptly.
+
+## Targeted trace deletion
+
+Deletions run asynchronously, hide matching rows from all reads (Traces, Spans, Sessions, Users, Dashboards, SQL, MCP, exports) immediately via tombstones, and physically rewrite affected columnar files in the background.
+
+<Screenshot
+  src={platformDataDeletion}
+  label="Settings · Data"
+  alt="Project Data settings showing the Delete end-user data form and Deletion history table with user, filter, and trace ID deletion requests and their statuses."
+/>
+
+Submit deletions in the UI or via `POST /api/v1/projects/{project}/deletions` (track progress in **Project Settings → Data**):
+
+| Kind | Where in UI | Scope | Who can run it |
+|---|---|---|---|
+| `trace_ids` | Trace detail **Delete** | 1–1,000 trace IDs | Project `admin` (session/PAT) or `write` `sk` key |
+| `filter` | Traces `⋯` → **Delete matching…** | Filter DSL + search + time range (up to 100,000 traces) | Project `admin` (session or `read, write` PAT) |
+| `user` | User page or **Settings → Data** | All data for one `user_id` | Project `admin` (session or `read, write` PAT) |
+
+## GDPR end-user erasure
+
+Submitting a `user` deletion cascades across every store that holds copies of that user's data: spans and traces, linked evaluation/judge traces, scores (trace, user, and session), unreferenced media blobs, all versions of dataset items sourced from those traces, referencing experiment items, annotation queue items, evaluation jobs, issue candidates, and coding-agent contexts.
+
+<Aside type="caution">
+  **Deletions are irreversible.** The deletion record itself is retained permanently as a compliance audit trail (`deletion.requested` / `deletion.applied`).
+</Aside>
+
+### Re-applying deletions after a backup restore
+
+If you restore a self-hosted backup taken *before* a deletion ran, stop `cetra serve` and re-apply all deletions recorded since that backup before serving traffic:
+
+```bash
+cetra admin reapply-deletions --from /path/to/previous-data-dir
+```
+
+<details>
+<summary>Physical erasure SLA & dropping projects/orgs</summary>
+
+- **Physical erasure timing:** columnar files containing deleted rows are rewritten within `storage.deletion.max_delay` (default **24 hours**, configurable `1h`–`30d`) and obsolete files purged after `storage.gc.grace` (default **5 minutes**), triggering immediate media GC.
+- **Drop project / org:** org Admins/Owners can delete a project (`DELETE /api/v1/projects/{project}?confirm=<slug>`, browser session); org Owners can delete an organization (`DELETE /api/v1/orgs/{org}?confirm=<slug>`). Both hide immediately and clean up storage asynchronously.
+
+</details>
+
+## Next steps
+
+- [Sessions & users](/docs/tracing/sessions-and-users/) — choose opaque `user_id` identifiers for clean GDPR erasure.
+- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — keep PII out of storage in the first place.

@@ -46,6 +46,7 @@ import onlineRulePreviewDocument from "../../../fixtures/api/static/online-rule-
 import onlineRuleResumedDocument from "../../../fixtures/api/static/online-rule-resumed.json";
 import orgDocument from "../../../fixtures/api/static/org.json";
 import orgAuditStreamDocument from "../../../fixtures/api/static/org-audit-stream.json";
+import orgCreatedDocument from "../../../fixtures/api/static/org-created.json";
 import orgMembersDocument from "../../../fixtures/api/static/org-members.json";
 import orgModelPricesDocument from "../../../fixtures/api/static/org-model-prices.json";
 import orgScimDocument from "../../../fixtures/api/static/org-scim.json";
@@ -58,6 +59,7 @@ import scimTokenCreatedDocument from "../../../fixtures/api/static/scim-token-cr
 import scoreDefinitionDocument from "../../../fixtures/api/static/score-definition.json";
 import setupResponseDocument from "../../../fixtures/api/static/setup-response.json";
 import signupResponseDocument from "../../../fixtures/api/static/signup-response.json";
+import { switchAlertRule } from "./alert-rule-switches";
 
 /**
  * Stateless write answers for the dev server's browser worker (D-L-10). They
@@ -672,7 +674,14 @@ const RESPONSES: Record<string, Respond> = {
 
   post_org: ({ body }) =>
     HttpResponse.json(
-      { ...orgDocument, name: trimmed(body.name) ?? orgDocument.name },
+      {
+        ...orgCreatedDocument,
+        name: trimmed(body.name) ?? orgCreatedDocument.name,
+        project: {
+          ...projectDocument,
+          name: trimmed(body.project_name) ?? projectDocument.name,
+        },
+      },
       { status: 201 },
     ),
   patch_org: ({ body }) =>
@@ -968,6 +977,9 @@ const RESPONSES: Record<string, Respond> = {
     );
   },
   update_alert_rule: ({ body, params }) => {
+    if (params.id !== undefined) {
+      switchAlertRule(params.id, body.enabled);
+    }
     const rule =
       alertRulesDocument.data.find((row) => row.id === params.id) ??
       alertRulesDocument.data.find(() => true);

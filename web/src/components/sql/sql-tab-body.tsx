@@ -52,6 +52,7 @@ export function SqlTabBody({
   onSavedView,
   onClearedView,
   onRunningChange,
+  autorun = false,
 }: {
   tab: SqlTab;
   /** Only the active tab is shown; the others stay mounted. */
@@ -73,6 +74,8 @@ export function SqlTabBody({
   onClearedView: () => void;
   /** The tab's query starts or stops running. */
   onRunningChange: (tabId: string, running: boolean) => void;
+  /** Runs the tab's query once when it mounts (an embed's `autorun`). */
+  autorun?: boolean;
 }) {
   const { ref, data } = useProject();
   const draft: SqlDraft = tab.draft;
@@ -111,6 +114,21 @@ export function SqlTabBody({
     },
     [],
   );
+
+  // An embed's `autorun` runs the opening query once. It starts after the mount settles: a
+  // development double mount aborts a request started by the first mount.
+  const autoRan = useRef(false);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs once, when the tab first mounts with `autorun`
+  useEffect(() => {
+    if (!autorun || autoRan.current) {
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      autoRan.current = true;
+      execute(draft.query);
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [autorun]);
 
   /** Loads an example the way the Examples menu does: its text, no parameters. */
   function pickExample(example: SqlExample) {

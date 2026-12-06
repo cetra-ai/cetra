@@ -17,7 +17,7 @@ export const HERO_EMBED_ROUTES = {
     path: "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009",
   },
   coding: {
-    path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=0000000400000009",
+    path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=timeline&span=000000040000000a",
   },
   voice: {
     path: "/acme/voice-desk/traces/a0000000000000000000000000000005?mode=timeline",
@@ -26,6 +26,14 @@ export const HERO_EMBED_ROUTES = {
     path: "/acme/invoice-pipeline/traces/a0000000000000000000000000000006?mode=timeline",
   },
 };
+
+/** The verdicts under the two answers: v2 dodges the question, v3 says what's missing. */
+const PLAYGROUND_VERDICTS = encodeURIComponent(
+  JSON.stringify([
+    "-Misses the scheduling question",
+    "+Says what's missing, offers the workaround",
+  ]),
+);
 
 const PLAYGROUND_VARS = encodeURIComponent(
   JSON.stringify({
@@ -36,11 +44,43 @@ const PLAYGROUND_VARS = encodeURIComponent(
 );
 
 /**
- * Showcase routes keyed by chapter id (matching `PICTURES` in `stories.mjs`).
+ * The query the SQL example runs: the web mock (`PREVIEW_SQL` in web/src/mocks/sql.ts) answers this
+ * text, whitespace collapsed, with the numbers the assistant's answer quotes. Keep the two in step.
+ */
+const EXPLORE_SQL = [
+  "SELECT",
+  "  CASE WHEN release = 'v2.14' THEN 'v2.14' ELSE 'before v2.14' END AS release,",
+  "  count(*) AS answers,",
+  "  round(avg(score('correctness')), 2) AS correctness,",
+  "  round(avg(cost_total), 4) AS cost_per_answer",
+  "FROM traces",
+  "GROUP BY 1",
+  "ORDER BY 1 DESC",
+].join("\n");
+
+/**
+ * The Explore chapter's examples, keyed like `EXPLORE_EXAMPLES` in `stories.mjs`: the assistant, the
+ * SQL console running the same question, and a full-text search.
+ * @type {Record<"ask" | "sql" | "search", EmbedRoute>}
+ */
+export const EXPLORE_EXAMPLE_ROUTES = {
+  ask: {
+    path: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
+  },
+  sql: {
+    path: `/acme/support-bot/sql?range=7d&autorun=1&query=${encodeURIComponent(EXPLORE_SQL)}`,
+  },
+  search: {
+    path: "/acme/support-bot/traces?range=7d&search=password&cols=name,input,output",
+  },
+};
+
+/**
+ * Showcase routes keyed by chapter id (matching `PICTURES` in `stories.mjs`); the Explore chapter's are
+ * `EXPLORE_EXAMPLE_ROUTES`.
  * `trace` varies by active story; the other five chapters are shared across stories.
  * @type {{
  *   trace: Record<"support" | "coding" | "voice" | "extraction", EmbedRoute>,
- *   explore: EmbedRoute,
  *   issues: EmbedRoute,
  *   evaluate: EmbedRoute,
  *   prompts: EmbedRoute,
@@ -53,26 +93,23 @@ export const SHOWCASE_EMBED_ROUTES = {
       path: "/acme/support-bot/sessions/sess-0142?focus=conversation",
     },
     coding: {
-      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=transcript&focus=transcript",
+      path: "/acme/code-agent/traces/a0000000000000000000000000000004?mode=tree&span=0000000400000008&metrics=cost&focus=tree&collapse=000000040000000b&tab=scores",
     },
     voice: {
-      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?span=0000006e00000008&focus=chat",
+      path: "/acme/voice-desk/traces/a000000000000000000000000000006e?mode=timeline&span=0000006e00000008&focus=tree&tab=chat",
     },
     extraction: {
       path: "/acme/invoice-pipeline/traces?filter=tags+%40%3E+%5B%27batch-1119%27%5D&cols=status,input,output&focus=table",
     },
   },
-  explore: {
-    path: "/acme/support-bot/embed/assistant?conversation=01900000-0000-7000-8000-000000570801",
-  },
   issues: {
     path: "/acme/support-bot/issues/01900000-0000-7000-8000-000000570105",
   },
   evaluate: {
-    path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932",
+    path: "/acme/invoice-pipeline/experiments/compare?ids=01900000-0000-7000-8000-000000570931,01900000-0000-7000-8000-000000570932&only=changed",
   },
   prompts: {
-    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1`,
+    path: `/acme/support-bot/playground?prompt=support-reply&version=2&compare=3&vars=${PLAYGROUND_VARS}&autorun=1&layout=runs&verdicts=${PLAYGROUND_VERDICTS}`,
   },
   alert: {
     path: "/acme/support-bot/alerts",
@@ -80,11 +117,11 @@ export const SHOWCASE_EMBED_ROUTES = {
 };
 
 /**
- * Live widget embed for the "See what your coding agents cost." card in AgentEra.
+ * Live widget embed for the "See what every feature costs." card in AgentEra.
  * @type {EmbedRoute}
  */
-export const CODING_COST_EMBED_ROUTE = {
-  path: "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=cost-per-repository",
+export const FEATURE_COST_EMBED_ROUTE = {
+  path: "/acme/support-bot/dashboard/01900000-0000-7000-8000-000000570406?range=7d&widget=cost-by-feature",
 };
 
 /**

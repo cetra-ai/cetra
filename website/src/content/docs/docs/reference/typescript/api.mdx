@@ -1,11 +1,333 @@
 ---
 title: API (TypeScript)
-description: Every export of the cetra TypeScript SDK and its subpath entry points, with signatures.
+description: Every export of @cetra-ai/sdk and its subpath entry points, grouped with functions first and types after.
 ---
 
-Use this page to look up the signature of every export. There is one section per entry point, and each entry links to the guide section that explains it.
+Every exported function, class, error, and type across `@cetra-ai/sdk` and its subpath entry points. Within `@cetra-ai/sdk`, core functions and classes appear first, followed by errors and TypeScript interfaces/types.
 
 ## `@cetra-ai/sdk`
+
+### `init`
+
+{/* untested: signature */}
+```ts
+function init(options?: CetraOptions): void;
+```
+
+Starts the SDK once per process; subsequent calls log one warning and are ignored. See [Configuration](/docs/reference/typescript/#configuration).
+
+### `flush`
+
+{/* untested: signature */}
+```ts
+function flush(): Promise<void>;
+```
+
+Resolves when pending spans and scores have been exported. Call at the end of every serverless invocation. See [Edge runtimes and serverless](/docs/reference/typescript/runtimes/#edge-runtimes-and-serverless).
+
+### `shutdown`
+
+{/* untested: signature */}
+```ts
+function shutdown(): Promise<void>;
+```
+
+Flushes pending data and stops the SDK. See [Edge runtimes and serverless](/docs/reference/typescript/runtimes/#edge-runtimes-and-serverless).
+
+### `observe`
+
+{/* untested: signature */}
+```ts
+function observe<A extends unknown[], R>(fn: (...args: A) => R, options?: ObserveOptions): (...args: A) => R;
+```
+
+Wraps a sync, async, or generator function so each call records one span. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
+
+### `withSpan`
+
+{/* untested: signature */}
+```ts
+function withSpan<T>(name: string, fn: (span: SpanHandle) => T): T;
+function withSpan<T>(name: string, options: SpanOptions, fn: (span: SpanHandle) => T): T;
+```
+
+Runs `fn` inside a manual span. Return values are not captured automatically; use the `SpanHandle` setters instead. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+
+### `withLlmSpan`
+
+{/* untested: signature */}
+```ts
+function withLlmSpan<T>(name: string, options: LlmSpanOptions, fn: (span: LlmSpanHandle) => T): T;
+```
+
+Runs `fn` inside an LLM span carrying GenAI attributes. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+
+### `withContext`
+
+{/* untested: signature */}
+```ts
+function withContext<T>(options: ContextOptions, fn: () => T): T;
+```
+
+Stamps session, user, tags, metadata, and optional prompt onto every span started inside `fn`. See [Context and baggage](/docs/reference/typescript/context/#context-and-baggage).
+
+### `currentTraceId`
+
+{/* untested: signature */}
+```ts
+function currentTraceId(): string | undefined;
+```
+
+Active trace ID as 32 lowercase hex characters, or `undefined` outside a span. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
+
+### `currentSpanId`
+
+{/* untested: signature */}
+```ts
+function currentSpanId(): string | undefined;
+```
+
+Active span ID as 16 lowercase hex characters, or `undefined` outside a span. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
+
+### `score`
+
+{/* untested: signature */}
+```ts
+function score(options: ScoreOptions): string | undefined;
+```
+
+Queues a score for a trace, span, or session and returns its UUIDv7 ID, or `undefined` if not queued. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
+
+### `uuid7`
+
+{/* untested: signature */}
+```ts
+function uuid7(): string;
+```
+
+Generates a new UUIDv7 string, suitable for idempotent `scoreId` values. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
+
+### `getPrompt`
+
+{/* untested: signature */}
+```ts
+function getPrompt(name: string, options?: GetPromptOptions): Promise<Prompt>;
+```
+
+Fetches a prompt by label (default `production`) or version with in-process caching (`cacheTtlS` seconds for labels with stale-while-revalidate; forever for versions) and optional fallback. See [Prompts](/docs/reference/typescript/scores-datasets-experiments/#prompts).
+
+### `aiTelemetry`
+
+{/* untested: signature */}
+```ts
+function aiTelemetry(options?: AiTelemetryOptions): AiTelemetry;
+```
+
+Returns `experimental_telemetry` settings for the Vercel AI SDK bound to cetra's tracer. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
+
+### `evaluate`
+
+{/* untested: signature */}
+```ts
+function evaluate(options: EvaluateOptions): Promise<ExperimentResult>;
+```
+
+Runs a task across every item of a dataset version, runs local scorers, and uploads results. Requires `init()`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+
+### `Client`
+
+{/* untested: signature */}
+```ts
+class Client {
+  constructor(options?: ClientOptions);
+  readonly datasets: Datasets;
+  readonly annotationQueues: AnnotationQueues;
+  readonly prompts: Prompts;
+}
+```
+
+REST client for datasets, prompts, annotation queues, and experiments. Throws `ConfigError` without a key. See [Datasets and experiments](/docs/reference/typescript/scores-datasets-experiments/#datasets-and-experiments).
+
+### `Datasets`
+
+{/* untested: signature */}
+```ts
+class Datasets {
+  create(name: string, options?: { description?: string; inputSchema?: object; expectedSchema?: object }): Promise<Dataset>;
+  get(nameOrId: string, options?: { version?: number }): Promise<Dataset>;
+  list(): Promise<DatasetInfo[]>;
+  delete(nameOrId: string): Promise<void>;
+}
+```
+
+Dataset operations on `client.datasets`. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+
+### `Dataset`
+
+{/* untested: signature */}
+```ts
+class Dataset {
+  readonly id: string;
+  readonly name: string;
+  readonly description: string | undefined;
+  readonly version: number;
+  readonly items: readonly DatasetItem[];
+  addItems(items: readonly NewDatasetItem[]): Promise<Dataset>;
+}
+```
+
+Dataset at one version with its items. `addItems` uploads in batches of 1,000 and resolves to the latest version. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+
+### `AnnotationQueues`
+
+{/* untested: signature */}
+```ts
+class AnnotationQueues {
+  list(): Promise<AnnotationQueue[]>;
+  get(queueId: string): Promise<AnnotationQueue>;
+  create(name: string, options: { target: QueueTarget; definitionIds: readonly string[]; description?: string; instructions?: string }): Promise<AnnotationQueue>;
+  update(queueId: string, options: { version: number; name?: string; description?: string; instructions?: string; definitionIds?: readonly string[] }): Promise<AnnotationQueue>;
+  delete(queueId: string): Promise<void>;
+  addItems(queueId: string, targets: QueueTargets): Promise<AddedQueueItems>;
+  items(queueId: string, options?: { status?: QueueItemStatus }): Promise<AnnotationQueueItem[]>;
+}
+```
+
+Annotation queue operations on `client.annotationQueues`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+
+### `Prompts`
+
+{/* untested: signature */}
+```ts
+class Prompts {
+  get(name: string, options?: { label?: string; version?: number }): Promise<Prompt>;
+  list(): Promise<string[]>;
+  create(input: { name: string; type: "text" | "chat"; template: string | readonly ChatEntry[]; config?: Record<string, unknown>; labels?: readonly string[]; commitMessage?: string; description?: string; tags?: readonly string[] }): Promise<Prompt>;
+  createVersion(name: string, input: { template: string | readonly ChatEntry[]; config?: Record<string, unknown>; labels?: readonly string[]; commitMessage?: string }): Promise<Prompt>;
+  setLabel(name: string, label: string, version: number): Promise<void>;
+}
+```
+
+Uncached prompt registry operations on `client.prompts`. Rejects with `ApiError` on failure. See [Prompts](/docs/reference/typescript/scores-datasets-experiments/#prompts).
+
+### `Prompt`
+
+{/* untested: signature */}
+```ts
+class Prompt {
+  readonly name: string;
+  readonly type: "text" | "chat";
+  readonly template: string | readonly ChatEntry[];
+  readonly version: number | undefined; // undefined for a fallback
+  readonly config: Readonly<Record<string, unknown>>;
+  readonly labels: readonly string[];
+  readonly variables: readonly string[];
+  readonly placeholders: readonly string[];
+  readonly isFallback: boolean;
+  compile(values?: PromptValues): string | readonly ChatMessage[];
+}
+```
+
+Prompt returned by `getPrompt()` or `client.prompts`. `compile()` renders variables/placeholders and links the active span. See [Prompts](/docs/reference/typescript/scores-datasets-experiments/#prompts).
+
+### `ExperimentResult`
+
+{/* untested: signature */}
+```ts
+class ExperimentResult {
+  readonly experimentId: string;
+  readonly experimentName: string;
+  readonly datasetId: string;
+  readonly datasetVersion: number;
+  readonly runs: readonly Run[];
+  readonly scorerErrors: Readonly<Record<string, number>>;
+  readonly errorCount: number;
+  summary(): string;
+  assertMin(name: string, threshold: number): void;
+}
+```
+
+Result resolved by `evaluate()`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+
+### `spanProcessor`
+
+{/* untested: signature */}
+```ts
+function spanProcessor(): SpanProcessor | undefined;
+```
+
+Returns cetra's span processor for custom OpenTelemetry pipelines. See [Existing OpenTelemetry setups](/docs/reference/typescript/opentelemetry/#existing-opentelemetry-setups).
+
+### `tracerProvider`
+
+{/* untested: signature */}
+```ts
+function tracerProvider(): TracerProvider;
+```
+
+Returns the active `TracerProvider`. See [Existing OpenTelemetry setups](/docs/reference/typescript/opentelemetry/#existing-opentelemetry-setups).
+
+### `VERSION`
+
+{/* untested: signature */}
+```ts
+const VERSION: string;
+```
+
+Installed version of `@cetra-ai/sdk`. See [Install](/docs/reference/typescript/#install).
+
+### `ConfigError`
+
+{/* untested: signature */}
+```ts
+class ConfigError extends Error {
+  readonly option: string;
+}
+```
+
+Thrown for missing or invalid configuration. Names the option, never its value. See [Configuration](/docs/reference/typescript/#configuration).
+
+### `ApiError`
+
+{/* untested: signature */}
+```ts
+class ApiError extends Error {
+  readonly status: number;
+  readonly code: string | undefined;
+  readonly detail: string | undefined;
+  readonly errors: readonly { field: string; message: string }[];
+}
+```
+
+Rejected by `Client` and `evaluate()` on server error responses. See [Errors](/docs/reference/typescript/scores-datasets-experiments/#errors).
+
+### `PromptCompileError`
+
+{/* untested: signature */}
+```ts
+class PromptCompileError extends Error {
+  readonly kind: "invalid" | "missing_variable" | "missing_placeholder";
+  readonly variable: string | undefined;
+  readonly reason: string | undefined;
+  readonly line: number | undefined;
+  readonly column: number | undefined;
+  readonly prompt: string | undefined;
+}
+```
+
+Thrown by `Prompt.compile()` for missing variables/placeholders or invalid templates. See [Prompts](/docs/reference/typescript/scores-datasets-experiments/#prompts).
+
+### `PromptNotAvailable`
+
+{/* untested: signature */}
+```ts
+class PromptNotAvailable extends Error {
+  readonly prompt: string;
+  readonly reason: string;
+}
+```
+
+Thrown by `getPrompt()` when no prompt can be fetched, none is cached, and no fallback was given. See [Prompts](/docs/reference/typescript/scores-datasets-experiments/#prompts).
 
 ### `AddedQueueItems`
 
@@ -18,7 +340,7 @@ interface AddedQueueItems {
 }
 ```
 
-The answer of `client.annotationQueues.addItems()`. A target already in the queue counts as `existing`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Result of `client.annotationQueues.addItems()`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `AiTelemetry`
 
@@ -32,7 +354,7 @@ interface AiTelemetry {
 }
 ```
 
-What `aiTelemetry()` returns: the value to pass as `experimental_telemetry`. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
+Return value of `aiTelemetry()`, passed as `experimental_telemetry`. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
 
 ### `AiTelemetryOptions`
 
@@ -47,7 +369,7 @@ interface AiTelemetryOptions {
 }
 ```
 
-The options of `aiTelemetry()`. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
+Options for `aiTelemetry()`. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
 
 ### `AnnotationQueue`
 
@@ -68,7 +390,7 @@ interface AnnotationQueue {
 }
 ```
 
-A queue as the server returns it, with its item counts by status. Pass its `version` to `update()`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Annotation queue metadata and item counts. Pass `version` to `update()`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `AnnotationQueueItem`
 
@@ -93,38 +415,7 @@ interface AnnotationQueueItem {
 }
 ```
 
-One target of a queue, as `client.annotationQueues.items()` returns it. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
-
-### `AnnotationQueues`
-
-{/* untested: signature */}
-```ts
-class AnnotationQueues {
-  list(): Promise<AnnotationQueue[]>;
-  get(queueId: string): Promise<AnnotationQueue>;
-  create(name: string, options: { target: QueueTarget; definitionIds: readonly string[]; description?: string; instructions?: string }): Promise<AnnotationQueue>;
-  update(queueId: string, options: { version: number; name?: string; description?: string; instructions?: string; definitionIds?: readonly string[] }): Promise<AnnotationQueue>;
-  delete(queueId: string): Promise<void>;
-  addItems(queueId: string, targets: QueueTargets): Promise<AddedQueueItems>;
-  items(queueId: string, options?: { status?: QueueItemStatus }): Promise<AnnotationQueueItem[]>;
-}
-```
-
-The annotation queue operations of `client.annotationQueues`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
-
-### `ApiError`
-
-{/* untested: signature */}
-```ts
-class ApiError extends Error {
-  readonly status: number;
-  readonly code: string | undefined;
-  readonly detail: string | undefined;
-  readonly errors: readonly { field: string; message: string }[];
-}
-```
-
-Rejects the calls of `Client` and `evaluate` when the API answers with an error. `errors` holds the field errors of a refused dataset item. See [Errors](/docs/reference/typescript/scores-datasets-experiments/#errors).
+Single target item returned by `client.annotationQueues.items()`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `CetraOptions`
 
@@ -145,7 +436,7 @@ interface CetraOptions {
 }
 ```
 
-The options of `init()`. See [Configuration](/docs/reference/typescript/#configuration).
+Options for `init()`. See [Configuration](/docs/reference/typescript/#configuration).
 
 ### `ChatEntry`
 
@@ -154,7 +445,7 @@ The options of `init()`. See [Configuration](/docs/reference/typescript/#configu
 type ChatEntry = ChatMessage | { type: "placeholder"; name: string };
 ```
 
-One entry of a chat template: a message whose text may hold `{{ name }}` variables, or a placeholder that `compile()` replaces with the messages it is given.
+Entry of a chat prompt template: either a `ChatMessage` or a named placeholder expanded by `compile()`.
 
 ### `ChatMessage`
 
@@ -166,21 +457,7 @@ interface ChatMessage {
 }
 ```
 
-A chat message: its role and its text. A placeholder is filled with a list of these, and `compile()` of a chat prompt returns a list of them.
-
-### `Client`
-
-{/* untested: signature */}
-```ts
-class Client {
-  constructor(options?: ClientOptions);
-  readonly datasets: Datasets;
-  readonly annotationQueues: AnnotationQueues;
-  readonly prompts: Prompts;
-}
-```
-
-The REST client for datasets, prompts, experiments and annotation queues. It reads the key and the base URL the way `init()` does and throws `ConfigError` without a key. `prompts` holds the prompt operations: `get`, `list`, `create`, `createVersion` and `setLabel`. See [Datasets and experiments](/docs/reference/typescript/scores-datasets-experiments/#datasets-and-experiments).
+Single chat message (`role` and `content`), returned by `compile()` on chat prompts.
 
 ### `ClientOptions`
 
@@ -189,22 +466,10 @@ The REST client for datasets, prompts, experiments and annotation queues. It rea
 interface ClientOptions {
   apiKey?: string;
   baseUrl?: string;
-  // plus the `fetch` and `sleep` injection points used by tests
 }
 ```
 
-The options of `new Client()`. See [Datasets and experiments](/docs/reference/typescript/scores-datasets-experiments/#datasets-and-experiments).
-
-### `ConfigError`
-
-{/* untested: signature */}
-```ts
-class ConfigError extends Error {
-  readonly option: string;
-}
-```
-
-Thrown for a missing or invalid configuration value. The message names the option, never its value. See [Configuration](/docs/reference/typescript/#configuration).
+Options for `new Client()`. See [Datasets and experiments](/docs/reference/typescript/scores-datasets-experiments/#datasets-and-experiments).
 
 ### `ContextOptions`
 
@@ -220,23 +485,7 @@ interface ContextOptions {
 }
 ```
 
-The options of `withContext()`. `prompt` stamps the prompt's name and version on every span inside the block. See [Context and baggage](/docs/reference/typescript/context/#context-and-baggage).
-
-### `Dataset`
-
-{/* untested: signature */}
-```ts
-class Dataset {
-  readonly id: string;
-  readonly name: string;
-  readonly description: string | undefined;
-  readonly version: number;
-  readonly items: readonly DatasetItem[];
-  addItems(items: readonly NewDatasetItem[]): Promise<Dataset>;
-}
-```
-
-A dataset at one version, with its items. `addItems` sends the items in batches of 1,000 and resolves to the dataset at its latest version. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+Options for `withContext()`. See [Context and baggage](/docs/reference/typescript/context/#context-and-baggage).
 
 ### `DatasetInfo`
 
@@ -251,7 +500,7 @@ interface DatasetInfo {
 }
 ```
 
-One entry of `client.datasets.list()`: a dataset without its items. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+Dataset summary returned by `client.datasets.list()`. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
 
 ### `DatasetItem`
 
@@ -268,21 +517,7 @@ interface DatasetItem {
 }
 ```
 
-One item of a dataset version, as the server returns it. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
-
-### `Datasets`
-
-{/* untested: signature */}
-```ts
-class Datasets {
-  create(name: string, options?: { description?: string; inputSchema?: object; expectedSchema?: object }): Promise<Dataset>;
-  get(nameOrId: string, options?: { version?: number }): Promise<Dataset>;
-  list(): Promise<DatasetInfo[]>;
-  delete(nameOrId: string): Promise<void>;
-}
-```
-
-The dataset operations of `client.datasets`. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+Single item in a `Dataset` version. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
 
 ### `EvaluateOptions`
 
@@ -302,35 +537,7 @@ interface EvaluateOptions {
 }
 ```
 
-The options of `evaluate()`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
-
-### `ExperimentResult`
-
-{/* untested: signature */}
-```ts
-class ExperimentResult {
-  readonly experimentId: string;
-  readonly experimentName: string;
-  readonly datasetId: string;
-  readonly datasetVersion: number;
-  readonly runs: readonly Run[];
-  readonly scorerErrors: Readonly<Record<string, number>>;
-  readonly errorCount: number;
-  summary(): string;
-  assertMin(name: string, threshold: number): void;
-}
-```
-
-What `evaluate()` resolves to: one `Run` per item and repetition, in item order. `assertMin` throws when a scorer's mean is below the threshold, which gates CI. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
-
-### `getPrompt`
-
-{/* untested: signature */}
-```ts
-function getPrompt(name: string, options?: GetPromptOptions): Promise<Prompt>;
-```
-
-The prompt `name` at its label (default `production`) or at a `version`. It is cached in the process: a version never expires, and a label is fresh for `cacheTtlS` seconds (60 by default), then served stale while one refresh runs. A failed fetch falls back to the stale prompt, then to `fallback`, then rejects with `PromptNotAvailable`. Before `init()`, or with the SDK disabled, it behaves like a failed fetch. Bad arguments reject with `TypeError`.
+Options for `evaluate()`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
 
 ### `GetPromptOptions`
 
@@ -344,7 +551,7 @@ interface GetPromptOptions {
 }
 ```
 
-The options of `getPrompt()`. Pass a `label` or a `version`, not both. The `fallback` is a text template or a list of chat messages, used when no prompt can be fetched and no stale one is cached. `cacheTtlS: 0` turns the label cache off.
+Options for `getPrompt()`. Pass `label` or `version`, not both. Set `cacheTtlS: 0` to disable label caching.
 
 ### `Instrumentation`
 
@@ -357,7 +564,7 @@ interface Instrumentation {
 }
 ```
 
-What `init({ instrument })` accepts: the shape the OpenInference instrumentations have. See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
+Interface accepted by `init({ instrument })`. See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
 
 ### `LlmSpanHandle`
 
@@ -373,7 +580,7 @@ interface LlmSpanHandle extends SpanHandle {
 }
 ```
 
-The handle `withLlmSpan` passes to its body. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+Handle passed to `withLlmSpan()`. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
 
 ### `LlmSpanOptions`
 
@@ -389,7 +596,7 @@ interface LlmSpanOptions {
 }
 ```
 
-The options of `withLlmSpan()`. `provider` and `model` are required non-empty strings. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+Options for `withLlmSpan()`. `provider` and `model` must be non-empty strings. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
 
 ### `NewDatasetItem`
 
@@ -402,7 +609,7 @@ interface NewDatasetItem {
 }
 ```
 
-An item to add with `addItems()`. Any other key throws a `TypeError`. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
+Item input for `dataset.addItems()`. Unknown keys throw `TypeError`. See [Datasets](/docs/reference/typescript/scores-datasets-experiments/#datasets).
 
 ### `ObserveOptions`
 
@@ -417,70 +624,7 @@ interface ObserveOptions {
 }
 ```
 
-The options of `observe()`. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
-
-### `Prompt`
-
-{/* untested: signature */}
-```ts
-class Prompt {
-  readonly name: string;
-  readonly type: "text" | "chat";
-  readonly template: string | readonly ChatEntry[];
-  readonly version: number | undefined; // undefined for a fallback
-  readonly config: Readonly<Record<string, unknown>>;
-  readonly labels: readonly string[];
-  readonly variables: readonly string[];
-  readonly placeholders: readonly string[];
-  readonly isFallback: boolean;
-  compile(values?: PromptValues): string | readonly ChatMessage[];
-}
-```
-
-A prompt returned by `getPrompt()`. `compile()` renders its template: a text prompt gives a string, a chat prompt a list of messages. It records `cetra.prompt.name` and `cetra.prompt.version` on the active span when that span records.
-
-### `PromptCompileError`
-
-{/* untested: signature */}
-```ts
-class PromptCompileError extends Error {
-  readonly kind: "invalid" | "missing_variable" | "missing_placeholder";
-  readonly variable: string | undefined;
-  readonly reason: string | undefined;
-  readonly line: number | undefined;
-  readonly column: number | undefined;
-  readonly prompt: string | undefined;
-}
-```
-
-Thrown by `compile()` for a variable or placeholder that has no value, and by `getPrompt()` for an invalid fallback template. The message names the prompt and the variable, never the template or the values.
-
-### `PromptNotAvailable`
-
-{/* untested: signature */}
-```ts
-class PromptNotAvailable extends Error {
-  readonly prompt: string;
-  readonly reason: string;
-}
-```
-
-Thrown by `getPrompt()` when no prompt can be fetched and the call gave no fallback. `reason` is `not found`, `status <n>`, `network`, `invalid response` or `sdk disabled`.
-
-### `Prompts`
-
-{/* untested: signature */}
-```ts
-class Prompts {
-  get(name: string, options?: { label?: string; version?: number }): Promise<Prompt>;
-  list(): Promise<string[]>;
-  create(input: { name: string; type: "text" | "chat"; template: string | readonly ChatEntry[]; config?: Record<string, unknown>; labels?: readonly string[]; commitMessage?: string; description?: string; tags?: readonly string[] }): Promise<Prompt>;
-  createVersion(name: string, input: { template: string | readonly ChatEntry[]; config?: Record<string, unknown>; labels?: readonly string[]; commitMessage?: string }): Promise<Prompt>;
-  setLabel(name: string, label: string, version: number): Promise<void>;
-}
-```
-
-The prompt operations of `client.prompts`. They are not cached, and they reject with `ApiError` on failure.
+Options for `observe()`. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
 
 ### `PromptValues`
 
@@ -489,7 +633,8 @@ The prompt operations of `client.prompts`. They are not cached, and they reject 
 type PromptValues = Readonly<Record<string, string | number | boolean | readonly ChatMessage[]>>;
 ```
 
-The values of `Prompt.compile()`. A string, number or boolean fills `{{ name }}` (a boolean is `true` or `false`, and `1.0` is `1`); a list of messages fills a placeholder. A value of any other type throws `TypeError`.
+Values passed to `Prompt.compile()`: scalars fill `{{ name }}` variables, and `ChatMessage[]` fills placeholders.
+
 ### `QueueCounts`
 
 {/* untested: signature */}
@@ -501,7 +646,7 @@ interface QueueCounts {
 }
 ```
 
-The item counts of an annotation queue, by status. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Item counts of an `AnnotationQueue`, by status. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `QueueItemStatus`
 
@@ -510,7 +655,7 @@ The item counts of an annotation queue, by status. See [Annotation queues](/docs
 type QueueItemStatus = "pending" | "completed" | "skipped";
 ```
 
-The status of a queue item, and the filter of `items()`. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Review status of an annotation queue item. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `QueueTarget`
 
@@ -519,7 +664,7 @@ The status of a queue item, and the filter of `items()`. See [Annotation queues]
 type QueueTarget = "trace" | "span" | "session";
 ```
 
-What the items of a queue are. It is fixed when the queue is created. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Immutable target kind of an annotation queue. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `QueueTargets`
 
@@ -531,7 +676,7 @@ type QueueTargets =
   | { readonly sessionIds: readonly string[] };
 ```
 
-What `addItems()` adds: exactly one of the three keys. A span is a `[traceId, spanId]` pair. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Target batch passed to `client.annotationQueues.addItems()` (exactly one key). See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `Run`
 
@@ -550,7 +695,7 @@ interface Run {
 }
 ```
 
-The outcome of the task on one item and one repetition, with the scores it received. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+Outcome of one dataset item and repetition inside `ExperimentResult.runs`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
 
 ### `Score`
 
@@ -564,7 +709,7 @@ interface Score {
 }
 ```
 
-What a scorer returns when it has a reason or metadata to add to the value. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+Structured return value for experiment scorers attaching a reason or metadata. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
 
 ### `ScoreOptions`
 
@@ -584,7 +729,7 @@ interface ScoreOptions {
 }
 ```
 
-The options of `score()`. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
+Options for `score()`. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
 
 ### `Scorer`
 
@@ -593,7 +738,7 @@ The options of `score()`. See [Scores](/docs/reference/typescript/scores-dataset
 type Scorer = (args: ScorerArgs) => boolean | number | string | Score | undefined | null | Promise<boolean | number | string | Score | undefined | null>;
 ```
 
-A function that scores one run. Its name is the name of the score. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+Named function that scores one experiment run. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
 
 ### `ScorerArgs`
 
@@ -609,7 +754,7 @@ interface ScorerArgs {
 }
 ```
 
-The one object a scorer receives. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
+Argument object passed to each `Scorer`. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
 
 ### `SkippedQueueItem`
 
@@ -621,7 +766,7 @@ interface SkippedQueueItem {
 }
 ```
 
-A target that `addItems()` did not add. `index` is its position in the list you passed. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
+Target skipped by `addItems()`, carrying its input `index` and reason. See [Annotation queues](/docs/reference/typescript/scores-datasets-experiments/#annotation-queues).
 
 ### `SpanHandle`
 
@@ -636,7 +781,7 @@ interface SpanHandle {
 }
 ```
 
-The handle `withSpan` passes to its body. Every method is a no-op after the span ended. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+Handle passed to `withSpan()`. Methods are silent no-ops after the span ends. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
 
 ### `SpanKind`
 
@@ -647,7 +792,7 @@ type SpanKind =
   | "retriever" | "reranker" | "guardrail" | "evaluator" | "span";
 ```
 
-The kinds a span can have. An invalid kind throws a `TypeError`. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
+Valid span kinds accepted by `observe()` and `withSpan()`. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
 
 ### `SpanOptions`
 
@@ -660,7 +805,7 @@ interface SpanOptions {
 }
 ```
 
-The options of `withSpan()`. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+Options for `withSpan()`. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
 
 ### `Usage`
 
@@ -675,152 +820,7 @@ interface Usage {
 }
 ```
 
-The token counts `setUsage` records. Only safe integers are kept. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
-
-### `VERSION`
-
-{/* untested: signature */}
-```ts
-const VERSION: string;
-```
-
-The version of the package. See [Install](/docs/reference/typescript/#install).
-
-### `aiTelemetry`
-
-{/* untested: signature */}
-```ts
-function aiTelemetry(options?: AiTelemetryOptions): AiTelemetry;
-```
-
-Returns the telemetry settings for the Vercel AI SDK: a tracer from the cetra provider plus your context values as metadata. See [Vercel AI SDK](/docs/reference/typescript/opentelemetry/#vercel-ai-sdk).
-
-### `currentSpanId`
-
-{/* untested: signature */}
-```ts
-function currentSpanId(): string | undefined;
-```
-
-The id of the running span, or `undefined` outside a span. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
-
-### `currentTraceId`
-
-{/* untested: signature */}
-```ts
-function currentTraceId(): string | undefined;
-```
-
-The id of the running trace, or `undefined` outside a span. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
-
-### `evaluate`
-
-{/* untested: signature */}
-```ts
-function evaluate(options: EvaluateOptions): Promise<ExperimentResult>;
-```
-
-Runs your task on every item of a dataset version, scores each run and stores the results on the server. It needs `init()` first. See [Experiments](/docs/reference/typescript/scores-datasets-experiments/#experiments).
-
-### `flush`
-
-{/* untested: signature */}
-```ts
-function flush(): Promise<void>;
-```
-
-Resolves when the pending spans and scores are exported. Call it at the end of every serverless invocation. See [Edge runtimes and serverless](/docs/reference/typescript/runtimes/#edge-runtimes-and-serverless).
-
-### `init`
-
-{/* untested: signature */}
-```ts
-function init(options?: CetraOptions): void;
-```
-
-Starts the SDK. It is called once per process; later calls are ignored. See [Configuration](/docs/reference/typescript/#configuration).
-
-### `observe`
-
-{/* untested: signature */}
-```ts
-function observe<A extends unknown[], R>(fn: (...args: A) => R, options?: ObserveOptions): (...args: A) => R;
-```
-
-Wraps a function so that each call is one span. See [Wrapper rules](/docs/reference/typescript/tracing/#wrapper-rules).
-
-### `score`
-
-{/* untested: signature */}
-```ts
-function score(options: ScoreOptions): string | undefined;
-```
-
-Queues a score for a trace, a span or a session and returns its id, or `undefined` when nothing was queued. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
-
-### `shutdown`
-
-{/* untested: signature */}
-```ts
-function shutdown(): Promise<void>;
-```
-
-Flushes, then stops the SDK. See [Edge runtimes and serverless](/docs/reference/typescript/runtimes/#edge-runtimes-and-serverless).
-
-### `spanProcessor`
-
-{/* untested: signature */}
-```ts
-function spanProcessor(): SpanProcessor | undefined;
-```
-
-Returns the span processor of the SDK, for apps that build their own OpenTelemetry pipeline. See [Existing OpenTelemetry setups](/docs/reference/typescript/opentelemetry/#existing-opentelemetry-setups).
-
-### `tracerProvider`
-
-{/* untested: signature */}
-```ts
-function tracerProvider(): TracerProvider;
-```
-
-Returns the tracer provider in use. See [Existing OpenTelemetry setups](/docs/reference/typescript/opentelemetry/#existing-opentelemetry-setups).
-
-### `uuid7`
-
-{/* untested: signature */}
-```ts
-function uuid7(): string;
-```
-
-Returns a new UUIDv7, the kind of id `score()` mints. See [Scores](/docs/reference/typescript/scores-datasets-experiments/#scores).
-
-### `withContext`
-
-{/* untested: signature */}
-```ts
-function withContext<T>(options: ContextOptions, fn: () => T): T;
-```
-
-Runs `fn` with a session, user, tags and metadata stamped on every span started inside it. See [Context and baggage](/docs/reference/typescript/context/#context-and-baggage).
-
-### `withLlmSpan`
-
-{/* untested: signature */}
-```ts
-function withLlmSpan<T>(name: string, options: LlmSpanOptions, fn: (span: LlmSpanHandle) => T): T;
-```
-
-Runs `fn` inside a span that carries the GenAI attributes of a chat call. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
-
-### `withSpan`
-
-{/* untested: signature */}
-```ts
-function withSpan<T>(name: string, fn: (span: SpanHandle) => T): T;
-function withSpan<T>(name: string, options: SpanOptions, fn: (span: SpanHandle) => T): T;
-```
-
-Runs `fn` inside a span. The return value of `fn` is never recorded; the handle's setters write the span's payloads. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
+Token counts accepted by `LlmSpanHandle.setUsage()`. Only safe non-negative integers are recorded. See [Manual spans and withLlmSpan](/docs/reference/typescript/tracing/#manual-spans-and-withllmspan).
 
 ## `@cetra-ai/sdk/openai`
 
@@ -831,7 +831,7 @@ Runs `fn` inside a span. The return value of `fn` is never recorded; the handle'
 function openai(module: typeof OpenAI, options?: { captureContent?: boolean }): Instrumentation;
 ```
 
-Builds the OpenInference instrumentation for OpenAI and patches the module by hand. Pass the result to `init({ instrument: [...] }`). See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
+Creates and patches OpenInference instrumentation for the `openai` package. Pass the result to `init({ instrument: [...] })`. See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
 
 ## `@cetra-ai/sdk/anthropic`
 
@@ -842,7 +842,7 @@ Builds the OpenInference instrumentation for OpenAI and patches the module by ha
 function anthropic(module: typeof Anthropic, options?: { captureContent?: boolean }): Instrumentation;
 ```
 
-Builds the OpenInference instrumentation for Anthropic and patches the module by hand. Pass the result to `init({ instrument: [...] }`). See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
+Creates and patches OpenInference instrumentation for `@anthropic-ai/sdk`. Pass the result to `init({ instrument: [...] })`. See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
 
 ## `@cetra-ai/sdk/langchain`
 
@@ -853,9 +853,18 @@ Builds the OpenInference instrumentation for Anthropic and patches the module by
 function langchain(module: typeof CallbackManagerModule, options?: { captureContent?: boolean }): Instrumentation;
 ```
 
-Builds the OpenInference instrumentation for LangChain and patches the module by hand. Pass the result to `init({ instrument: [...] }`). See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
+Creates and patches OpenInference instrumentation for `@langchain/core`. Pass the result to `init({ instrument: [...] })`. See [Instrumentation](/docs/reference/typescript/opentelemetry/#instrumentation-openai-anthropic-langchain).
 
 ## `@cetra-ai/sdk/browser`
+
+### `feedback`
+
+{/* untested: signature */}
+```ts
+function feedback(options: FeedbackOptions): Promise<{ ok: boolean }>;
+```
+
+Submits one end-user feedback score using a project public key (`pk-cetra-…`). Never throws or retries; returns `{ ok: false }` on invalid input or failure. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).
 
 ### `FeedbackOptions`
 
@@ -872,13 +881,4 @@ interface FeedbackOptions {
 }
 ```
 
-The options of `feedback()`. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).
-
-### `feedback`
-
-{/* untested: signature */}
-```ts
-function feedback(options: FeedbackOptions): Promise<{ ok: boolean }>;
-```
-
-Posts one end-user feedback score with a public key. It never throws and never retries: `ok` is false for invalid input or a failed request. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).
+Options for `feedback()`. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).

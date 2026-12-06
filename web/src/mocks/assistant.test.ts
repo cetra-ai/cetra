@@ -13,6 +13,7 @@ import {
 } from "@/lib/assistant/types";
 import {
   assistantHandlers,
+  QUALITY_DASHBOARD_QUESTION,
   resetAssistantMock,
   STORIES,
   type Story,
@@ -436,12 +437,26 @@ describe("assistant story conversations", () => {
     }
   });
 
-  it("ends the shared Explore chat (support) on an offer to build a dashboard, with no draft", () => {
+  it("answers the support answer's follow-up with the answer quality dashboard draft", () => {
+    const draft = scriptFor(QUALITY_DASHBOARD_QUESTION)
+      .events(1)
+      .find((event) => event.event === "draft");
+    expect(draft?.data).toMatchObject({
+      kind: "dashboard",
+      draft: { name: expect.any(String) },
+    });
+  });
+
+  it("ends the shared Explore chat (support) on two next steps, with no draft", () => {
     const [turn] = storyNamed("support").turns;
     expect(turn.dashboard).toBeUndefined();
-    expect(
-      turn.answer.endsWith("Want me to build a dashboard that tracks quality by prompt version?"),
-    ).toBe(true);
+    const last = turn.answer.split("\n").at(-1) ?? "";
+    expect(last).toContain(
+      `[Build a quality dashboard](ask:${encodeURIComponent(QUALITY_DASHBOARD_QUESTION)})`,
+    );
+    expect(last).toContain(
+      `[Open the 41 traces](/{org}/support-bot/traces?range=7d&filter=${encodeURIComponent("tags @> ['old-pricing']")})`,
+    );
   });
 
   it("each other story stores its filter, then its story dashboard after the answer, and both parse", async () => {
@@ -487,18 +502,18 @@ describe("assistant story conversations", () => {
 
     const support = supportFacts(storyDataset("support"));
     const { weekBeforeTuesday: before, sinceTuesday: since } = support;
-    expect(answer("support")).toContain(`**${Math.round(support.quotingShare * 100)}%**`);
     expect(answer("support")).toContain(
-      `**${support.quotingOldPricing}** of ${support.downvotesSinceTuesday}`,
+      `${Math.round(support.quotingShare * 100)}% of its downvotes (${support.quotingOldPricing} of ${support.downvotesSinceTuesday})`,
+    );
+    expect(answer("support")).toContain(`over ${since.answers.toLocaleString("en-US")} answers`);
+    expect(answer("support")).toContain(
+      `Correctness | ${before.correctness.toFixed(2)} | ${since.correctness.toFixed(2)} | worse`,
     );
     expect(answer("support")).toContain(
-      `correctness ${before.correctness.toFixed(2)} → **${since.correctness.toFixed(2)}** over **${since.answers.toLocaleString("en-US")}** answers`,
+      `Thumbs-down | ${Math.round(before.downvoteRate * 100)}% | ${Math.round(since.downvoteRate * 100)}% | worse`,
     );
     expect(answer("support")).toContain(
-      `thumbs-down ${Math.round(before.downvoteRate * 100)}% → **${Math.round(since.downvoteRate * 100)}%**`,
-    );
-    expect(answer("support")).toContain(
-      `$${before.costPerAnswer.toFixed(4)} → $${since.costPerAnswer.toFixed(4)}`,
+      `Cost per answer | $${before.costPerAnswer.toFixed(4)} | $${since.costPerAnswer.toFixed(4)} | flat`,
     );
 
     const coding = codingFacts(storyDataset("coding"));

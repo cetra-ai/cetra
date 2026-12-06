@@ -36,19 +36,22 @@ test("prepass drops sample markers and MDX comments", () => {
   assert.equal(out, "Text.\nMore.");
 });
 
-test("prepass drops a one-line Backing element", () => {
-  const out = prepass('Before.\n<Backing fixtures={["a/b"]} tests={["x"]} />\nAfter.');
-  assert.equal(out, "Before.\nAfter.");
-});
-
-test("prepass drops a Backing element that spans three lines", () => {
-  const out = prepass('Before.\n<Backing\n  fixtures={["a/b"]}\n  tests={["x"]}\n/>\nAfter.');
-  assert.equal(out, "Before.\nAfter.");
-});
-
 test("prepass drops the Image element", () => {
   const out = prepass('Before.\n<Image src={traceView} alt="The trace view" />\nAfter.');
   assert.equal(out, "Before.\nAfter.");
+});
+
+test("prepass drops one-line and multi-line Screenshot elements", () => {
+  assert.equal(
+    prepass('Before.\n<Screenshot src={traceView} label="Traces" alt="The trace view" />\nAfter.'),
+    "Before.\nAfter.",
+  );
+  assert.equal(
+    prepass(
+      'Before.\n<Screenshot\n  src={traceView}\n  label="Traces · Support bot"\n  alt="The trace view"\n/>\nAfter.',
+    ),
+    "Before.\nAfter.",
+  );
 });
 
 test("prepass turns a card grid into a Markdown list", () => {
@@ -123,7 +126,7 @@ test("prepass does not close a backtick fence on a line with a language after th
 
 test("prepass leaves a fence with component-like lines untouched", () => {
   const source =
-    '```mdx\n<TabItem label="X">\n{/* test */}\n<Backing fixtures={["a"]} tests={["b"]} />\n```';
+    '```mdx\n<TabItem label="X">\n{/* test */}\n<Image src={traceView} alt="Traces" />\n```';
   assert.equal(prepass(source), source);
 });
 
@@ -132,10 +135,10 @@ test("prepass leaves the front matter untouched", () => {
   assert.equal(prepass(source), source);
 });
 
-test("prepass throws on a Backing element that is never closed", () => {
+test("prepass throws on a Screenshot element that is never closed", () => {
   assert.throws(
-    () => prepass('Text.\n<Backing fixtures={["a/b"]}\n  tests={["x"]}\nMore text.'),
-    /unclosed <Backing> or <Image> at line 2/,
+    () => prepass('Text.\n<Screenshot src={x}\n  alt="y"\nMore text.'),
+    /unclosed <Image> or <Screenshot> at line 2/,
   );
 });
 
@@ -214,6 +217,66 @@ test("toMarkdown converts the OpenAI integration page", () => {
   assert.ok(out.includes("**Python**"));
   assert.ok(out.includes("**TypeScript**"));
   assert.doesNotMatch(out, /\{\/\*/);
-  assert.doesNotMatch(out, /<Backing/);
   assert.doesNotMatch(out, /<Tab/);
+});
+
+test("prepass converts a one-line Diagram into a bold summary", () => {
+  const out = prepass('Before.\n<Diagram svg={arch} alt="Architecture overview" />\nAfter.');
+  assert.equal(out, "Before.\n**Diagram:** Architecture overview\nAfter.");
+});
+
+test("prepass converts a multi-line Diagram into a bold summary", () => {
+  const out = prepass(
+    [
+      "Before.",
+      "<Diagram",
+      "  svg={arch}",
+      '  alt="Architecture overview"',
+      '  caption="End to end"',
+      "/>",
+      "After.",
+    ].join("\n"),
+  );
+  assert.equal(out, "Before.\n**Diagram:** Architecture overview\nAfter.");
+});
+
+test("prepass throws when Diagram alt is omitted or empty", () => {
+  assert.throws(
+    () => prepass("Before.\n<Diagram svg={arch} />"),
+    /missing alt on <Diagram> at line 2/,
+  );
+  assert.throws(
+    () => prepass('Before.\n<Diagram svg={arch} alt="" />'),
+    /missing alt on <Diagram> at line 2/,
+  );
+  assert.throws(
+    () => prepass('Before.\n<Diagram svg={arch} alt="   " />'),
+    /missing alt on <Diagram> at line 2/,
+  );
+});
+
+test("prepass throws on a Diagram that is never closed", () => {
+  assert.throws(
+    () => prepass('Text.\n<Diagram\n  svg={arch}\n  alt="Architecture overview"\nMore text.'),
+    /unclosed <Diagram> at line 2/,
+  );
+});
+
+test("toMarkdown strips Diagram imports and converts Diagram cleanly", () => {
+  const out = toMarkdown(
+    [
+      "---",
+      "title: T",
+      "---",
+      "",
+      'import archSvg from "../../assets/diagrams/arch.svg?raw";',
+      'import Diagram from "../../components/Diagram.astro";',
+      "",
+      '<Diagram svg={archSvg} alt="Architecture overview" caption="End to end" />',
+      "",
+    ].join("\n"),
+  );
+  assert.doesNotMatch(out, /import /);
+  assert.doesNotMatch(out, /<Diagram/);
+  assert.ok(out.includes("**Diagram:** Architecture overview"));
 });

@@ -3,11 +3,7 @@ title: Microsoft.Extensions.AI
 description: "Trace Microsoft.Extensions.AI chat calls with cetra from .NET: model calls with their messages and tokens, and tool calls."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra traces Microsoft.Extensions.AI `IChatClient` calls as model call and tool spans, from the OpenTelemetry instrumentation that `UseOpenTelemetry` adds to the client.
-
-<Backing fixtures={["genai/extensions-ai-dotnet-tool"]} />
 
 ## Install
 
@@ -24,10 +20,12 @@ dotnet add package OpenTelemetry.Exporter.OpenTelemetryProtocol --version 1.21.0
 The application owns the OpenTelemetry SDK. Export over OTLP/HTTP with the standard variables, and set a service name so your traces are named:
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
 export OTEL_SERVICE_NAME=my-app
 ```
+
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 Add `UseOpenTelemetry` to the client builder, and listen on the source name you pass it. Set `OPENAI_API_KEY` to your OpenAI key:
 
@@ -72,17 +70,14 @@ With one tool round, a call produces:
 - a `tool` span named `execute_tool get_weather`, with the arguments as its input and the result as its output;
 - a plain `orchestrate_tools` span around the call. It carries the summed token usage of the model calls below it; cetra counts the tokens on the `llm` spans, so nothing is counted twice.
 
-## Limits
+## Notes
 
 - Content is off by default: without `EnableSensitiveData = true`, the spans carry no messages, tool arguments or results.
 - OpenTelemetry .NET 1.21.0 ignores `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`. Set `OTEL_EXPORTER_OTLP_ENDPOINT`, the base URL without the `/v1/traces` path; the exporter appends the path itself.
-- The capture sent no Authorization header; the header setting above is the library's documented option, not part of the captured run.
-- The fixture was captured with `Microsoft.Extensions.AI` 11.0.0, `OpenAI` 2.15.0 and OpenTelemetry .NET 1.21.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): the endpoint and the headers cetra expects.
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the headers cetra expects.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

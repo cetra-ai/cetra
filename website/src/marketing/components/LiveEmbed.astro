@@ -7,8 +7,6 @@ interface Props {
   iframeTitle: string;
   label: string;
   caption?: string;
-  /** True for below-the-fold embeds (Showcase, Coding agents); false for Hero. */
-  lazy?: boolean;
   /** Desktop viewport height in CSS px (default 560). */
   height?: number;
   /** Mobile (< 768px) viewport height in CSS px (defaults to `height`). */
@@ -17,6 +15,11 @@ interface Props {
   mobileMinWidth?: number;
   /** Caption alignment on wide screens ("center" | "start"). */
   captionAlign?: "center" | "start";
+  /**
+   * An alert notice that slides into the frame's corner, its rule and channel: a beat after the
+   * first hover, or a few seconds after the preview comes into view on a screen without hover.
+   */
+  alert?: { rule: string; channel: string };
 }
 
 const {
@@ -24,11 +27,11 @@ const {
   iframeTitle,
   label,
   caption = "",
-  lazy = false,
   height = 560,
   mobileHeight,
   mobileMinWidth,
   captionAlign = "center",
+  alert,
 } = Astro.props;
 
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
@@ -49,7 +52,6 @@ const styleVars = [
   id={id}
   data-live-embed
   data-demo-origin={demoOrigin}
-  data-embed-lazy={lazy ? "true" : "false"}
   style={styleVars}
 >
   <figure class="embed-frame">
@@ -61,7 +63,7 @@ const styleVars = [
       <span class="spacer" aria-hidden="true"></span>
       <span class="live-pill" aria-hidden="true">
         <span class="live-dot"></span>
-        Interactive
+        <span class="live-text">Interactive</span>
       </span>
     </div>
     <div class="embed-stage-wrap">
@@ -76,6 +78,19 @@ const styleVars = [
           allow="clipboard-write"
         ></iframe>
       </div>
+      {
+        alert ? (
+          <p class="embed-alert">
+            <svg class="embed-alert-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M10.3 21a1.94 1.94 0 0 0 3.4 0M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9" />
+            </svg>
+            <span class="embed-alert-title">Alert fired</span>
+            <span class="embed-alert-text">
+              {alert.rule} · sent to {alert.channel}
+            </span>
+          </p>
+        ) : null
+      }
       <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
         <span class="embed-toast-text">Preview only</span>
         <span class="embed-toast-sep" aria-hidden="true">—</span>
@@ -105,6 +120,16 @@ const styleVars = [
     {caption}
   </p>
 </div>
+
+<script>
+  import { armEmbedAlert, browserEnv } from "../lib/embed-alert.mjs";
+
+  for (const root of document.querySelectorAll<HTMLElement>("[data-live-embed]")) {
+    if (root.querySelector(".embed-alert")) {
+      armEmbedAlert(root, browserEnv());
+    }
+  }
+</script>
 
 <style>
   .live-embed {
@@ -164,10 +189,56 @@ const styleVars = [
     flex-shrink: 0;
   }
   .live-dot {
+    position: relative;
     width: 6px;
     height: 6px;
     border-radius: 50%;
     background: var(--accent);
+  }
+  /* Once the preview is ready: a ring pings out of the dot, and a light sweeps
+     across the label twice. */
+  .live-dot::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+    background: var(--accent);
+    opacity: 0;
+  }
+  .live-embed[data-embed-ready="true"] .live-dot::after {
+    animation: live-ping 1.8s cubic-bezier(0, 0, 0.2, 1) infinite;
+  }
+  @keyframes live-ping {
+    0% {
+      transform: scale(1);
+      opacity: 0.7;
+    }
+    80%,
+    100% {
+      transform: scale(3.2);
+      opacity: 0;
+    }
+  }
+  .live-embed[data-embed-ready="true"] .live-text {
+    background: linear-gradient(
+        90deg,
+        var(--fg-muted) 40%,
+        var(--fg) 50%,
+        var(--fg-muted) 60%
+      )
+      100% 0 / 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: live-shimmer 1.6s ease-in-out 0.3s 2 both;
+  }
+  @keyframes live-shimmer {
+    from {
+      background-position: 100% 0;
+    }
+    to {
+      background-position: 0 0;
+    }
   }
   .embed-stage-wrap {
     position: relative;
@@ -240,6 +311,67 @@ const styleVars = [
   .live-embed[data-embed-ready="true"] .live-pill {
     opacity: 1;
   }
+  /* The alert lands in the bottom-left corner, under the span tree, once embed-alert.mjs says so
+     and the preview is ready; the "Preview only" notice hides it while shown, since both sit at
+     the bottom. */
+  .embed-alert {
+    position: absolute;
+    left: 14px;
+    bottom: 14px;
+    z-index: 15;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: calc(100% - 28px);
+    margin: 0;
+    padding: 8px 12px;
+    border: 1px solid rgb(248 113 113 / 0.45);
+    border-radius: var(--radius);
+    background: color-mix(in oklab, var(--c-ink-3) 94%, black);
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.5);
+    font-size: var(--text-xs);
+    line-height: 1.2;
+    white-space: nowrap;
+    pointer-events: none;
+    opacity: 0;
+    visibility: hidden;
+  }
+  .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
+    visibility: visible;
+    animation: embed-alert-in 0.3s ease-out both;
+  }
+  .embed-stage-wrap:has(.embed-toast:not([hidden])) .embed-alert {
+    visibility: hidden;
+  }
+  .embed-alert-icon {
+    width: 14px;
+    height: 14px;
+    flex-shrink: 0;
+    fill: none;
+    stroke: rgb(248 113 113);
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+  }
+  .embed-alert-title {
+    color: rgb(248 113 113);
+    font-weight: 500;
+  }
+  .embed-alert-text {
+    color: var(--fg-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  @keyframes embed-alert-in {
+    from {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
   .embed-toast {
     position: absolute;
     bottom: 14px;
@@ -308,8 +440,14 @@ const styleVars = [
     }
   }
   @media (prefers-reduced-motion: reduce) {
+    .live-embed[data-embed-ready="true"][data-embed-alert="shown"] .embed-alert {
+      animation: none;
+      opacity: 1;
+    }
     .embed-pulse,
-    .embed-toast {
+    .embed-toast,
+    .live-embed[data-embed-ready="true"] .live-dot::after,
+    .live-embed[data-embed-ready="true"] .live-text {
       animation: none;
     }
     .embed-iframe,
@@ -333,8 +471,12 @@ const styleVars = [
     }
   }
   @media (width < 768px) {
-    .live-pill {
+    /* Room for the label and the Interactive pill on phones. */
+    .dot {
       display: none;
+    }
+    .label {
+      margin-left: 0;
     }
     .embed-stage-wrap {
       height: var(--embed-mobile-height, var(--embed-height, 560px));

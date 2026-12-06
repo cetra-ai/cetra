@@ -1,0 +1,129 @@
+---
+title: Configure
+description: Configure cetra with cetra.toml or CETRA_* environment variables, set up HTTPS reverse proxies, OAuth/OIDC, SMTP email, and S3-compatible object storage.
+---
+
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+
+cetra loads defaults → optional TOML (`--config <PATH>` or `CETRA_CONFIG`) → `CETRA_*` env vars (`__` separates nested tables, e.g. `CETRA_STORAGE__FLUSH__MAX_AGE`; short aliases like `CETRA_DATA_DIR` win last). Unknown keys fail startup immediately — leave unused variables commented out in `.env` files.
+
+## Core settings
+
+| TOML key | Env var | Default | Purpose |
+|---|---|---|---|
+| `data_dir` | `CETRA_DATA_DIR` | `./cetra-data` (`/data` in Docker) | Local dir for SQLite, WAL, keys, cache |
+| `public_url` | `CETRA_PUBLIC_URL` | `http://localhost:8080` | External origin (`https://host`, no path) |
+| `trusted_proxies` | `CETRA_TRUSTED_PROXIES` | `[]` | CIDRs trusted for `X-Forwarded-For` |
+| `http_addr` / `grpc_addr` / `otlp_http_addr` | `CETRA_HTTP_ADDR` / `_GRPC_` / `_OTLP_HTTP_` | `:8080` / `:4317` / `:4318` | Listeners (`""` disables gRPC / 4318) |
+| `metrics_addr` | `CETRA_METRICS_ADDR` | off | Unauthenticated Prometheus `/metrics` |
+| `encryption_key` | `CETRA_ENCRYPTION_KEY` | `<data_dir>/secret.key` | 32-byte base64 AES-256-GCM key |
+| `license_key` | `CETRA_LICENSE_KEY` | unset | Offline `cetra1.…` enterprise licence |
+| `log.level` / `log.format` | `CETRA_LOG` / `CETRA_LOG__FORMAT` | `info` / `pretty` or `json` | Logging (`RUST_LOG` is not read) |
+| `ingest.max_request_bytes` / `_grpc_` / `_attribute_` | `CETRA_INGEST__*` | `10MiB` / `32MiB` / `8MiB` | OTLP body and truncation caps |
+
+## Reverse proxy and HTTPS
+
+Set two things whenever cetra runs behind TLS termination:
+
+1. **`CETRA_PUBLIC_URL=https://cetra.example.com`** — cetra does not read `X-Forwarded-Proto`; this enables `Secure` cookies, builds HTTPS callbacks, and sets the allowed CSRF `Origin` (a mismatch causes `403 origin check failed`).
+2. **`CETRA_TRUSTED_PROXIES`** — proxy CIDRs for `X-Forwarded-For` IP parsing. Disable proxy buffering and set read timeouts ≥ 60 s (900 s for Live SSE streams), with body limit ≥ `ingest.max_request_bytes`.
+
+<Tabs>
+  <TabItem label="Caddy">
+
+```text
+cetra.example.com {
+    reverse_proxy 127.0.0.1:8080 {
+        flush_interval -1
+    }
+}
+```
+
+  </TabItem>
+  <TabItem label="nginx">
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name cetra.example.com;
+
+    client_max_body_size 16m;
+
+    location / {
+        proxy_pass http://127.0.0.1:8080;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header Connection "";
+        proxy_buffering off;
+        proxy_read_timeout 900s;
+    }
+}
+```
+
+  </TabItem>
+</Tabs>
+
+## Authentication & instance OAuth/OIDC
+
+Control sign-up with `CETRA_AUTH_SIGNUP` (`invite_only` default, `open`, `disabled`), `CETRA_AUTH_SIGNUP_DOMAINS`, `CETRA_AUTH_REQUIRE_EMAIL_VERIFICATION`, and `CETRA_AUTH_DISABLE_PASSWORD` (instance admins keep break-glass password login at `/login?password=1`).
+
+Configure instance-wide `[auth.github]`, `[auth.google]`, or `[[auth.oidc]]` in `cetra.toml` (for per-org SSO/SAML, see [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/)):
+
+```toml
+[auth.google]
+client_id = "..."
+client_secret = "..."
+allowed_domains = ["example.com"]
+# Callback: https://cetra.example.com/api/auth/callback/google
+
+[[auth.oidc]]
+name = "okta"
+display_name = "Okta"
+issuer = "https://acme.okta.com/oauth2/default"
+client_id = "..."
+# Keep secret in env: CETRA_AUTH__OIDC__OKTA__CLIENT_SECRET
+link_existing_by_email = false
+auto_provision = { org = "acme", role = "member" }
+# Callback: https://cetra.example.com/api/auth/callback/oidc:okta
+```
+
+## SMTP email
+
+```bash
+# STARTTLS (587), implicit TLS (smtps://...:465), or local relay (smtp://127.0.0.1:25?tls=none)
+CETRA_SMTP_URL="smtp://user:pass@smtp.example.com:587"
+CETRA_EMAIL_FROM="cetra <noreply@example.com>"
+```
+
+Percent-encode special characters in SMTP credentials and test delivery from **Admin → Settings**.
+
+## S3-compatible object storage
+
+Offload flushed columnar files and media blobs to AWS S3, Cloudflare R2, MinIO, or Garage (credentials come from standard AWS env vars / IMDS / ECS / IRSA — never `cetra.toml`):
+
+```toml
+[storage]
+object_store = "s3://cetra-prod/observability"
+
+[storage.s3]
+region = "eu-west-1"
+# Set for R2, MinIO, Garage, etc.:
+# endpoint = "https://<account-id>.r2.cloudflarestorage.com"
+# force_path_style = true
+
+[storage.query]
+# Local disk LRU cache for S3 reads (default 10% of disk, max 100GiB; "0B" disables)
+read_cache_bytes = "20GiB"
+```
+
+SQLite (`meta.db`, `catalog.db`), active WAL segments (`wal/`), `secret.key`, and the S3 read cache always remain on persistent local disk (`<data_dir>/`).
+
+<Aside type="caution">
+  **Choose local disk or S3 before first start** (migrating an existing data dir between them is not supported). Add an S3 lifecycle rule to abort incomplete multipart uploads, and **never** add an S3 object-expiration rule under cetra's prefix — let cetra's retention and GC manage object lifetimes.
+</Aside>
+
+## Next steps
+
+- [Operate](/docs/self-hosting/operate/) — backups, upgrades, Prometheus/OTLP monitoring, and memory sizing.
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — SSRF rules, encryption at rest, and telemetry opt-out.

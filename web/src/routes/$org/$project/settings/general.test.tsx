@@ -18,8 +18,11 @@ const form = (name: string) => within(screen.getByRole("form", { name }));
  * A project that keeps what it is saved with, as the server does: a save changes what the next
  * read returns, so the page's dirty state settles after the save.
  */
-function savingProject(onPatch: (body: Record<string, unknown>) => void = () => {}) {
-  let current: Record<string, unknown> = { ...projectFixture };
+function savingProject(
+  onPatch: (body: Record<string, unknown>) => void = () => {},
+  overrides: Record<string, unknown> = {},
+) {
+  let current: Record<string, unknown> = { ...projectFixture, ...overrides };
   return [
     http.get("/api/v1/projects/:project", () => HttpResponse.json(current)),
     http.patch("/api/v1/projects/:project", async ({ request }) => {
@@ -86,6 +89,26 @@ it("saves only the name from the Project card", async () => {
 
   await waitFor(() => expect(body).toEqual({ name: "Support" }));
   expect(await form("Project").findByRole("status")).toHaveTextContent("Saved");
+});
+
+it("saves only the name from the Project card while the slug is untouched", async () => {
+  let body: unknown;
+  server.use(
+    ...savingProject(
+      (sent) => {
+        body = sent;
+      },
+      { slug_changeable: true },
+    ),
+  );
+
+  const { user } = await renderApp("/acme/support-bot/settings/general");
+  const name = await screen.findByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Support");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(body).toEqual({ name: "Support" }));
 });
 
 it("saves only the retention from the Data retention card", async () => {
@@ -492,4 +515,170 @@ it("renames a project without sending retention when it is locked and already se
 
   expect(await form("Project").findByRole("status")).toHaveTextContent("Saved");
   expect(body).toEqual({ name: "Support" });
+});
+
+it("shows the slug read-only when it cannot change", async () => {
+  await renderApp("/acme/support-bot/settings/general");
+
+  expect(await form("Project").findByText("support-bot")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull();
+  expect(
+    screen.getByText(
+      "Part of every URL of this project. It is fixed once the project has an API key.",
+    ),
+  ).toBeInTheDocument();
+});
+
+it("shows the slug read-only to a member", async () => {
+  const { slug_changeable: _omitted, ...rest } = projectFixture;
+  server.use(
+    http.get("/api/v1/projects/:project", () => HttpResponse.json({ ...rest, role: "member" })),
+  );
+
+  await renderApp("/acme/support-bot/settings/general");
+
+  expect(await form("Project").findByText("support-bot")).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull();
+});
+
+it("changes the slug and moves to the new URL", async () => {
+  let body: unknown;
+  server.use(
+    ...savingProject(
+      (sent) => {
+        body = sent;
+      },
+      { slug_changeable: true },
+    ),
+  );
+
+  const { router, user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(body).toEqual({ slug: "bot" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/bot/settings/general"));
+});
+
+it("saves the name and slug together", async () => {
+  let body: unknown;
+  server.use(
+    ...savingProject(
+      (sent) => {
+        body = sent;
+      },
+      { slug_changeable: true },
+    ),
+  );
+
+  const { router, user } = await renderApp("/acme/support-bot/settings/general");
+  const name = await screen.findByLabelText("Name");
+  await user.clear(name);
+  await user.type(name, "Bot");
+  const slug = screen.getByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  await waitFor(() => expect(body).toEqual({ name: "Bot", slug: "bot" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/acme/bot/settings/general"));
+});
+
+it("checks the slug before saving", async () => {
+  let calls = 0;
+  server.use(
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...projectFixture, slug_changeable: true }),
+    ),
+    http.patch("/api/v1/projects/:project", () => {
+      calls += 1;
+      return HttpResponse.json(projectFixture);
+    }),
+  );
+
+  const { user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "Bad Slug");
+
+  expect(
+    await screen.findByText(
+      "Use 2 to 48 lowercase letters, digits and single dashes, starting and ending with a letter or digit.",
+    ),
+  ).toBeInTheDocument();
+  expect(slug).toHaveAttribute("aria-invalid", "true");
+  expect(form("Project").getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(calls).toBe(0);
+});
+
+it("shows a taken slug under the field and stays on the URL", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...projectFixture, slug_changeable: true }),
+    ),
+    http.patch("/api/v1/projects/:project", () =>
+      problemResponse(409, "conflict", {
+        detail: "slug taken",
+        errors: [{ field: "slug", message: "is taken" }],
+      }),
+    ),
+  );
+
+  const { router, user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  expect(await screen.findByText("This slug is taken.")).toBeInTheDocument();
+  expect(router.state.location.pathname).toBe("/acme/support-bot/settings/general");
+});
+
+it("says when a key fixed the slug meanwhile", async () => {
+  let fixed = false;
+  server.use(
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...projectFixture, slug_changeable: !fixed }),
+    ),
+    http.patch("/api/v1/projects/:project", () => {
+      fixed = true;
+      return problemResponse(409, "conflict", { detail: "slug fixed" });
+    }),
+  );
+
+  const { user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  expect(await form("Project").findByRole("alert")).toHaveTextContent(
+    "The slug can no longer change: an API key was created for this project.",
+  );
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull());
+});
+
+it("makes the slug read-only on a slug fixed refusal without a refetch", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project", () =>
+      HttpResponse.json({ ...projectFixture, slug_changeable: true }),
+    ),
+    http.patch("/api/v1/projects/:project", () =>
+      problemResponse(409, "conflict", { detail: "slug fixed" }),
+    ),
+  );
+
+  const { user } = await renderApp("/acme/support-bot/settings/general");
+  const slug = await screen.findByRole("textbox", { name: "Slug" });
+  await user.clear(slug);
+  await user.type(slug, "bot");
+  await user.click(form("Project").getByRole("button", { name: "Save" }));
+
+  expect(await form("Project").findByRole("alert")).toHaveTextContent(
+    "The slug can no longer change: an API key was created for this project.",
+  );
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "Slug" })).toBeNull());
+  expect(form("Project").getByText("support-bot")).toBeInTheDocument();
 });

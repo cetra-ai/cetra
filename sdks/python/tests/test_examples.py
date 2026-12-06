@@ -152,4 +152,7 @@ def test_required_examples_are_marked() -> None:
         "scores-datasets-experiments-scores",
     } <= slugs
     if SITE.is_dir():
-        assert {"quickstart-send-a-trace", "opentelemetry-python"} <= slugs
+        assert {
+            "quickstart-2-trace-an-llm-call",
+            "instrument-sending-plain-opentelemetry",
+        } <= slugs

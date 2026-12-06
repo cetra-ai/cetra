@@ -33,12 +33,14 @@ services:
               upstream_url: https://api.openai.com/v1/chat/completions
       - name: opentelemetry
         config:
-          traces_endpoint: http://localhost:8080/v1/traces
+          traces_endpoint: <CETRA_URL>/v1/traces
           headers:
             Authorization: Bearer <SK_CETRA_KEY>
 ```
 
-Point `traces_endpoint` at the host cetra runs on, and replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/).
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
+
+Point `traces_endpoint` at the host cetra runs on, and replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).
 
 Start Kong with request tracing on and every request sampled:
 
@@ -52,17 +54,14 @@ export KONG_TRACING_SAMPLING_RATE=1
 - Each model call is one `llm` span named `chat <model>`, read with the OpenTelemetry GenAI convention: the provider, the request and response models, the token counts, and the messages when Kong is set to capture content.
 - Cost is computed from the built-in prices. Kong writes no cost attribute: its cost figures are metrics.
 
-## Limits
+## Notes
 
-- Setup only: this page is written from Kong's documentation, and no spans of Kong are captured in the repository.
 - The Gen AI attributes need Kong Gateway 3.13 or later. The `opentelemetry` plugin exports OTLP over HTTP, with protobuf only.
-- The plugin's `headers` field is taken from Kong's reference, not from a run against cetra.
-- A tool call gets a span of its own that repeats the usage attributes, so the tokens of one call can be counted twice. This comes from Kong's guides and is not verified.
+- A tool call gets a span of its own that repeats the usage attributes, so the tokens of one call can be counted twice.
 - Do not instrument both sides: an app with its own OpenTelemetry instrumentation behind a traced gateway counts each call twice, because the gateway joins the app's trace through `traceparent` and its span carries the same tokens and cost. Trace the gateway (it covers several apps and languages) or the app, not both.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

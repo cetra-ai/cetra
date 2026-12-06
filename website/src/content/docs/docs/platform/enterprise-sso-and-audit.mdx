@@ -1,0 +1,71 @@
+---
+title: Enterprise SSO, SCIM & audit log
+description: Configure OIDC and SAML 2.0 single sign-on, SCIM 2.0 user and group provisioning for Okta and Entra ID, and audit log exports and SIEM streaming.
+---
+
+import { Aside } from "@astrojs/starlight/components";
+import platformAuditLog from "../../../../assets/screenshots/platform-audit-log.png";
+import Screenshot from "../../../../components/Screenshot.astro";
+
+Enterprise plans and self-hosted licences unlock per-organization **OIDC** and **SAML 2.0** SSO, **SCIM 2.0** provisioning, and **audit log** reads, exports, and SIEM streaming (see [Plans & licence](/docs/platform/plans-and-licence/)). Self-hosted instances without a licence still get instance-level OAuth/OIDC (`[auth.github]`, `[auth.google]`, `[[auth.oidc]]` in `cetra.toml`) and full audit recording to `meta.db` and logs.
+
+## Domain verification & enforcement
+
+Org **Owners** configure either OIDC or SAML at **Org Settings → SSO**:
+
+1. **Verify domains:** add your email domain(s) and publish the DNS `TXT` record `_cetra-verify.<domain>` = `cetra-verify=<token>`.
+2. **Configure & test:** save the provider and run **Test sign-in** before enabling.
+3. **Enforce SSO (optional):** once enabled with a verified domain and passing test, enforcement immediately revokes existing password sessions and PATs for covered users (project `sk-cetra-…` ingest keys continue working).
+
+**Break-glass recovery (self-hosted):** instance admins stay exempt at `/login?password=1`, or run `cetra admin org-sso disable <ORG>` on the host (picked up within 60 s).
+
+## OIDC single sign-on
+
+- **Configure:** `display_name`, OIDC `issuer`, `client_id`, `client_secret`, and `jit_role` (`viewer` or `member`).
+- **Callback URL:** `<public_url>/api/auth/callback/sso` (Authorization Code + PKCE `S256`, scopes `openid email profile`).
+- Use **SCIM 2.0** for group-to-role mapping (OIDC group claims are not mapped).
+
+## SAML 2.0 single sign-on
+
+Requires an `https://` `public_url`. Copy these SP values into your IdP (using the organization **UUID**, not slug):
+
+| Field | Value |
+|---|---|
+| **SP Entity ID & Metadata XML** | `<public_url>/api/auth/saml/<org_id>` |
+| **ACS URL (HTTP-POST)** | `<public_url>/api/auth/saml/<org_id>/acs` |
+| **SP-initiated Start / App Tile URL** | `<public_url>/api/auth/saml/<org_id>/start` |
+
+Supply IdP metadata via **`metadata_url`** (auto-refreshed daily for certs/URL), pasted **`metadata_xml`**, or manual `idp_entity_id`, `sso_url`, and up to 4 PEM certificates. Responses or assertions must be signed with SHA-256+ (**SHA-1 is rejected**; encrypted assertions and SLO are not supported).
+
+## SCIM 2.0 provisioning (Okta & Entra ID)
+
+Configure SCIM as an org **Owner** at **Org Settings → Provisioning** (requires at least one verified SSO domain):
+
+- **Base URL:** `<public_url>/scim/v2`
+- **Bearer tokens (`scim-cetra-…`):** up to 2 live tokens per org for zero-downtime rotation.
+- **Okta & Entra ID:** map `userName` to the user's email address on a verified domain (Entra's capitalized PATCH ops and `"True"`/`"False"` booleans are handled automatically).
+- **Deactivation (`active: false` / `DELETE`):** immediately removes the member, revokes all sessions and PATs, and disables the account if they belong to no other org.
+- **SCIM lock:** while enabled, SSO JIT join and manual invites/role edits for verified-domain users are blocked so your IdP stays the source of truth.
+- **Group-to-role mapping:** map synced SCIM groups to org roles (`viewer`, `member`, `admin`) and per-project overrides (`project_roles`). Highest mapped role wins.
+
+## Audit log and SIEM streaming
+
+cetra records all security, config, deletion, SQL, export, and MCP events. Audit records store IDs, IP, and User-Agent only — **never** prompts, completions, emails, secrets, or raw SQL (SQL/MCP queries log only a SHA-256 hash).
+
+<Screenshot
+  src={platformAuditLog}
+  label="Admin · Audit log"
+  alt="Audit log view showing filter controls, CSV and NDJSON export actions, recorded security events, and the configured SIEM HTTPS streaming destination."
+/>
+
+- **View & export (`audit_log`):** org Admins/Owners view and export CSV/NDJSON at **Org Settings → Audit log** (instance admins use **Admin → Audit log**). Retention defaults to 365 days (`CETRA_AUDIT__RETENTION_DAYS`, `0` = keep forever).
+- **SIEM streaming:** org Owners can configure an **HTTPS** webhook destination receiving `application/x-ndjson` batches every 10 s (up to 500 records / 1 MiB) signed with `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` and `X-Cetra-Delivery`.
+
+<Aside>
+  If an enterprise licence expires past its grace period, security never weakens — existing SSO enforcement, role overrides, and SCIM deactivations keep working while new enterprise writes and audit reads lock until renewed.
+</Aside>
+
+## Next steps
+
+- [Plans & licence](/docs/platform/plans-and-licence/) — Cloud plans and self-hosted licence features.
+- [Organizations, roles & credentials](/docs/platform/organizations-and-access/) — RBAC matrix and credentials.

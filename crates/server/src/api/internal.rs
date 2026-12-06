@@ -149,6 +149,8 @@ pub struct MembershipOrg {
     pub org_id: Uuid,
     /// The org slug.
     pub slug: String,
+    /// The org's display name (D-FR-10).
+    pub name: String,
     /// The user's role in the org.
     pub role: OrgRole,
 }

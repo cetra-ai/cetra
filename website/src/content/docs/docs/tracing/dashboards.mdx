@@ -1,0 +1,53 @@
+---
+title: Dashboards
+description: Monitor volume, latency, errors, scores, and spend with the built-in Overview dashboard and custom dashboards with drill-down to traces.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside } from "@astrojs/starlight/components";
+import dashboardCustom from "../../../../assets/screenshots/dashboard-custom.png";
+import dashboardOverview from "../../../../assets/screenshots/dashboard-overview.png";
+
+Open **Dashboard** (`g` then `d`) for live project metrics — volume, error rates, p95 latency, `TTFT`, evaluation scores, and USD spend — with click-to-drill-down straight into the underlying traces.
+
+<Screenshot src={dashboardOverview} label="Dashboard · Overview" alt="Built-in Overview dashboard showing five top KPI number tiles with period-over-period deltas and time-series charts for traces, tokens, error rate, and scores." />
+
+Every project starts with a ready-to-use **Overview** dashboard. Members can edit it in place, duplicate it, or choose **Reset to default** from the `⋯` menu at any time.
+
+## Slicing and drilling down
+
+The top toolbar scopes every widget simultaneously:
+
+- **Time range & Filter bar:** pick a preset or custom interval and filter with any `traces` [Filter DSL](/docs/tracing/search-and-filters/) expression (propagates automatically to `spans` and `scores` widgets).
+- **Group by:** slice the dashboard by `model`, `environment`, or `release` on the fly.
+- **Drag to zoom / click to inspect:** drag across any chart to zoom in, or click a time bucket or model row to jump to **Traces** / **Spans** pre-filtered to that exact slice.
+
+## Building custom dashboards
+
+Open the dashboard switcher and click **New dashboard** to start from **Blank** or a template (**Cost**, **Latency**, **Quality**, or **Coding agents**). All dashboards are shared project-wide (Members and Admins can edit; Viewers can view).
+
+<Screenshot src={dashboardCustom} label="Dashboard · Production & cost" alt="Custom dashboard titled Production & cost showing Cost by feature and Cost by model share tables above LLM latency percentiles and a correctness score area chart." />
+
+Each chart widget combines four settings across **Line**, **Bar**, **Area**, **Horizontal bar**, **Number** (KPI + sparkline), and **Table** charts:
+
+- **Source:** `traces`, `spans`, or `scores`.
+- **Filter (optional):** Filter DSL expression scoped to that widget (e.g. `span_kind = 'llm'`).
+- **Measures (1–6):** `count`, `count_distinct`, `sum`, `avg`, `min`, `max`, `p50`–`p99`, or `rate` (with a `where` condition such as `status = 'error'`).
+- **Breakdown (optional):** group by any top-level field (`model`, `environment`, `release`, `user_id`, etc.) or map key (`metadata['customer']`, `attributes['http.route']`).
+
+### Example: tracking cost and latency per release
+
+1. Create a **Blank** dashboard and click **Edit** → **Add widget**.
+2. Add a **Line** chart: Source `spans`, Filter `span_kind = 'llm'`, Measure `p95(duration_ns)`, Breakdown `release`.
+3. Add a **Stacked bar** chart: Source `traces`, Measure `sum(cost_total)`, Breakdown `release`.
+4. Add a **Table** widget: Source `traces`, Measures `sum(cost_total)`, `count`, and `rate` (`where`: `status = 'error'`), Breakdown `release`, with **Share** enabled.
+
+<Aside>
+  Need multi-view joins, custom ratios, or CSV/Parquet exports? Use [SQL analytics](/docs/tracing/sql-analytics/) — its **Chart** tab also plots arbitrary SQL results.
+</Aside>
+
+## Next steps
+
+- [SQL analytics](/docs/tracing/sql-analytics/) — ad-hoc SQL queries and exports.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/) — how spend and token breakdowns are computed.
+- [Alerts](/docs/platform/alerts/) — trigger Slack, webhook, or email alerts on the same metrics.

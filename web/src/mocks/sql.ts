@@ -70,7 +70,49 @@ const EMPTY_QUERY = {
   detail: "query is empty",
 };
 
-/** `POST /sql`: the example result for any non-empty query; a 400 problem otherwise. */
+/**
+ * The query the site's SQL console preview runs: the support story's quality by release, the
+ * numbers the assistant's answer quotes (`mocks/assistant.ts`). Matched with its whitespace collapsed.
+ */
+export const PREVIEW_SQL = [
+  "SELECT",
+  "  CASE WHEN release = 'v2.14' THEN 'v2.14' ELSE 'before v2.14' END AS release,",
+  "  count(*) AS answers,",
+  "  round(avg(score('correctness')), 2) AS correctness,",
+  "  round(avg(cost_total), 4) AS cost_per_answer",
+  "FROM traces",
+  "GROUP BY 1",
+  "ORDER BY 1 DESC",
+].join("\n");
+
+const PREVIEW_RESULT = {
+  columns: [
+    { name: "release", type: "string" },
+    { name: "answers", type: "integer" },
+    { name: "correctness", type: "float" },
+    { name: "cost_per_answer", type: "float" },
+  ],
+  rows: [
+    { release: "v2.14", answers: 1317, correctness: 0.78, cost_per_answer: 0.0065 },
+    { release: "before v2.14", answers: 231, correctness: 0.85, cost_per_answer: 0.0064 },
+  ],
+  truncated: false,
+};
+
+function collapsed(query: string): string {
+  return query.replace(/\s+/g, " ").trim();
+}
+
+/** The preview's result for `PREVIEW_SQL`, the example result for any other query. */
+function resultFor(query: string): {
+  columns: { name: string; type: string }[];
+  rows: Record<string, unknown>[];
+  truncated: boolean;
+} {
+  return collapsed(query) === collapsed(PREVIEW_SQL) ? PREVIEW_RESULT : resultDocument;
+}
+
+/** `POST /sql`: the result for any non-empty query (`resultFor`); a 400 problem otherwise. */
 export const sqlHandlers: HttpHandler[] = [
   http.post(SQL_PATH, async ({ request }) => {
     const body = await readJson(request);
@@ -80,10 +122,11 @@ export const sqlHandlers: HttpHandler[] = [
         headers: { "Content-Type": "application/problem+json" },
       });
     }
-    const rows: Record<string, unknown>[] = resultDocument.rows;
+    const result = resultFor(body.query);
+    const rows: Record<string, unknown>[] = result.rows;
     const format = negotiate(request.headers.get("Accept") ?? "");
     if (format === "csv") {
-      return new HttpResponse(csvOf({ columns: resultDocument.columns, rows }), {
+      return new HttpResponse(csvOf({ columns: result.columns, rows }), {
         headers: { "Content-Type": "text/csv", "Content-Disposition": attachment("csv") },
       });
     }
@@ -104,7 +147,7 @@ export const sqlHandlers: HttpHandler[] = [
         },
       });
     }
-    return HttpResponse.json(resultDocument);
+    return HttpResponse.json(result);
   }),
 ];
 

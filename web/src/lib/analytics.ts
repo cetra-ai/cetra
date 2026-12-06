@@ -5,6 +5,9 @@
  * `analytics: true`. The catalog is `fixtures/analytics/catalog.json`.
  */
 
+/** The first screen's paths (D-FR-5). */
+export type FirstRunPath = "cli" | "agent_prompt" | "manual" | "demo" | "migration";
+
 /** The web events of the catalog, with their properties. */
 export type WebEvent =
   | { name: "page.viewed"; properties: { route: string } }
@@ -12,19 +15,25 @@ export type WebEvent =
   | { name: "live_tail.toggled"; properties: { on: boolean } }
   | { name: "list_layout.changed"; properties: { layout: "drawer" | "bottom" | "page" } }
   | { name: "theme.changed"; properties: { theme: "light" | "dark" | "system" } }
-  | { name: "assistant.panel_opened" };
+  | { name: "assistant.panel_opened" }
+  | { name: "first_run.shown" }
+  | { name: "first_run.first_trace_seen" }
+  | { name: "first_run.path_chosen"; properties: { path: FirstRunPath } };
 
 /** The property keys of each web event, sorted (checked against the golden catalog). */
 export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> = {
   "assistant.panel_opened": [],
   "command_palette.opened": [],
+  "first_run.first_trace_seen": [],
+  "first_run.path_chosen": ["path"],
+  "first_run.shown": [],
   "list_layout.changed": ["layout"],
   "live_tail.toggled": ["on"],
   "page.viewed": ["route"],
   "theme.changed": ["theme"],
 };
 
-/** One event as sent: `org` and `project` are the page's route parameters. */
+/** One event as sent: `org` and `project` are the page's route parameters, or `project` alone is a project's id (D-FR-9). */
 export interface WireEvent {
   name: WebEvent["name"];
   org?: string;
@@ -58,6 +67,31 @@ interface Active {
 
 let active: Active | undefined;
 
+/** Whether analytics has started, is known to be off, or has not been decided yet. */
+let phase: "unknown" | "on" | "off" = "unknown";
+
+/** Project events tracked before analytics started: sent at start, dropped when analytics is off. At most `MAX_BATCH`. */
+let early: WireEvent[] = [];
+
+/** Overrides of the page's context for one event. */
+export interface TrackOptions {
+  /**
+   * The project's id, sent alone as the event's `project`, with no `org` (D-FR-9): the waiting
+   * project's event, sent from whatever page is open, the Demo org's included.
+   */
+  projectId?: string;
+}
+
+function toWire(event: WebEvent, context: AnalyticsContext): WireEvent {
+  const { org, project } = context;
+  return {
+    name: event.name,
+    ...(org === undefined ? {} : { org }),
+    ...(project === undefined ? {} : { project }),
+    ...("properties" in event ? { properties: event.properties } : {}),
+  };
+}
+
 /**
  * Posts a batch to this server with the session cookie. Plain `fetch`, not the API client:
  * a 401 here must not send the user to the login page (`isSessionApiPath`). `keepalive`
@@ -76,21 +110,37 @@ export const postEvents: Sender = async (events) => {
   });
 };
 
-/** Queues `event` with the current page's org and project. Does nothing while stopped. */
-export function track(event: WebEvent): void {
+/**
+ * Queues `event` with the current page's org and project, or with the `projectId` option alone.
+ * Does nothing while stopped, except that a project event tracked before analytics starts waits
+ * for the start (up to `MAX_BATCH`).
+ */
+export function track(event: WebEvent, options: TrackOptions = {}): void {
+  const context: AnalyticsContext | undefined =
+    options.projectId === undefined ? undefined : { project: options.projectId };
   if (!active) {
+    if (phase === "unknown" && context !== undefined && early.length < MAX_BATCH) {
+      early.push(toWire(event, context));
+    }
     return;
   }
-  const { org, project } = active.context();
-  active.queue.push({
-    name: event.name,
-    ...(org === undefined ? {} : { org }),
-    ...(project === undefined ? {} : { project }),
-    ...("properties" in event ? { properties: event.properties } : {}),
-  });
+  active.queue.push(toWire(event, context ?? active.context()));
   if (active.queue.length >= MAX_BATCH) {
     flushAnalytics();
   }
+}
+
+/** Analytics is known to be off: the events kept from before the start are dropped, and so are later ones. */
+export function analyticsOff(): void {
+  phase = "off";
+  early = [];
+}
+
+/** Tests only: stops tracking and forgets the early events, as at page load. */
+export function resetAnalytics(): void {
+  stopActive();
+  phase = "unknown";
+  early = [];
 }
 
 /**
@@ -133,10 +183,13 @@ export function startAnalytics(options: {
     onVisibility,
   };
   active = instance;
+  phase = "on";
+  instance.queue.push(...early.splice(0));
   document.addEventListener("visibilitychange", onVisibility);
   return () => {
     if (active === instance) {
       stopActive();
+      phase = "off";
     }
   };
 }

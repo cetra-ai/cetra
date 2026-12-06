@@ -164,6 +164,8 @@ pub enum ProblemCode {
     Busy,
     /// The server runs in restore mode: outbound calls are off (D-N-26).
     RestoreMode,
+    /// The control plane's org creation found no free slug (D-FR-2). Retry.
+    SlugUnavailable,
     /// No credentials, or the credentials are invalid.
     Unauthorized,
     /// The credentials do not allow this operation.
@@ -239,7 +241,7 @@ impl ProblemCode {
             Self::QuotaExceeded => 402,
             Self::RateLimited => 429,
             Self::Internal => 500,
-            Self::Busy | Self::RestoreMode => 503,
+            Self::Busy | Self::RestoreMode | Self::SlugUnavailable => 503,
         }
     }
 
@@ -273,7 +275,7 @@ impl ProblemCode {
             Self::QuotaExceeded => "Payment Required",
             Self::RateLimited => "Too Many Requests",
             Self::Internal => "Internal Server Error",
-            Self::Busy | Self::RestoreMode => "Service Unavailable",
+            Self::Busy | Self::RestoreMode | Self::SlugUnavailable => "Service Unavailable",
         }
     }
 }
@@ -520,6 +522,11 @@ mod tests {
         assert_eq!(ProblemCode::QueryTooLarge.status(), 422);
         assert_eq!(ProblemCode::OwnerNotAllowed.status(), 422);
         assert_eq!(ProblemCode::Busy.status(), 503);
+        assert_eq!(ProblemCode::SlugUnavailable.status(), 503);
+        assert_eq!(
+            serde_json::to_value(ProblemCode::SlugUnavailable).unwrap(),
+            "slug_unavailable"
+        );
         assert_eq!(
             Problem::new(ProblemCode::QueryFailed, None).title,
             "Bad Request"

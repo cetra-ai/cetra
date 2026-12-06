@@ -1,0 +1,158 @@
+---
+title: Datasets & experiments
+description: Curate versioned datasets from traces, issues, CSV/JSONL, or SDKs, run reproducible experiments with evaluate(), and compare regressions side by side.
+---
+
+import Screenshot from "../../../../components/Screenshot.astro";
+import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
+import evalExperimentCompare from "../../../../assets/screenshots/eval-experiment-compare.png";
+
+**Datasets** (`g` then `i`) freeze curated inputs and expected outputs into immutable versions, and **Experiments** (`g` then `x`) run your code against a pinned version so you can catch regressions in quality, errors, latency, and cost before shipping.
+
+## Curating versioned datasets
+
+Every dataset change (add, edit, delete, import, restore) creates an immutable `current_version + 1`. Experiments always pin a specific `dataset_version`, so later edits never change historical results. Optional JSON Schema validation (`input_schema`, `expected_schema`) can be enforced on writes.
+
+Populate a dataset five ways:
+- **From Traces/Spans:** click **Add to dataset** in a trace header or bulk-select rows on **Traces**.
+- **From an Issue:** export recent occurrence traces directly from an issue detail page.
+- **CSV / JSONL import:** upload in the UI or API (up to 50,000 rows / 100 MiB per version).
+- **From SDKs:** `client.datasets.create(...)` and `dataset.add_items(...)` / `dataset.addItems(...)`.
+
+## Running experiments with `evaluate()`
+
+Call `cetra.evaluate()` (or `await cetra.aevaluate()` for async in Python) or `await evaluate()` in TypeScript:
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+{/* untested: creates a dataset and runs an experiment against a live cetra server */}
+```python
+import cetra
+
+cetra.init()
+client = cetra.Client()
+
+dataset = client.datasets.create("support-faq", description="Billing & export questions")
+dataset = dataset.add_items(
+    [
+        {
+            "input": {"question": "What is the CSV export row limit?"},
+            "expected_output": "100000",
+        },
+        {
+            "input": {"question": "Can I export Parquet from the SQL console?"},
+            "expected_output": "parquet",
+        },
+    ]
+)
+
+
+def answer_question(item_input: dict[str, str]) -> str:
+    # Call your real app or prompt here; all child spans link to this run's trace
+    if "row limit" in item_input["question"]:
+        return "Exports support up to 100000 rows from Traces and 10M rows from SQL."
+    return "Yes, choose Export -> Parquet in the SQL console."
+
+
+def contains_expected(output: str, expected: str) -> cetra.Score:
+    matched = expected.lower() in output.lower()
+    return cetra.Score(
+        value=matched,
+        reason="Expected token found" if matched else f"Missing {expected!r}",
+    )
+
+
+result = cetra.evaluate(
+    dataset=dataset,
+    task=answer_question,
+    scorers=[contains_expected],
+    experiment_name="support-faq-v2",
+    metadata={"prompt_version": "v2", "model": "gpt-4o-mini"},
+    concurrency=8,
+    repetitions=1,
+)
+
+print(result.summary())
+result.assert_min("contains_expected", 0.9)
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+{/* untested: creates a dataset and runs an experiment against a live cetra server */}
+```ts
+import { Client, evaluate, init, type ScorerArgs } from "@cetra-ai/sdk";
+
+init({ apiKey: process.env.CETRA_API_KEY });
+const client = new Client();
+
+let dataset = await client.datasets.create("support-faq", {
+  description: "Billing & export questions",
+});
+dataset = await dataset.addItems([
+  {
+    input: { question: "What is the CSV export row limit?" },
+    expectedOutput: "100000",
+  },
+  {
+    input: { question: "Can I export Parquet from the SQL console?" },
+    expectedOutput: "parquet",
+  },
+]);
+
+function answerQuestion(itemInput: unknown): string {
+  const { question } = itemInput as { question: string };
+  if (question.includes("row limit")) {
+    return "Exports support up to 100000 rows from Traces and 10M rows from SQL.";
+  }
+  return "Yes, choose Export -> Parquet in the SQL console.";
+}
+
+function containsExpected({ output, expected }: ScorerArgs) {
+  const text = String(output).toLowerCase();
+  const needle = String(expected).toLowerCase();
+  const matched = text.includes(needle);
+  return {
+    value: matched,
+    reason: matched ? "Expected token found" : `Missing ${needle}`,
+  };
+}
+
+const result = await evaluate({
+  dataset,
+  task: answerQuestion,
+  scorers: [containsExpected],
+  experimentName: "support-faq-v2",
+  metadata: { promptVersion: "v2", model: "gpt-4o-mini" },
+  concurrency: 8,
+  repetitions: 1,
+});
+
+console.log(result.summary());
+result.assertMin("containsExpected", 0.9);
+```
+
+  </TabItem>
+</Tabs>
+
+- **Scorers:** must be named functions (their name becomes the score name). Accept any subset of `(input, output, expected, metadata, trace_id, item)` in Python or `{ input, output, expected, metadata, traceId, item }` in TypeScript; return a boolean, number, string, `Score` object, or `None`/`null` to skip.
+- **Fault-tolerant & isolated:** each item runs in an isolated `environment = "experiment"` trace (hidden from default **Traces** lists and excluded from online rules). A throwing task or scorer is recorded without aborting the rest of the run.
+- **CI gate:** call `result.assert_min("metric", 0.9)` / `result.assertMin("metric", 0.9)` to fail CI if the mean drops below your threshold.
+
+<Aside>
+  Experiments run **local scorers only** (server-side Evaluators do not run on experiments). Keep `sample_rate=1.0` during experiments so every run exports its trace cleanly.
+</Aside>
+
+## Comparing experiments
+
+Select **2 to 4** experiments from the same dataset on **Experiments** (`g` then `x`) and click **Compare** (or **Compare with previous run** from an experiment header). The first selected run is the **Baseline**:
+
+<Screenshot src={evalExperimentCompare} label="Experiments · Compare" alt="Experiment comparison view comparing nightly-10 baseline against nightly-11 on the faq dataset, showing summary score deltas, error/latency/cost changes, and side-by-side item outputs." />
+
+Filter by **Regressed**, **Improved**, or **Changed** (tunable **Threshold**, default `0.1`), and click any row to inspect side-by-side outputs, **Diff vs baseline**, per-score deltas, and a direct **Open trace** link.
+
+## Next steps
+
+- [Prompts & Playground](/docs/evaluation/prompts-and-playground/) — test candidate prompt edits interactively before launching an experiment.
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — monitor production traffic after shipping and export new issues back into datasets.

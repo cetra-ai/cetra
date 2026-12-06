@@ -125,6 +125,10 @@ function AlertsPage() {
     };
   }, [ruleOpen]);
 
+  // The rules keep the order they had when the page first showed them: a rule toggled, or
+  // changing state, stays in its row until the page is opened again.
+  const order = useRef<string[]>([]);
+
   useShortcut("dismiss", () => {
     if (getTraceMaximized()) {
       setTraceMaximized(false);
@@ -158,7 +162,8 @@ function AlertsPage() {
   const history = events.data?.pages.flatMap((page) => page.data) ?? [];
   const empty = !query.isPending && rules.length === 0;
   const counts = countBuckets(rules);
-  const shown = sortByBucket(rules).filter(
+  order.current = keptOrder(order.current, sortByBucket(rules));
+  const shown = orderedBy(order.current, rules).filter(
     (rule) => search.state === undefined || alertBucket(rule) === search.state,
   );
   const newRule = canManage ? (
@@ -690,6 +695,29 @@ function countBuckets(rules: readonly Schema<"AlertRule">[]): Record<AlertBucket
 function sortByBucket(rules: readonly Schema<"AlertRule">[]): Schema<"AlertRule">[] {
   const rank = (rule: Schema<"AlertRule">) => ALERT_BUCKETS.indexOf(alertBucket(rule));
   return [...rules].sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
+/**
+ * The rule ids in display order: the ids of `previous` still in `sorted`, in their previous
+ * order, then the new ones in `sorted`'s order.
+ */
+function keptOrder(previous: readonly string[], sorted: readonly Schema<"AlertRule">[]): string[] {
+  const ids = new Set(sorted.map((rule) => rule.id));
+  const kept = previous.filter((id) => ids.has(id));
+  const seen = new Set(kept);
+  return [...kept, ...sorted.map((rule) => rule.id).filter((id) => !seen.has(id))];
+}
+
+/** The rules in the order of `ids` (every rule's id is in it). */
+function orderedBy(
+  ids: readonly string[],
+  rules: readonly Schema<"AlertRule">[],
+): Schema<"AlertRule">[] {
+  const byId = new Map(rules.map((rule) => [rule.id, rule]));
+  return ids.flatMap((id) => {
+    const rule = byId.get(id);
+    return rule === undefined ? [] : [rule];
+  });
 }
 
 /** Nanoseconds from an instant to now. */

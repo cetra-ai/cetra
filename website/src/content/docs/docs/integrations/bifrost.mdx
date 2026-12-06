@@ -3,11 +3,7 @@ title: Bifrost
 description: "Send Bifrost gateway model calls to cetra from the gateway's OpenTelemetry plugin, with the cost Bifrost reports."
 ---
 
-import Backing from "../../../../components/Backing.astro";
-
 cetra reads the spans Bifrost sends for every model call it proxies, with the cost Bifrost computes from its pricing datasheet.
-
-<Backing fixtures={["genai/bifrost-chat"]} />
 
 ## Install
 
@@ -25,7 +21,7 @@ The `otel` plugin exports the spans. Give it the full traces URL and an `Authori
       "name": "otel",
       "config": {
         "service_name": "bifrost",
-        "collector_url": "http://localhost:8080/v1/traces",
+        "collector_url": "<CETRA_URL>/v1/traces",
         "trace_type": "genai_extension",
         "protocol": "http",
         "headers": { "Authorization": "Bearer <SK_CETRA_KEY>" }
@@ -35,7 +31,7 @@ The `otel` plugin exports the spans. Give it the full traces URL and an `Authori
 }
 ```
 
-Replace `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/opentelemetry/). A header value can also read an environment variable, as `"env.OTEL_API_KEY"`.
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/). A header value can also read an environment variable, as `"env.OTEL_API_KEY"`.
 
 One more block covers offline starts and client authentication:
 
@@ -67,17 +63,14 @@ Each model call is two spans:
 
 The provider is the key of the provider block in your config, here `openai`. The cost is the one Bifrost reports: `gen_ai.usage.cost` as the total, with `bifrost.cost.input` and `bifrost.cost.output` as the parts.
 
-## Limits
+## Notes
 
-- The fixture was captured with Bifrost 2.5.1 and the `openai` client 3.45.0.
 - Bifrost exports 24 `plugin.*` spans per request. They carry no attributes and stay plain spans.
-- Only the `openai` provider block was captured. Another provider id (`anthropic`, `azure`, `bedrock`, a custom name) was not observed.
 - `disable_content_logging: true` in the plugin's config removes the messages from both spans. The usage, cost and model keys stay.
 - Do not instrument both sides: an app with its own OpenTelemetry instrumentation behind a traced gateway counts each call twice, because the gateway joins the app's trace through `traceparent` and its span carries the same tokens and cost. Trace the gateway (it covers several apps and languages) or the app, not both.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
 - [Custom model prices](/docs/tracing/cost-and-tokens/#custom-model-prices): price a model the built-in prices do not cover.

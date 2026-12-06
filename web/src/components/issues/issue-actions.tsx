@@ -1,4 +1,5 @@
 import { Link } from "@tanstack/react-router";
+import { Ellipsis } from "lucide-react";
 import { useState } from "react";
 import { problemMessage } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -9,6 +10,12 @@ import { AddIssueExamplesDialog } from "@/components/datasets/add-traces-to-data
 import { FormError } from "@/components/form/form-error";
 import { MergeDialog } from "@/components/issues/merge-dialog";
 import { Button } from "@/components/ui/button";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { serializeChip } from "@/lib/dsl/dsl";
 
 /** Most issues one "View traces" filter names: the issue and up to seven it absorbed (D-IC-16). */
@@ -36,9 +43,10 @@ export function groupTraceFilter(issue: Schema<"Issue">): { filter: string; note
 }
 
 /**
- * The buttons of an issue that is not merged: its state (members and above only), "Merge into…"
- * (members and above only), "View traces" (everyone), "Create alert" (`canCreateAlert`) and
- * "Add examples to dataset" (`canAddExamples`) and "Send to queue" (`canSendToQueue`).
+ * The actions of an issue that is not merged: its state as buttons (members and above only), then
+ * the others in a "More actions" menu: "Merge into…" (members and above only), "View traces"
+ * (everyone), "Create alert" (`canCreateAlert`), "Add examples to dataset" (`canAddExamples`) and
+ * "Send to queue" (`canSendToQueue`).
  */
 export function IssueActions({
   org,
@@ -110,37 +118,42 @@ export function IssueActions({
             Reopen
           </Button>
         ) : null}
-        {canEdit ? (
-          <Button type="button" variant="outline" onClick={() => setMergeOpen(true)}>
-            Merge into…
-          </Button>
-        ) : null}
-        <Button asChild variant="outline">
-          <Link to="/$org/$project/traces" params={{ org, project }} search={{ filter }}>
-            View traces
-          </Link>
-        </Button>
-        {canCreateAlert ? (
-          <Button asChild variant="outline">
-            <Link
-              to="/$org/$project/alerts/new"
-              params={{ org, project }}
-              search={{ metric: "issue_occurrences", issue_id: issue.id }}
-            >
-              Create alert
-            </Link>
-          </Button>
-        ) : null}
-        {canAddExamples ? (
-          <Button type="button" variant="outline" onClick={() => setExamplesOpen(true)}>
-            Add examples to dataset
-          </Button>
-        ) : null}
-        {canSendToQueue ? (
-          <Button type="button" variant="outline" onClick={() => setQueueOpen(true)}>
-            Send to queue
-          </Button>
-        ) : null}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button type="button" variant="outline" size="icon" aria-label="More actions">
+              <Ellipsis />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem asChild>
+              <Link to="/$org/$project/traces" params={{ org, project }} search={{ filter }}>
+                View traces
+              </Link>
+            </DropdownMenuItem>
+            {canCreateAlert ? (
+              <DropdownMenuItem asChild>
+                <Link
+                  to="/$org/$project/alerts/new"
+                  params={{ org, project }}
+                  search={{ metric: "issue_occurrences", issue_id: issue.id }}
+                >
+                  Create alert
+                </Link>
+              </DropdownMenuItem>
+            ) : null}
+            {canAddExamples ? (
+              <DropdownMenuItem onSelect={() => setExamplesOpen(true)}>
+                Add examples to dataset
+              </DropdownMenuItem>
+            ) : null}
+            {canSendToQueue ? (
+              <DropdownMenuItem onSelect={() => setQueueOpen(true)}>Send to queue</DropdownMenuItem>
+            ) : null}
+            {canEdit ? (
+              <DropdownMenuItem onSelect={() => setMergeOpen(true)}>Merge into…</DropdownMenuItem>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
       </div>
       {note ? <p className="text-caption text-muted-foreground">{note}</p> : null}
       <FormError message={error} />

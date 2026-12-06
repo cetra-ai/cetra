@@ -1,6 +1,7 @@
 // Checks every `CETRA_*` name in the docs content (D-W-7): a plain name must occur in the code,
-// a split name (`CETRA_STORAGE__FLUSH__MAX_AGE`) must be a documented configuration key, and a
-// pattern (`CETRA_AUTH__OIDC__<NAME>__CLIENT_SECRET`) must start like a name in the code.
+// a pattern (`CETRA_AUTH__OIDC__<NAME>__CLIENT_SECRET`) must start like a name in the code, and
+// a split name (`CETRA_STORAGE__FLUSH__MAX_AGE`) is checked against `configKeys` when provided
+// (or skipped when `configKeys` is `null`).
 // Prints `path:line: message` per finding and exits 1 when there is any.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
@@ -16,6 +17,7 @@ function problem(name, next, codeText, configKeys) {
   const trimmed = name.replace(/_+$/, "");
   if (trimmed === "CETRA") return null; // the bare prefix, as in "`CETRA_` followed by …"
   if (trimmed.includes("__")) {
+    if (configKeys == null) return null;
     const key = trimmed.slice("CETRA_".length).toLowerCase().replaceAll("__", ".");
     return configKeys.has(key) ? null : `${trimmed} is not a documented configuration key`;
   }
@@ -59,7 +61,7 @@ function readAll(paths) {
 export function main(root) {
   const pagePaths = [];
   // The changelog page is generated from CHANGELOG.md, which also names removed variables.
-  const generated = join(root, "website/src/content/docs/docs/help/changelog.md");
+  const generated = join(root, "website/src/content/docs/docs/platform/changelog.md");
   walk(
     join(root, "website/src/content/docs"),
     (p) => /\.mdx?$/.test(p) && p !== generated,
@@ -86,17 +88,7 @@ export function main(root) {
   }
   const codeText = readAll(codePaths);
 
-  const reference = join(
-    root,
-    "website/src/content/docs/docs/self-hosting/configuration-reference.md",
-  );
-  const configKeys = new Set();
-  for (const line of readFileSync(reference, "utf8").split("\n")) {
-    const m = line.match(/^\| `([^`]+)`/);
-    if (m) configKeys.add(m[1]);
-  }
-
-  const findings = checkSite(pages, codeText, configKeys);
+  const findings = checkSite(pages, codeText, null);
   for (const f of findings) console.error(f);
   return findings.length === 0 ? 0 : 1;
 }

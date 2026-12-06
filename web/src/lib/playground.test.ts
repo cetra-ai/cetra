@@ -13,6 +13,7 @@ import {
   draftVariables,
   droppedToolDefinitions,
   emptyDraft,
+  lastUserText,
   loadDraft,
   pinColumn,
   pinnedDraft,
@@ -813,4 +814,27 @@ describe("version compare", () => {
     }
     localStorage.removeItem(key);
   });
+});
+
+it("reads the last user message with its variables rendered, or as written with the switch off", () => {
+  const draft = {
+    entries: [
+      { role: "system", parts: [{ type: "text", content: "Be brief." }] },
+      { role: "user", parts: [{ type: "text", content: "First" }] },
+      { type: "placeholder", name: "history" },
+      { role: "user", parts: [{ type: "text", content: "Ask {{ question }} {{ 1bad }}" }] },
+      { role: "assistant", parts: [{ type: "text", content: "Reply" }] },
+    ],
+    variables: { question: "about export" },
+    renderVariables: true,
+  } as Pick<Draft, "entries" | "variables" | "renderVariables">;
+  expect(lastUserText(draft)).toBe("Ask about export {{ 1bad }}");
+  expect(lastUserText({ ...draft, renderVariables: false })).toBe("Ask {{ question }} {{ 1bad }}");
+  expect(lastUserText({ ...draft, variables: {} })).toBe("Ask  {{ 1bad }}");
+  expect(
+    lastUserText({
+      ...draft,
+      entries: [{ role: "user", parts: [{ type: "text", content: " " }] }],
+    }),
+  ).toBeUndefined();
 });

@@ -11,12 +11,24 @@ import { CliError, type Deps, Exit, type ExitCode, type Io } from "./errors.js";
 import { requestJson } from "./http.js";
 
 const SUMMARY = "Sign in again and save a new token.";
+const CLOUD = "https://app.cetra.sh";
 const LINES: [string, string][] = [
-  ["--url <URL>", "The server. Defaults to CETRA_URL, then the only saved server"],
+  ["--url <URL>", "The server. Defaults to CETRA_URL, the saved server, or https://app.cetra.sh"],
   ["--no-browser", "Print the sign-in URL and do not open a browser"],
   ["--json", 'Print {"server": ...} on stdout'],
   ["-h, --help", "Show this help"],
 ];
+
+/** The server `login` targets: `--url` / `CETRA_URL`, else the single saved server, else the
+ *  cloud. Several saved servers still require `--url`. */
+export async function resolveLoginServer(
+  flag: string | undefined,
+  credentials: string,
+): Promise<string> {
+  if (flag !== undefined) return serverUrl(flag);
+  const saved = await loadCredentials(credentials);
+  return saved.size === 0 ? CLOUD : chosenServer(saved);
+}
 
 /** `cetra-cli login`: the device flow, a check of the token with `/api/auth/me`, then the token
  *  is saved in the shared credentials file. Human text goes to stderr. */
@@ -36,9 +48,7 @@ export async function login(args: string[], io: Io, deps: Deps = {}): Promise<Ex
   }
 
   const credentials = credentialsPath(io.env);
-  const flag = values.url ?? nonEmpty(io.env.CETRA_URL);
-  const server =
-    flag !== undefined ? serverUrl(flag) : chosenServer(await loadCredentials(credentials));
+  const server = await resolveLoginServer(values.url ?? nonEmpty(io.env.CETRA_URL), credentials);
 
   // The server that answered the grant: the typed one, or the cell a `moved` answer named. The
   // token is checked and saved there only, never sent to the server that answered `moved`.

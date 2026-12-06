@@ -36,22 +36,22 @@ pub(crate) enum Agent {
     GeminiCli,
     #[value(name = "copilot")]
     Copilot,
-    /// Pi: its extension file is written by setup; no hook (D-IN-28 item 9).
+    /// Pi: its extension file is written by setup; no hook.
     #[value(name = "pi")]
     Pi,
-    /// Qwen Code: a Gemini CLI fork, set up like Gemini CLI (D-IN-28 item 7).
+    /// Qwen Code: a Gemini CLI fork, set up like Gemini CLI.
     #[value(name = "qwen-code")]
     QwenCode,
-    /// OpenClaw: setup installs its diagnostics plugin and merges its config (D-IN-28 items 5, 6).
+    /// OpenClaw: setup installs its diagnostics plugin and merges its config.
     #[value(name = "openclaw")]
     OpenClaw,
-    /// OpenCode: cetra's plugin and its config file are written by setup; no hook (D-IN-29).
+    /// OpenCode: cetra's plugin and its config file are written by setup; no hook.
     #[value(name = "opencode")]
     OpenCode,
-    /// Goose: setup prints its environment lines; no hook (D-IN-29).
+    /// Goose: setup prints its environment lines; no hook.
     #[value(name = "goose")]
     Goose,
-    /// Oh My Pi: setup writes its .env lines; no hook (D-IN-29).
+    /// Oh My Pi: setup writes its .env lines; no hook.
     #[value(name = "oh-my-pi")]
     OhMyPi,
 }
@@ -107,9 +107,9 @@ pub(crate) enum AgentsCommand {
 #[derive(Debug, clap::Args)]
 pub(crate) struct SetupArgs {
     pub(crate) agent: Agent,
-    /// cetra server URL, for example `https://cetra.example.com`.
-    #[arg(long)]
-    pub(crate) url: String,
+    /// cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the server saved by `cetra login`.
+    #[arg(long, env = "CETRA_URL", value_name = "URL")]
+    pub(crate) url: Option<String>,
     /// Project secret key with the `ingest` scope. A value given as a flag is visible to other local users in the process list; prefer CETRA_INGEST_KEY.
     #[arg(long, env = "CETRA_INGEST_KEY", hide_env_values = true)]
     pub(crate) key: Token,
@@ -190,5 +190,9 @@ impl Paths {
 
     pub(crate) fn agents_file(&self) -> PathBuf {
         self.cetra_dir.join("agents.toml")
+    }
+
+    pub(crate) fn credentials_file(&self) -> PathBuf {
+        self.cetra_dir.join("credentials.toml")
     }
 }

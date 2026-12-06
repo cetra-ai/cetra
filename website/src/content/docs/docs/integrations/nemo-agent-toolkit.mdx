@@ -1,9 +1,9 @@
 ---
 title: NVIDIA NeMo Agent Toolkit
-description: "Send NVIDIA NeMo Agent Toolkit workflow spans to cetra with its Phoenix OTLP exporter. Setup only: the runs behind this page saw workflow spans only."
+description: "Send NVIDIA NeMo Agent Toolkit workflow spans to cetra with its Phoenix OTLP exporter."
 ---
 
-The NVIDIA NeMo Agent Toolkit (the `nvidia-nat` package on PyPI) runs agent workflows. Its tracing exporters send OpenTelemetry over OTLP/HTTP; this page points one at cetra. It is setup only: the runs behind this page sent workflow spans only, with no model spans and no token counts.
+The NVIDIA NeMo Agent Toolkit (the `nvidia-nat` package on PyPI) runs agent workflows. Its tracing exporters send OpenTelemetry over OTLP/HTTP; this page points one at cetra.
 
 ## Install
 
@@ -45,14 +45,13 @@ In the runs behind this page, with nvidia-nat 1.9.0:
 - With a `react_agent` workflow, one span per tool call, also read as a `chain` span.
 - The function name of each span sits in its `nat.function.name` attribute; the span names themselves are all `<workflow>`.
 
-## Limits
+## Notes
 
 - No model spans and no token counts: the model calls happened in both runs, but no LLM span was exported, so cetra shows no model call and computes no cost.
 - The two workflow spans of a run duplicate each other: same input, same output.
 - The tool span is read as `chain`, not `tool`, because the toolkit sets `openinference.span.kind=CHAIN` on it.
-- This page was written against nvidia-nat 1.9.0.
 
 ## Next
 
-- [Send OpenTelemetry](/docs/get-started/opentelemetry/): the endpoint and the headers cetra expects.
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Send OpenTelemetry](/docs/get-started/instrument/): the endpoint and the headers cetra expects.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.

@@ -17,6 +17,7 @@ import {
   storyAlertRule,
   storyHandlers,
   storyIssue,
+  storyIssueEvents,
   storyOccurrences,
   storyQueue,
   storyQueueItem,
@@ -218,7 +219,12 @@ it("makes the first matching trace an example of every story issue, the newest o
         .traceDetail(hero?.trace_id ?? "")
         ?.spans.find((row) => row.span.span_id === spanId)?.span;
       expect(span?.status).toBe("error");
-      expect(span?.name).toBe(issue.story === "coding" ? "write patch" : "ocr");
+      const erroring = {
+        coding: "write patch",
+        extraction: "ocr",
+        support: "draft answer (sonnet-4-5)",
+      };
+      expect(span?.name).toBe(erroring[issue.story as keyof typeof erroring]);
     }
   }
 });
@@ -769,6 +775,8 @@ it("gives every story queue its own score fields", () => {
     "01900000-0000-7000-8000-000000570609",
     "01900000-0000-7000-8000-000000570610",
     "01900000-0000-7000-8000-000000570611",
+    "01900000-0000-7000-8000-000000570612",
+    "01900000-0000-7000-8000-000000570613",
   ]);
   expect(
     STORY_SCORE_DEFINITIONS.filter((definition) => definition.data_type === "categorical").map(
@@ -977,4 +985,53 @@ it("a story's detail routes are scoped to its project", async () => {
   ).json()) as Schema<"AlertRule">;
   expect(rule.id).toBe(codingRule);
   expect(rule.name).toBe(storyAlertRule(dataset, oneOf(STORY_RULES, "coding")).name);
+});
+
+it("resolves the contradiction issue, keeps it quiet, then regresses it", () => {
+  const issue = STORY_ISSUES.find((item) => item.id === "01900000-0000-7000-8000-000000570105");
+  const history = issue?.history;
+  if (issue === undefined || history === undefined) {
+    throw new Error("the contradiction issue has a history");
+  }
+  const dataset = stories[issue.story];
+  const resolvedFrom = dataset.now - history.resolvedDaysAgo * DAY_MS;
+  const regressedFrom = dataset.now - history.regressedDaysAgo * DAY_MS;
+  const { all } = expectedTraces(dataset, issue);
+  const starts = all.map((trace) => Date.parse(trace.start_time));
+  expect(starts.some((start) => start >= resolvedFrom && start < regressedFrom)).toBe(false);
+  expect(storyIssue(dataset, issue)?.regressed).toBe(true);
+
+  const events = storyIssueEvents(dataset, issue)?.data ?? [];
+  expect(events.map((event) => event.kind)).toEqual(["regressed", "state_changed", "created"]);
+  expect(events[1]).toMatchObject({ from_value: "open", to_value: "resolved" });
+  expect(Date.parse(events[0]?.at ?? "")).toBe(
+    Math.min(...starts.filter((start) => start >= regressedFrom)),
+  );
+});
+
+it("serves the hero trace's rate-limit occurrence from its failed call, and lists only the named issues", async () => {
+  server.use(...allStoryHandlers());
+  const hero = "a000000000000000000000000000000b";
+  const issue = STORY_ISSUES.find((entry) => entry.title === "RateLimitError: rate_limit_exceeded");
+  expect(issue?.story).toBe("support");
+
+  const scores = (await (
+    await fetch(`${baseOf("support")}/scores?trace_id=${hero}&source=issue`)
+  ).json()) as Schema<"ScorePage">;
+  expect(scores.data.map((score) => [score.name, score.source, score.metadata])).toEqual([
+    [
+      `issue:${issue?.id}`,
+      "issue",
+      {
+        "cetra.issue.source_id": issue?.sourceId,
+        "cetra.issue.span_id": "0000000b00000009",
+      },
+    ],
+  ]);
+
+  const named = (await (
+    await fetch(`${baseOf("support")}/issues?ids=${issue?.id}`)
+  ).json()) as Schema<"IssuePage">;
+  expect(named.data.map((entry) => entry.id)).toEqual([issue?.id]);
+  expect(named.data[0]?.count).toBeGreaterThan(20);
 });

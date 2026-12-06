@@ -3,29 +3,15 @@ title: Agno
 description: "Trace Agno agents with cetra from Python: agent runs, model calls and tool calls."
 ---
 
-import { Tabs, TabItem } from "@astrojs/starlight/components";
-import Backing from "../../../../components/Backing.astro";
-
 Trace Agno agents with cetra from Python: agent runs, model calls and tool calls.
 
-<Backing fixtures={["openinference/agno-agent-tool"]} />
-
 ## Install
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 ```bash
 pip install "cetra-sdk[agno]" agno openai
 ```
 
-  </TabItem>
-</Tabs>
-
 ## Set up
-
-<Tabs syncKey="lang">
-  <TabItem label="Python">
 
 {/* untested: calls OpenAI through Agno and needs OPENAI_API_KEY */}
 ```python
@@ -37,11 +23,9 @@ from agno.models.openai import OpenAIChat
 
 cetra.init(instrument=["agno"])
 
-
 def get_weather(city: str) -> str:
     """Look up the weather for a city."""
     return f"sunny in {city}"
-
 
 agent = Agent(
     name="weather-agent",
@@ -54,9 +38,6 @@ agent.run("What is the weather in Paris?")
 cetra.flush()
 ```
 
-  </TabItem>
-</Tabs>
-
 ## What you get
 
 - An agent run is an `agent` span named after the agent, with the run's input and output.
@@ -64,15 +45,13 @@ cetra.flush()
 - Each tool call is a `tool` span with the tool's input and output.
 - The Agno session (`session.id`) becomes the trace's session.
 
-## Limits
+## Notes
 
 - Do not also enable `openai`: each model call would be recorded twice and counted twice.
 - Agno sends its own telemetry unless `AGNO_TELEMETRY` is `false`.
-- The fixture was captured with agno 3.2.0 and openinference-instrumentation-agno 1.2.0.
-- If a field is missing, look at the span's **Attributes** tab and compare it with [Span attributes](/docs/reference/attributes/).
 
 ## Next
 
-- [Traces](/docs/tracing/traces/): read the trace as a tree and a timeline.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
 - [Cost and tokens](/docs/tracing/cost-and-tokens/): how cost is computed from the token counts.
-- [Online rules](/docs/evaluation/online-rules/): score these traces automatically.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score these traces automatically.

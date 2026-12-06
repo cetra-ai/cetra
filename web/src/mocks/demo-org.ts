@@ -1,4 +1,5 @@
-import { DEMO_ORG_SLUG } from "@/lib/demo-org";
+import { DEMO_ORG_NAME, DEMO_ORG_SLUG } from "@/lib/demo-org";
+import { LINK_ORG_HEADER } from "./assistant";
 import { createEmbedDispatcher, type EmbedDispatch } from "./embed-fetch";
 import { MOCK_ORG } from "./projects";
 
@@ -46,13 +47,21 @@ export async function demoFetch(request: Request): Promise<Response> {
   url.pathname = mockPathOf(url.pathname);
   const body =
     request.method === "GET" || request.method === "HEAD" ? undefined : await request.arrayBuffer();
+  // The assistant's answers link to the page's org, not the mocks' one.
+  const headers = new Headers(request.headers);
+  headers.set(LINK_ORG_HEADER, DEMO_ORG_SLUG);
   const mocked = new Request(url.href, {
     method: request.method,
-    headers: request.headers,
+    headers,
     body,
     signal: request.signal,
   });
   const response = await dispatcher(mocked);
+  if (response?.ok && request.method === "GET" && new URL(request.url).pathname === ORG_PATH) {
+    // The org itself: the Demo org's slug and name, not the mocks' (D-C-48).
+    const org = (await response.json()) as Record<string, unknown>;
+    return Response.json({ ...org, slug: DEMO_ORG_SLUG, name: DEMO_ORG_NAME });
+  }
   return (
     response ??
     Response.json(

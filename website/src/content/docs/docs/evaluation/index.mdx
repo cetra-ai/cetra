@@ -1,48 +1,62 @@
 ---
-title: Evaluation
-description: Score traces by hand, from code or with LLM judges, and compare versions of your application on datasets.
+title: Evaluation overview
+description: How scores, human annotation, evaluators, online rules, issues, prompts, datasets, and experiments form a continuous LLM quality loop.
 ---
 
 import { CardGrid, LinkCard } from "@astrojs/starlight/components";
+import Diagram from "../../../../components/Diagram.astro";
+import evalLoopSvg from "../../../../assets/diagrams/eval-loop.svg?raw";
 
-Evaluation turns the traces cetra records into numbers you can filter, chart and compare. This page lists the five building blocks and tells you which one to use.
+cetra connects **online evaluation** (scoring live traffic, clustering recurring failure modes, alerting on drops) with **offline evaluation** (curating real failures into versioned datasets, testing prompts in the Playground, and running `evaluate()` before you ship).
 
-## The building blocks
+<Diagram
+  svg={evalLoopSvg}
+  alt="Closed evaluation loop: online production traces flow through online rules, judges, user feedback, and annotation queues into scores, issues, and alerts; failing traces are curated into versioned datasets, refined in Prompts and Playground, tested with evaluate() experiments against a baseline, and deployed back into production."
+  caption="The offline + online evaluation loop in cetra."
+/>
 
-- **Scores** are the values attached to a trace, a span or a session. Everything else on this page writes or reads scores.
-- **Evaluators** produce scores: a built-in check, an LLM judge or a webhook you run.
-- **Online rules** run an evaluator on live traces that match a filter.
-- **Datasets** are versioned sets of inputs, with an expected output when you have one.
-- **Experiments** run your application on a dataset, score each run and keep the results so you can compare them.
+## Building blocks
 
-## Which one to use
-
-| I want to … | Use |
+| Building block | Role |
 |---|---|
-| Grade every production trace automatically | An [online rule](/docs/evaluation/online-rules/) with an [evaluator](/docs/evaluation/evaluators/) |
-| Check a change before I ship it | An [experiment](/docs/evaluation/experiments/) on a [dataset](/docs/evaluation/datasets/) |
-| Collect thumbs up or down from my users | [Scores from the browser](/docs/evaluation/scores/#write-a-score-from-a-browser) |
-| Record a number from my own code | [A score from the SDK or the API](/docs/evaluation/scores/) |
-| Review traces by hand | [Human annotation](/docs/evaluation/annotation/) |
-| Review a list of traces, spans or sessions in turn | [Annotation queues](/docs/evaluation/annotation-queues/) |
-| Run a judge on one trace now | [A test run or a manual run](/docs/evaluation/evaluators/#test-a-judge-on-a-trace) |
+| **Scores & queues** | Typed quality signals (`numeric`, `boolean`, `categorical`, `text`) from code, end users, or human review queues |
+| **Evaluators** | Reusable deterministic checks, LLM-as-a-judge rubrics, and signed webhooks |
+| **Online rules** | Automatic evaluation over live traffic with filters, sampling, and USD budgets |
+| **Issues** | Groups repeating errors or bad scores, user feedback, and topics into triaged issues |
+| **Prompts & Playground** | Versioned prompt registry with protected labels (`production`) and a 4-column test bench |
+| **Datasets & experiments** | Versioned test sets run via SDK `evaluate()` with side-by-side regression diffs |
 
-## Where to go next
+## Recommended order
+
+1. **Collect signals** — capture user thumbs up/down with `@cetra-ai/sdk/browser`, log domain checks with `cetra.score()`, or review a batch of traces in an annotation queue.
+2. **Automate online checks** — attach deterministic checks or budgeted LLM judges to **Online rules**, and turn on an **Errors** or **Bad scores** issue source.
+3. **Turn failures into datasets** — export failing traces or issues straight into a versioned **Dataset**.
+4. **Gate releases** — iterate in the **Playground**, run `evaluate()` in CI against your baseline, and move the `production` prompt label once scores improve.
 
 <CardGrid>
   <LinkCard
-    title="Scores"
-    description="Write, update and filter scores."
-    href="/docs/evaluation/scores/"
+    title="Scores & human annotation"
+    description="Programmatic scores, browser user feedback, score definitions, and annotation queues."
+    href="/docs/evaluation/scores-and-annotation/"
   />
   <LinkCard
-    title="Evaluators and LLM judges"
-    description="Checks, judges and webhooks."
+    title="Evaluators & LLM judges"
+    description="Deterministic checks, MiniJinja LLM judges, webhooks, and organization LLM connections."
     href="/docs/evaluation/evaluators/"
   />
   <LinkCard
-    title="Experiments"
-    description="Compare versions of your application on a dataset."
-    href="/docs/evaluation/experiments/"
+    title="Online evaluation & issues"
+    description="Score live traffic with budgets and cluster repeating failures into triaged issues."
+    href="/docs/evaluation/online-evaluation-and-issues/"
+  />
+  <LinkCard
+    title="Prompts & Playground"
+    description="Versioned prompts with cached SDK resolution and side-by-side model comparison."
+    href="/docs/evaluation/prompts-and-playground/"
+  />
+  <LinkCard
+    title="Datasets & experiments"
+    description="Versioned datasets, SDK evaluate() experiments, and regression diffs."
+    href="/docs/evaluation/datasets-and-experiments/"
   />
 </CardGrid>

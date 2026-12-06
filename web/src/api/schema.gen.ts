@@ -72,7 +72,7 @@ export interface paths {
         put?: never;
         /**
          * Start a device sign-in
-         * @description Issues a device code for `cetra login` or `cetra-cli init` (RFC 8628, D-AO-3). The CLI shows `user_code`, opens `verification_uri_complete` and polls `POST /api/auth/device/token` every `interval` seconds. The codes expire after `expires_in` seconds. No cookie and no `Origin` are needed. Ten codes a minute per client network (an IPv6 address counts by its /64); over that is 429.
+         * @description Issues a device code for `cetra login` or `cetra-cli init` (RFC 8628). The CLI shows `user_code`, opens `verification_uri_complete` and polls `POST /api/auth/device/token` every `interval` seconds. The codes expire after `expires_in` seconds. No cookie and no `Origin` are needed. Ten codes a minute per client network (an IPv6 address counts by its /64); over that is 429.
          */
         post: operations["post_device_code"];
         delete?: never;
@@ -323,7 +323,7 @@ export interface paths {
         };
         /**
          * Read an org's SAML service provider metadata
-         * @description The SP metadata document of the org's SAML provider (D-SA-12): the entity ID and the assertion consumer service URL to register at the identity provider. Public, with no session. 404 when the org has no SAML provider.
+         * @description The SP metadata document of the org's SAML provider: the entity ID and the assertion consumer service URL to register at the identity provider. Public, with no session. 404 when the org has no SAML provider.
          */
         get: operations["get_saml_metadata"];
         put?: never;
@@ -345,7 +345,7 @@ export interface paths {
         put?: never;
         /**
          * Finish an org's SAML login
-         * @description The assertion consumer service (D-SA-10, D-SA-12). The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated as D-SA-9 describes, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check (D141): the pending login and its binder cookie are the check. The form is at most 256 KiB.
+         * @description The assertion consumer service. The identity provider posts the `SAMLResponse` form here, with the `RelayState` it received. The response is validated against the organization's SAML identity provider settings, and each login is single use. A failure redirects to `/login?error=saml_invalid`; a response the server does not accept, such as one with an encrypted assertion, redirects to `/login?error=saml_unsupported`. The route is exempt from the `Origin` check: the pending login and its binder cookie are the check. The form is at most 256 KiB.
          */
         post: operations["post_saml_acs"];
         delete?: never;
@@ -363,7 +363,7 @@ export interface paths {
         };
         /**
          * Start an org's SAML login
-         * @description Starts a login through the org's SAML provider (D-SA-5, D-SA-10). The same URL is the identity provider's tile link. A missing or disabled provider redirects to `/login?error=sso_unavailable` with no cookie. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.
+         * @description Starts a login through the org's SAML provider. The same URL is the identity provider's tile link. A missing or disabled provider redirects to `/login?error=sso_unavailable` with no cookie. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.
          */
         get: operations["get_saml_start"];
         put?: never;
@@ -417,7 +417,7 @@ export interface paths {
         };
         /**
          * Start an org's single sign-on login
-         * @description Starts a login through the identity provider of the org that owns the email domain (D-P-60). A domain that is not verified, a disabled provider (except for an owner's Test sign-in, D-P-57) and an unknown domain all redirect to `/login?error=sso_unavailable` with no cookie. Discovery and authorize share 300 requests a minute per client IP; a burst over that is 429. `redirect` is kept as for the instance providers.
+         * @description Starts a login through the identity provider of the org that owns the email domain. A domain that is not verified, a disabled provider (except for an owner's Test sign-in) and an unknown domain all redirect to `/login?error=sso_unavailable` with no cookie. Discovery and authorize share 300 requests a minute per client IP; a burst over that is 429. `redirect` is kept as for the instance providers.
          */
         get: operations["get_sso_authorize"];
         put?: never;
@@ -439,7 +439,7 @@ export interface paths {
         put?: never;
         /**
          * Ask whether an email's domain signs in through an org
-         * @description Answers whether the email's domain has an org provider that is enabled (D-P-60). The answer depends only on the domain, so no account is needed and nothing is logged. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.
+         * @description Answers whether the email's domain has an org provider that is enabled. The answer depends only on the domain, so no account is needed and nothing is logged. Shares the per-IP bucket of 300 a minute with `/api/auth/sso/authorize`; over it is 429.
          */
         post: operations["post_sso_discover"];
         delete?: never;
@@ -479,7 +479,7 @@ export interface paths {
         put?: never;
         /**
          * Register a device code the control plane issued
-         * @description Needs a `control_plane` bearer token with the `device` scope (D-AO-14). The control plane sends the lowercase hex SHA-256 of a device code it issued, its user code, purpose, host and expiry; the cell then answers that code as if it had issued it. An identical retry of a pending code answers 204 again. Any other clash with a registered code (the same hash or the same user code, with other details) answers 409. A malformed field answers 400. Registered codes count against the same 10 000 pending codes as issued ones: a full cell answers 503.
+         * @description Needs a `control_plane` bearer token with the `device` scope. The control plane sends the lowercase hex SHA-256 of a device code it issued, its user code, purpose, host and expiry; the cell then answers that code as if it had issued it. An identical retry of a pending code answers 204 again. Any other clash with a registered code (the same hash or the same user code, with other details) answers 409. A malformed field answers 400. Registered codes count against the same 10 000 pending codes as issued ones: a full cell answers 503.
          */
         post: operations["post_internal_device_code"];
         delete?: never;
@@ -499,7 +499,7 @@ export interface paths {
         put?: never;
         /**
          * Look up a user's memberships
-         * @description Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.
+         * @description Needs a `control_plane` bearer token with the `members` scope. The user is the one whose OIDC subject at the control plane's provider (`entitlements.control_plane_provider`) matches `subject`; when no identity has the subject, the user with `email`. Lists the user's active orgs sorted by slug, each with its id, slug, name and the user's role. An unknown user answers 200 with no orgs; an invalid email answers 400 only when the subject finds no user.
          */
         post: operations["post_internal_membership_lookup"];
         delete?: never;
@@ -519,7 +519,7 @@ export interface paths {
         put?: never;
         /**
          * Create an org
-         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused.
+         * @description Needs a `control_plane` bearer token with the `orgs` scope. The id is the control plane's, and it is a UUIDv7. An existing id answers 200 with the stored org and changes nothing. A new id creates the org and makes the owner its owner: a new user is created verified without a password, and an existing user is reused. A disabled user or an instance admin cannot be the owner (422 `owner_not_allowed`). An id that is being deleted, or was deleted, answers 409 `conflict`; a deleted id is never reused. The slug is derived from the name; when it is taken, or the name has no ASCII letters or digits, a random suffix is added. When no free slug is found the call answers 503 `slug_unavailable`, which may be retried. The org is created with its first project, "Default" (slug `default`).
          */
         post: operations["post_internal_org"];
         delete?: never;
@@ -540,7 +540,7 @@ export interface paths {
         post?: never;
         /**
          * Drop an org
-         * @description Needs a `control_plane` bearer token with the `orgs` scope. Starts the org's drop (D-M-7) with no confirm: the org is gone from every route at once, and its projects and data are erased in the background. Answers 202 with the deletion while it runs and 200 once it is applied. Repeats answer for the org's newest org deletion, so the call is idempotent. An org that was never dropped answers 404.
+         * @description Needs a `control_plane` bearer token with the `orgs` scope. Starts the org's drop with no confirm: the org is gone from every route at once, and its projects and data are erased in the background. Answers 202 with the deletion while it runs and 200 once it is applied. Repeats answer for the org's newest org deletion, so the call is idempotent. An org that was never dropped answers 404.
          */
         delete: operations["delete_internal_org"];
         options?: never;
@@ -558,7 +558,7 @@ export interface paths {
         get?: never;
         /**
          * Store the org's entitlement token
-         * @description The control plane sends a signed `kind: org` token for the org (D-P-11). The signature is the credential, so the route takes no session or bearer. A verified token is stored and applied; a failed one counts against the IP limit.
+         * @description The control plane sends a signed `kind: org` token for the org. The signature is the credential, so the route takes no session or bearer. A verified token is stored and applied; a failed one counts against the IP limit.
          */
         put: operations["put_org_entitlements_token"];
         post?: never;
@@ -619,7 +619,7 @@ export interface paths {
         put?: never;
         /**
          * Delete a user
-         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).
+         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Deletes the user in one transaction and answers its id in this cell as `user_id`, for the control plane to delete what it keeps under that id. Its invites and API keys stay, without their creator. Orgs where the user was the only owner stay, without an owner, and are listed in `sole_owner_of` for the control plane to resolve. An unknown user answers 200 without `user_id` and with an empty list, so a retry is safe; the control plane keeps the id from the first answer. An instance admin cannot be managed (403 `forbidden`).
          */
         post: operations["post_internal_user_delete"];
         delete?: never;
@@ -639,7 +639,7 @@ export interface paths {
         put?: never;
         /**
          * Disable a user
-         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Revokes the user's sessions and personal tokens, as `revoke` does, and sets the user disabled. Unlike the instance admin's disable, the last owner of an org may be disabled: the org stays. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.
+         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Revokes the user's sessions and personal tokens, as `revoke` does, and sets the user disabled. Unlike the instance admin's disable, the last owner of an org may be disabled: the org stays. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.
          */
         post: operations["post_internal_user_disable"];
         delete?: never;
@@ -659,7 +659,7 @@ export interface paths {
         put?: never;
         /**
          * End a user's sessions and personal tokens
-         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider (D-S-9). The email is checked only then (400 for an invalid one). Deletes the user's web sessions and revokes its personal tokens; the user can sign in again. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.
+         * @description Needs a `control_plane` bearer token with the `users` scope. The user is named by its OIDC subject at the control plane's provider (`entitlements.control_plane_provider`), or, when no identity has that subject, by its email if that user has no identity at that provider. The email is checked only then (400 for an invalid one). Deletes the user's web sessions and revokes its personal tokens; the user can sign in again. An instance admin cannot be managed (403 `forbidden`). An unknown user answers 404.
          */
         post: operations["post_internal_user_revoke"];
         delete?: never;
@@ -911,7 +911,7 @@ export interface paths {
         put?: never;
         /**
          * Send product analytics events
-         * @description Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`). At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.
+         * @description Session only. Web events of the catalog (`page.viewed` with a route template, `command_palette.opened`, `live_tail.toggled`, `list_layout.changed`, `theme.changed`, `assistant.panel_opened`, `first_run.shown`, `first_run.path_chosen`, `first_run.first_trace_seen`). An event's `project` is the page's project, or a project id alone. At most 50 events and 64 KiB are read, and 60 requests a minute per user. Unknown names and properties and invalid values are dropped; when a PostHog sink runs, events of orgs or projects the user cannot read are dropped too. The user comes from the session. `DNT: 1` or `Sec-GPC: 1` keeps the events out of PostHog. With no PostHog sink the events are dropped. Always 204 once signed in.
          */
         post: operations["post_analytics_events"];
         delete?: never;
@@ -1016,7 +1016,10 @@ export interface paths {
         /** List organizations */
         get: operations["list_orgs"];
         put?: never;
-        /** Create an organization */
+        /**
+         * Create an organization
+         * @description Creates the org and its first project in one transaction: named `project_name`, else "Default" with slug `default`. A derived org slug takes the first free of `<slug>`, `<slug>-2` … `<slug>-99`; an explicit slug that is taken answers 409.
+         */
         post: operations["post_org"];
         delete?: never;
         options?: never;
@@ -1037,7 +1040,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an organization (owners, session only)
-         * @description Answers 202; the organization and all its projects are erased in the background. Its deletion record is then kept in the database and the audit log only. Needs a browser session: API keys and personal access tokens get 403 (D-P-70).
+         * @description Answers 202; the organization and all its projects are erased in the background. Its deletion record is then kept in the database and the audit log only. Needs a browser session: API keys and personal access tokens get 403.
          */
         delete: operations["delete_org"];
         options?: never;
@@ -1055,12 +1058,12 @@ export interface paths {
         };
         /**
          * Get the organization's assistant setting
-         * @description Organization members and above, and viewers. Answers `enabled: false` while the org never saved one (D-AS-3).
+         * @description Organization members and above, and viewers. Answers `enabled: false` while the org never saved one.
          */
         get: operations["get_org_assistant"];
         /**
          * Save the organization's assistant setting
-         * @description Organization admins and owners, with a session. Enabling needs a connection and a model, and runs the tool-calling test first; a failed test saves nothing (D-AS-3, D-AS-24). Disabling needs no test.
+         * @description Organization admins and owners, with a session. Enabling needs a connection and a model, and runs the tool-calling test first; a failed test saves nothing. Disabling needs no test.
          */
         put: operations["put_org_assistant"];
         post?: never;
@@ -1081,7 +1084,7 @@ export interface paths {
         put?: never;
         /**
          * Test a connection for the assistant
-         * @description Organization admins and owners, with a session. Runs the tool-calling test on the connection and saves nothing (D-AS-24). A provider failure is `ok: false`, not an error status.
+         * @description Organization admins and owners, with a session. Runs the tool-calling test on the connection and saves nothing. A provider failure is `ok: false`, not an error status.
          */
         post: operations["post_org_assistant_test"];
         delete?: never;
@@ -1224,7 +1227,7 @@ export interface paths {
         };
         /**
          * Read the org's entitlements
-         * @description Features the org may use now and where Upgrade buttons go (D179). Any org member.
+         * @description Features the org may use now and where Upgrade buttons go. Any org member.
          */
         get: operations["get_org_entitlements"];
         put?: never;
@@ -1454,7 +1457,7 @@ export interface paths {
         };
         /**
          * Read the plans the org can buy
-         * @description On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.
+         * @description On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.
          */
         get: operations["get_org_offers"];
         put?: never;
@@ -1492,7 +1495,7 @@ export interface paths {
         };
         /**
          * Read the projects' last 24 hours
-         * @description The org home's activity of the requested projects (D-C-27): traces, error traces and the sum of `cost_total` (USD) with the default exclusions, 24 hourly buckets from `from` (the epoch-aligned hours whose last one holds the request time; `to` is one nanosecond after it), and `last_ingest_at` when the server has received spans for the project since it started. `ids` is 1 to 50 distinct project ids, comma-separated; the answer follows their order. Unknown ids, ids of another org and projects hidden from the caller are left out. A project whose query fails or runs out of time is listed in `unavailable`. Any org member, through a session or a personal access token.
+         * @description The org home's activity of the requested projects: traces, error traces and the sum of `cost_total` (USD) with the default exclusions, 24 hourly buckets from `from` (the epoch-aligned hours whose last one holds the request time; `to` is one nanosecond after it), and `last_ingest_at` when the server has received spans for the project since it started. `ids` is 1 to 50 distinct project ids, comma-separated; the answer follows their order. Unknown ids, ids of another org and projects hidden from the caller are left out. A project whose query fails or runs out of time is listed in `unavailable`. Any org member, through a session or a personal access token.
          */
         get: operations["get_projects_activity"];
         put?: never;
@@ -1512,7 +1515,7 @@ export interface paths {
         };
         /**
          * Read the org's SCIM provisioning settings
-         * @description The enabled flag, the default role, the SCIM base URL, the verified SCIM domains and the live tokens, without their secrets. Owners only, session only (D-EA-15). Needs no feature, so the page stays readable after a lapse.
+         * @description The enabled flag, the default role, the SCIM base URL, the verified SCIM domains and the live tokens, without their secrets. Owners only, session only. Needs no feature, so the page stays readable after a lapse.
          */
         get: operations["get_org_scim"];
         put?: never;
@@ -1522,7 +1525,7 @@ export interface paths {
         head?: never;
         /**
          * Turn the org's SCIM provisioning on or off, or change the default role
-         * @description Turning SCIM on or changing the default role needs the `scim` feature, and turning SCIM on needs a verified domain (409). Turning it off always works. The default role is `viewer` or `member`. While SCIM is on, managed members cannot be changed by hand (D-EA-18). Owners only, session only.
+         * @description Turning SCIM on or changing the default role needs the `scim` feature, and turning SCIM on needs a verified domain (409). Turning it off always works. The default role is `viewer` or `member`. While SCIM is on, managed members cannot be changed by hand. Owners only, session only.
          */
         patch: operations["update_org_scim"];
         trace?: never;
@@ -1536,7 +1539,7 @@ export interface paths {
         };
         /**
          * List the SCIM groups and their role mappings
-         * @description Every SCIM group of the org, by display name, with its member count and its role mapping (D-EA-14). Owners only, session only.
+         * @description Every SCIM group of the org, by display name, with its member count and its role mapping. Owners only, session only.
          */
         get: operations["list_org_scim_groups"];
         put?: never;
@@ -1557,7 +1560,7 @@ export interface paths {
         get?: never;
         /**
          * Set a SCIM group's role mapping
-         * @description Replaces the group's org role and project roles (D-EA-14). A member gets the highest of their groups' roles, else the default role; owners are never changed. The org role is `admin`, `member` or `viewer`; `owner` is a 400. Raising a role needs the `scim` feature, and writing a project role needs `project_roles`; lowering works without them (D-EA-19). A mapping with neither an org role nor a project is a 400: delete it instead. While SCIM is on, the group's members are recomputed. Owners only, session only.
+         * @description Replaces the group's org role and project roles. A member gets the highest of their groups' roles, else the default role; owners are never changed. The org role is `admin`, `member` or `viewer`; `owner` is a 400. Raising a role needs the `scim` feature, and writing a project role needs `project_roles`; lowering works without them. A mapping with neither an org role nor a project is a 400: delete it instead. While SCIM is on, the group's members are recomputed. Owners only, session only.
          */
         put: operations["put_org_scim_group_mapping"];
         post?: never;
@@ -1620,7 +1623,7 @@ export interface paths {
         };
         /**
          * Read the org's identity provider and domains
-         * @description The provider without its client secret, the email domains with their TXT records, and the callback URL. Owners only, session only (D-P-51). Needs no feature, so the settings stay readable after a lapse (D-P-61).
+         * @description The provider without its client secret, the email domains with their TXT records, and the callback URL. Owners only, session only. Needs no feature, so the settings stay readable after a lapse.
          */
         get: operations["get_org_sso"];
         put?: never;
@@ -1630,7 +1633,7 @@ export interface paths {
         head?: never;
         /**
          * Turn the org's identity provider on, off or enforced
-         * @description Sets `enabled` and `enforced`, each optional (D-P-57, D-P-58, D-P-61). Turning enforcement on needs a verified domain, a sign-in through the provider, and this session's own sign-in through it when the caller's domain is covered. It revokes the password sessions and personal access tokens of the covered users, except instance admins (D-P-58). A provider cannot be disabled while enforced. Owners only, session only (D-P-51).
+         * @description Sets `enabled` and `enforced`, each optional. Turning enforcement on needs a verified domain, a sign-in through the provider, and this session's own sign-in through it when the caller's domain is covered. It revokes the password sessions and personal access tokens of the covered users, except instance admins. A provider cannot be disabled while enforced. Owners only, session only.
          */
         patch: operations["patch_org_sso"];
         trace?: never;
@@ -1646,7 +1649,7 @@ export interface paths {
         put?: never;
         /**
          * Add an email domain to the org's SSO
-         * @description Adds a pending domain (D-P-54). The domain is trimmed, lowercased and checked as a DNS name; a domain the server configuration owns is refused. Prove it with the TXT record of the response, then call the verify route. Up to 20 domains per org. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only.
+         * @description Adds a pending domain. The domain is trimmed, lowercased and checked as a DNS name; a domain the server configuration owns is refused. Prove it with the TXT record of the response, then call the verify route. Up to 20 domains per org. Needs the Teams add-on or an enterprise licence. Owners only, session only.
          */
         post: operations["post_org_sso_domain"];
         delete?: never;
@@ -1667,7 +1670,7 @@ export interface paths {
         post?: never;
         /**
          * Remove an email domain from the org's SSO
-         * @description Removes the domain, verified or not. The org stops routing its users through the provider. Owners only, session only (D-P-51).
+         * @description Removes the domain, verified or not. The org stops routing its users through the provider. Owners only, session only.
          */
         delete: operations["delete_org_sso_domain"];
         options?: never;
@@ -1686,7 +1689,7 @@ export interface paths {
         put?: never;
         /**
          * Verify an email domain with its DNS TXT record
-         * @description Looks up `_cetra-verify.<domain>` and verifies the domain when its value `cetra-verify=<token>` is there (D-P-54, D-P-64). An already verified domain answers 200 without a lookup. A domain another org holds moves to this org only when the holder's record is gone from the answer. At most 10 lookups per minute per org. A failed lookup answers 503. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only.
+         * @description Looks up `_cetra-verify.<domain>` and verifies the domain when its value `cetra-verify=<token>` is there. An already verified domain answers 200 without a lookup. A domain another org holds moves to this org only when the holder's record is gone from the answer. At most 10 lookups per minute per org. A failed lookup answers 503. Needs the Teams add-on or an enterprise licence. Owners only, session only.
          */
         post: operations["post_org_sso_domain_verify"];
         delete?: never;
@@ -1705,13 +1708,13 @@ export interface paths {
         get?: never;
         /**
          * Save the org's identity provider
-         * @description Creates or updates the org's one OIDC provider (D-P-52). The issuer's discovery document is loaded before anything is stored. The client secret is write-only: it is needed when creating, and when the issuer or client id changes. A new issuer deletes the org's identities. Needs the Teams add-on or an enterprise licence (D-P-61). Owners only, session only (D-P-51).
+         * @description Creates or updates the org's one OIDC provider. The issuer's discovery document is loaded before anything is stored. The client secret is write-only: it is needed when creating, and when the issuer or client id changes. A new issuer deletes the org's identities. Needs the Teams add-on or an enterprise licence. Owners only, session only.
          */
         put: operations["put_org_sso_provider"];
         post?: never;
         /**
          * Remove the org's identity provider
-         * @description Turn enforcement off first (409 otherwise). The org's identities for the provider go with it. Owners only, session only (D-P-51).
+         * @description Turn enforcement off first (409 otherwise). The org's identities for the provider go with it. Owners only, session only.
          */
         delete: operations["delete_org_sso_provider"];
         options?: never;
@@ -1729,7 +1732,7 @@ export interface paths {
         get?: never;
         /**
          * Save the org's SAML identity provider
-         * @description Creates or updates the org's one SAML provider (D-SA-17, D-SA-18). Give exactly one source: `metadata_url` (an `https` URL, fetched now and refreshed daily), `metadata_xml` (pasted), or `idp_entity_id`, `sso_url` and `certificates` together. With none of them, only the SAML settings are saved. Changing the IdP entity ID needs `confirm_entity_id_change: true` and deletes the org's identities. The server's public URL must be `https` (D-SA-19). Needs the org SSO and SAML features (D-P-61). Owners only, session only (D-P-51).
+         * @description Creates or updates the org's one SAML provider. Give exactly one source: `metadata_url` (an `https` URL, fetched now and refreshed daily), `metadata_xml` (pasted), or `idp_entity_id`, `sso_url` and `certificates` together. With none of them, only the SAML settings are saved. Changing the IdP entity ID needs `confirm_entity_id_change: true` and deletes the org's identities. The server's public URL must be `https`. Needs the org SSO and SAML features. Owners only, session only.
          */
         put: operations["put_org_saml_provider"];
         post?: never;
@@ -1748,7 +1751,7 @@ export interface paths {
         };
         /**
          * Read the org's usage by day
-         * @description Units, bytes and judge usage per UTC day, summed over the org's projects (D-P-42). `from` and `to` are inclusive days; the default is this month to today, and `to - from` is at most 365 days. Today's row counts flushed usage only, up to 10 seconds behind. Any org member.
+         * @description Units, bytes and judge usage per UTC day, summed over the org's projects. `from` and `to` are inclusive days; the default is this month to today, and `to - from` is at most 365 days. Today's row counts flushed usage only, up to 10 seconds behind. Any org member.
          */
         get: operations["get_org_usage"];
         put?: never;
@@ -1772,12 +1775,15 @@ export interface paths {
         post?: never;
         /**
          * Delete a project (org admins; session only)
-         * @description Answers 202; the project is gone from every route at once and its data is erased in the background. Needs a browser session: API keys and personal access tokens get 403 (D-P-70).
+         * @description Answers 202; the project is gone from every route at once and its data is erased in the background. Needs a browser session: API keys and personal access tokens get 403.
          */
         delete: operations["delete_project"];
         options?: never;
         head?: never;
-        /** Update a project */
+        /**
+         * Update a project
+         * @description A slug change is accepted while no API key was ever created for the project (`slug_changeable` on the project read); afterwards it is `409` with detail `slug fixed`. A slug another project of the org uses is `409` with detail `slug taken`. Both carry a `slug` field error.
+         */
         patch: operations["patch_project"];
         trace?: never;
     };
@@ -2169,7 +2175,7 @@ export interface paths {
         };
         /**
          * Get whether the caller can use the assistant
-         * @description Project members and above, with a session. Answers `usable` and, when it is false, the reason: `forbidden`, `restore_mode`, `disabled` or `no_connection` (D-AS-4, D-AS-16).
+         * @description Project members and above, with a session. Answers `usable` and, when it is false, the reason: `forbidden`, `restore_mode`, `disabled` or `no_connection`.
          */
         get: operations["get_project_assistant"];
         put?: never;
@@ -2189,13 +2195,13 @@ export interface paths {
         };
         /**
          * List the caller's assistant conversations
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). The conversations, newest activity first, without their messages. Not paged: at most 100 per user and project.
+         * @description Project members and above, with a session; only the conversation's author. The conversations, newest activity first, without their messages. Not paged: at most 100 per user and project.
          */
         get: operations["list_assistant_conversations"];
         put?: never;
         /**
          * Create an assistant conversation
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Takes no body. The conversation starts with an empty title.
+         * @description Project members and above, with a session; only the conversation's author. Takes no body. The conversation starts with an empty title.
          */
         post: operations["post_assistant_conversation"];
         delete?: never;
@@ -2213,21 +2219,21 @@ export interface paths {
         };
         /**
          * Get an assistant conversation
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). The conversation with its messages, oldest first. Any other id is 404.
+         * @description Project members and above, with a session; only the conversation's author. The conversation with its messages, oldest first. Any other id is 404.
          */
         get: operations["get_assistant_conversation"];
         put?: never;
         post?: never;
         /**
          * Delete an assistant conversation
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Deletes the conversation and its messages.
+         * @description Project members and above, with a session; only the conversation's author. Deletes the conversation and its messages.
          */
         delete: operations["delete_assistant_conversation"];
         options?: never;
         head?: never;
         /**
          * Rename an assistant conversation
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Sets the title, 1 to 80 characters after trimming. The conversation keeps its place in the list.
+         * @description Project members and above, with a session; only the conversation's author. Sets the title, 1 to 80 characters after trimming. The conversation keeps its place in the list.
          */
         patch: operations["patch_assistant_conversation"];
         trace?: never;
@@ -2242,7 +2248,7 @@ export interface paths {
         get?: never;
         /**
          * Rate an assistant message
-         * @description Project members and above, with a session; only the conversation's author (D-AS-4, D-AS-10). Sets the rating of an assistant message to `up` or `down`; `null` clears it. A user or tool message is `400`. Any other message is `404`.
+         * @description Project members and above, with a session; only the conversation's author. Sets the rating of an assistant message to `up` or `down`; `null` clears it. A user or tool message is `400`. Any other message is `404`.
          */
         put: operations["put_assistant_feedback"];
         post?: never;
@@ -2263,7 +2269,7 @@ export interface paths {
         put?: never;
         /**
          * Stream an assistant turn
-         * @description Members and above, with a session (D-AS-4). Streams one turn (D-AS-9); aborting the request cancels it. Not units (D-AS-11).
+         * @description Members and above, with a session. Streams one turn; aborting the request cancels it. Not units.
          */
         post: operations["post_assistant_turn"];
         delete?: never;
@@ -2397,7 +2403,7 @@ export interface paths {
         put?: never;
         /**
          * Get one widget's data
-         * @description Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). Spec 05 § Dashboard queries. The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
+         * @description Answers one widget query over `[from, to)`: a series (one value per bucket) or a total (one value over the range, with `compare` also the previous range). The dashboard's `filter` is a traces expression, and the default exclusions apply: evaluation, playground and assistant traces (`environment = cetra-eval`, `environment = cetra-playground` or `environment = cetra-assistant`) and experiment traces are left out unless `include_eval` or `include_experiments` is set. A read: a read-only personal access token and a `read` key may call it. Results are cached for 10 seconds per project and body.
          */
         post: operations["query_widget"];
         delete?: never;
@@ -2443,7 +2449,7 @@ export interface paths {
         };
         /**
          * The latest experiments of several datasets, with score means
-         * @description Any project member, or an API key with `read`. For each dataset of `ids` in the project, its 10 newest visible experiments with result and error counts, and their numeric and boolean score means (D-J-26). Storage busy or slow answers without `scores` and with `scores_unavailable: true`.
+         * @description Any project member, or an API key with `read`. For each dataset of `ids` in the project, its 10 newest visible experiments with result and error counts, and their numeric and boolean score means. Storage busy or slow answers without `scores` and with `scores_unavailable: true`.
          */
         get: operations["list_experiment_trends"];
         put?: never;
@@ -2469,7 +2475,7 @@ export interface paths {
         put?: never;
         /**
          * Create a dataset
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`.
          */
         post: operations["post_dataset"];
         delete?: never;
@@ -2494,14 +2500,14 @@ export interface paths {
         post?: never;
         /**
          * Delete a dataset
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Experiments keep their results; their dataset link is cleared.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Experiments keep their results; their dataset link is cleared.
          */
         delete: operations["delete_dataset"];
         options?: never;
         head?: never;
         /**
          * Update a dataset
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Setting a schema validates every live item first; up to 20 failures are listed (D-J-2).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Setting a schema validates every live item first; up to 20 failures are listed.
          */
         patch: operations["patch_dataset"];
         trace?: never;
@@ -2537,7 +2543,7 @@ export interface paths {
         put?: never;
         /**
          * Import items from a CSV or JSONL file
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-6). Creates one new version from the valid rows. A file with no valid row writes nothing; the error lists the rejected rows.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version from the valid rows. A file with no valid row writes nothing; the error lists the rejected rows.
          */
         post: operations["post_dataset_import"];
         delete?: never;
@@ -2557,7 +2563,7 @@ export interface paths {
         put?: never;
         /**
          * Preview the head of an import file
-         * @description Any project reader. Shows the columns and the first rows of a CSV or JSONL file and writes nothing (D-J-6).
+         * @description Any project reader. Shows the columns and the first rows of a CSV or JSONL file and writes nothing.
          */
         post: operations["post_dataset_import_preview"];
         delete?: never;
@@ -2581,7 +2587,7 @@ export interface paths {
         put?: never;
         /**
          * Add items
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version. A batch with any failing item writes nothing; the error lists the failing items.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version. A batch with any failing item writes nothing; the error lists the failing items.
          */
         post: operations["post_dataset_items"];
         delete?: never;
@@ -2589,7 +2595,7 @@ export interface paths {
         head?: never;
         /**
          * Edit items in one batch
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-23). Creates one new version holding every item that changes; items that change nothing are left out. A batch with any failing item writes nothing; the error lists the failing items.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version holding every item that changes; items that change nothing are left out. A batch with any failing item writes nothing; the error lists the failing items.
          */
         patch: operations["patch_dataset_items"];
         trace?: never;
@@ -2605,7 +2611,7 @@ export interface paths {
         put?: never;
         /**
          * Delete items in one batch
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-23). Creates one new version in which the listed items are gone; older versions still hold them.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version in which the listed items are gone; older versions still hold them.
          */
         post: operations["post_dataset_items_delete"];
         delete?: never;
@@ -2625,7 +2631,7 @@ export interface paths {
         put?: never;
         /**
          * Add an item copied from a trace or a span
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-8). Creates one new version holding one item copied from the trace root or from `span_id`; the request's fields replace the copied values. A trace that a pending deletion covers answers 404 and writes nothing (D-J-9).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version holding one item copied from the trace root or from `span_id`; the request's fields replace the copied values. A trace that a pending deletion covers answers 404 and writes nothing.
          */
         post: operations["post_dataset_item_from_trace"];
         delete?: never;
@@ -2645,7 +2651,7 @@ export interface paths {
         put?: never;
         /**
          * Add items from several traces
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-25). Copies 1 to 100 traces as `from-trace` does, in one new version. A trace that cannot be copied is listed in `skipped`; no copyable trace is a 400.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Copies 1 to 100 traces as `from-trace` does, in one new version. A trace that cannot be copied is listed in `skipped`; no copyable trace is a 400.
          */
         post: operations["post_dataset_items_from_traces"];
         delete?: never;
@@ -2670,14 +2676,14 @@ export interface paths {
         post?: never;
         /**
          * Delete an item
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version in which the item is gone; older versions still hold it.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version in which the item is gone; older versions still hold it.
          */
         delete: operations["delete_dataset_item"];
         options?: never;
         head?: never;
         /**
          * Edit an item
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Creates one new version. An edit that changes nothing creates none and answers the item as it is (D-J-3).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version. An edit that changes nothing creates none and answers the item as it is.
          */
         patch: operations["patch_dataset_item"];
         trace?: never;
@@ -2693,7 +2699,7 @@ export interface paths {
         put?: never;
         /**
          * Restore the items of an earlier version
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5, D-J-24). Creates one new version whose live items are those of the given earlier version. A version that changes nothing is a 400 on `version` and writes nothing.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Creates one new version whose live items are those of the given earlier version. A version that changes nothing is a 400 on `version` and writes nothing.
          */
         post: operations["restore_dataset"];
         delete?: never;
@@ -2731,7 +2737,7 @@ export interface paths {
         };
         /**
          * List the items a version changed
-         * @description Any project member, or an API key with `read`. The items the version added, edited or deleted, each with its revision before and after, paged by item id (D-J-24). A version outside 1 to the current one is 404.
+         * @description Any project member, or an API key with `read`. The items the version added, edited or deleted, each with its revision before and after, paged by item id. A version outside 1 to the current one is 404.
          */
         get: operations["list_dataset_version_changes"];
         put?: never;
@@ -2890,7 +2896,7 @@ export interface paths {
         };
         /**
          * Get evaluator stats
-         * @description Any project member can read. Jobs, costs, latencies and scores cover the last 7 UTC days (finished jobs are kept 7 days). `experiments_with_score` lists experiments that have a score named like the evaluator's output score in the last 30 days (D-I-48). Not cached.
+         * @description Any project member can read. Jobs, costs, latencies and scores cover the last 7 UTC days (finished jobs are kept 7 days). `experiments_with_score` lists experiments that have a score named like the evaluator's output score in the last 30 days. Not cached.
          */
         get: operations["get_evaluator_stats"];
         put?: never;
@@ -3004,7 +3010,7 @@ export interface paths {
         put?: never;
         /**
          * Create an experiment
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Pins the dataset's version and copies its items into the first page of the answer; the SDK pages the rest from the items list.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Pins the dataset's version and copies its items into the first page of the answer; the SDK pages the rest from the items list.
          */
         post: operations["post_experiment"];
         delete?: never;
@@ -3022,7 +3028,7 @@ export interface paths {
         };
         /**
          * Compare experiments
-         * @description Project members, a `read` personal access token or a `read` key (D-J-5). Two to four experiments of one dataset, the first the baseline: their summaries, the deltas of each candidate to the baseline, and one page of items with a cell per experiment.
+         * @description Project members, a `read` personal access token or a `read` key. Two to four experiments of one dataset, the first the baseline: their summaries, the deltas of each candidate to the baseline, and one page of items with a cell per experiment.
          */
         get: operations["compare_experiments"];
         put?: never;
@@ -3069,7 +3075,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an experiment
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5). Deletes the experiment and its results; the traces and scores in storage stay.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Deletes the experiment and its results; the traces and scores in storage stay.
          */
         delete: operations["delete_experiment"];
         options?: never;
@@ -3088,7 +3094,7 @@ export interface paths {
         put?: never;
         /**
          * Finish an experiment
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`.
          */
         post: operations["post_experiment_finish"];
         delete?: never;
@@ -3108,7 +3114,7 @@ export interface paths {
         put?: never;
         /**
          * Post results
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-J-5).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`.
          */
         post: operations["post_experiment_results"];
         delete?: never;
@@ -3166,7 +3172,7 @@ export interface paths {
         };
         /**
          * List issue sources
-         * @description Any project member can read. `org_active_sources` counts the enabled sources of the whole org for the plan's active-source limit (D-IC-13).
+         * @description Any project member can read. `org_active_sources` counts the enabled sources of the whole org for the plan's active-source limit.
          */
         get: operations["list_issue_sources"];
         put?: never;
@@ -3197,7 +3203,7 @@ export interface paths {
         post?: never;
         /**
          * Delete an issue source
-         * @description Project members and above. API keys cannot call it. The source's issues and their events are deleted with it; the occurrence scores stay (D-IC-3).
+         * @description Project members and above. API keys cannot call it. The source's issues and their events are deleted with it; the occurrence scores stay.
          */
         delete: operations["delete_issue_source"];
         options?: never;
@@ -3304,7 +3310,7 @@ export interface paths {
         put?: never;
         /**
          * Add an issue's occurrences to a dataset
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-IC-22). Copies the most recent occurrence traces of the issue and of the issues merged into it, one item per trace and up to `limit` (default and maximum 100), into the dataset as one new version, as `items/from-traces` does. An occurrence with an error span uses that span, else the trace root. Items get the metadata `cetra.issue_id`. A trace that cannot be copied is listed in `skipped`; no occurrence in the data window or no copyable trace is a 400.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Copies the most recent occurrence traces of the issue and of the issues merged into it, one item per trace and up to `limit` (default and maximum 100), into the dataset as one new version, as `items/from-traces` does. An occurrence with an error span uses that span, else the trace root. Items get the metadata `cetra.issue_id`. A trace that cannot be copied is listed in `skipped`; no occurrence in the data window or no copyable trace is a 400.
          */
         post: operations["post_issue_dataset_items"];
         delete?: never;
@@ -3384,7 +3390,7 @@ export interface paths {
         put?: never;
         /**
          * Send an issue's occurrences to an annotation queue
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-IC-30). Adds the targets of the most recent occurrences of the issue and of the issues merged into it (the issue and its 7 busiest merged issues over the last 14 days, newest first) to the annotation queue `queue`, up to `limit` targets (default 100, at most 1 000), through the same path as `POST …/annotation-queues/{id}/items`. A trace queue gets each occurrence's trace, a span queue its span, a session queue its session; each target once. An occurrence without that target is listed in `skipped`, its `index` being its position among the occurrences read newest first; so is a target that is unknown, hidden by the data window, an evaluation trace or blocked by a deletion. A target already in the queue counts as `existing`. The answer is 201 whatever the counts. 400 on `limit`, or on `issue` when the issue has no occurrence in the data window; 404 for a missing issue or queue; a queue that would pass 100 000 items is 422 and nothing is added.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Adds the targets of the most recent occurrences of the issue and of the issues merged into it (the issue and its 7 busiest merged issues over the last 14 days, newest first) to the annotation queue `queue`, up to `limit` targets (default 100, at most 1 000), through the same path as `POST …/annotation-queues/{id}/items`. A trace queue gets each occurrence's trace, a span queue its span, a session queue its session; each target once. An occurrence without that target is listed in `skipped`, its `index` being its position among the occurrences read newest first; so is a target that is unknown, hidden by the data window, an evaluation trace or blocked by a deletion. A target already in the queue counts as `existing`. The answer is 201 whatever the counts. 400 on `limit`, or on `issue` when the issue has no occurrence in the data window; 404 for a missing issue or queue; a queue that would pass 100 000 items is 422 and nothing is added.
          */
         post: operations["post_issue_queue_items"];
         delete?: never;
@@ -3525,7 +3531,7 @@ export interface paths {
         };
         /**
          * List online rules
-         * @description Any project member can read. `org_enabled_rules` counts the enabled rules of the whole org (D-I-32).
+         * @description Any project member can read. `org_enabled_rules` counts the enabled rules of the whole org.
          */
         get: operations["list_online_rules"];
         put?: never;
@@ -3551,7 +3557,7 @@ export interface paths {
         put?: never;
         /**
          * Count what a rule's filter matches
-         * @description Project members and above. API keys cannot call it. Counts the traces or spans the filter matches in the window (default: the last 24 hours, at most 30 days), at most 10 000, leaving out evaluation and experiment traces whatever the filter says (D-I-9).
+         * @description Project members and above. API keys cannot call it. Counts the traces or spans the filter matches in the window (default: the last 24 hours, at most 30 days), at most 10 000, leaving out evaluation and experiment traces whatever the filter says.
          */
         post: operations["post_online_rule_preview"];
         delete?: never;
@@ -3569,7 +3575,7 @@ export interface paths {
         };
         /**
          * Get online rule stats
-         * @description Any project member can read. Jobs and scores cover the last 24 hours, per hour: the finished jobs (`done`, `failed`, `skipped`) by finished time, and the live scores of each rule read with its evaluator's current output type (D-I-50). One entry per rule, none left out. Not cached.
+         * @description Any project member can read. Jobs and scores cover the last 24 hours, per hour: the finished jobs (`done`, `failed`, `skipped`) by finished time, and the live scores of each rule read with its evaluator's current output type. One entry per rule, none left out. Not cached.
          */
         get: operations["get_online_rule_stats"];
         put?: never;
@@ -3623,7 +3629,7 @@ export interface paths {
         put?: never;
         /**
          * Start an online rule backfill
-         * @description Project members and above. API keys cannot call it. Starts a backfill: up to `max_targets` targets of the window, newest first, are sampled and queued at the lowest priority, skipping targets the rule already scored. 409 when the rule is disabled or paused, or already has a running backfill (D-I-25).
+         * @description Project members and above. API keys cannot call it. Starts a backfill: up to `max_targets` targets of the window, newest first, are sampled and queued at the lowest priority, skipping targets the rule already scored. 409 when the rule is disabled or paused, or already has a running backfill.
          */
         post: operations["post_backfill"];
         delete?: never;
@@ -3643,7 +3649,7 @@ export interface paths {
         put?: never;
         /**
          * Estimate an online rule backfill
-         * @description Project members and above. API keys cannot call it. Counts the rule's targets in the window (at most `max_targets`, newest first, evaluation and experiment traces left out), how many the sample rate keeps, and, for an LLM judge, the tokens and cost they would use. Targets the rule already scored are counted; the run skips them (D-I-38, D-I-40).
+         * @description Project members and above. API keys cannot call it. Counts the rule's targets in the window (at most `max_targets`, newest first, evaluation and experiment traces left out), how many the sample rate keeps, and, for an LLM judge, the tokens and cost they would use. Targets the rule already scored are counted; the run skips them.
          */
         post: operations["post_backfill_estimate"];
         delete?: never;
@@ -3706,7 +3712,7 @@ export interface paths {
         get: operations["get_prompt_settings"];
         /**
          * Set the prompt settings
-         * @description Project admins (D-V-10).
+         * @description Project admins.
          */
         put: operations["put_prompt_settings"];
         post?: never;
@@ -3731,7 +3737,7 @@ export interface paths {
         put?: never;
         /**
          * Create a prompt
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.
          */
         post: operations["post_prompt"];
         delete?: never;
@@ -3756,14 +3762,14 @@ export interface paths {
         post?: never;
         /**
          * Delete a prompt
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.
          */
         delete: operations["delete_prompt"];
         options?: never;
         head?: never;
         /**
          * Update a prompt
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Changes the description and the tags. The name, the type and the versions never change.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Changes the description and the tags. The name, the type and the versions never change.
          */
         patch: operations["patch_prompt"];
         trace?: never;
@@ -3798,13 +3804,13 @@ export interface paths {
         get?: never;
         /**
          * Move a label
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Points the label at the version, creating it when it is new; a protected label needs a project admin or a `write` key (D-V-10). `latest` is computed and cannot be set.
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Points the label at the version, creating it when it is new; a protected label needs a project admin or a `write` key. `latest` is computed and cannot be set.
          */
         put: operations["put_prompt_label"];
         post?: never;
         /**
          * Remove a label
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). The versions stay; a protected label needs a project admin or a `write` key (D-V-10).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. The versions stay; a protected label needs a project admin or a `write` key.
          */
         delete: operations["delete_prompt_label"];
         options?: never;
@@ -3821,7 +3827,7 @@ export interface paths {
         };
         /**
          * Get per-version prompt metrics
-         * @description Any project member, or an API key with `read`. Default window: the last 7 days; at most 90 days (D-V-17).
+         * @description Any project member, or an API key with `read`. Default window: the last 7 days; at most 90 days.
          */
         get: operations["get_prompt_metrics"];
         put?: never;
@@ -3841,7 +3847,7 @@ export interface paths {
         };
         /**
          * Resolve a prompt to a version
-         * @description Any project member, or an API key with `read`. Answers the version that a label (default `production`), `latest` or `version` points at (D-V-9). The answer carries a strong `ETag`; a request whose `If-None-Match` matches gets `304` (D-V-12). The tag covers the whole body, including the computed `latest` label, so it changes when a newer version is saved.
+         * @description Any project member, or an API key with `read`. Answers the version that a label (default `production`), `latest` or `version` points at. The answer carries a strong `ETag`; a request whose `If-None-Match` matches gets `304`. The tag covers the whole body, including the computed `latest` label, so it changes when a newer version is saved.
          */
         get: operations["get_prompt_resolve"];
         put?: never;
@@ -3867,7 +3873,7 @@ export interface paths {
         put?: never;
         /**
          * Create a version
-         * @description Project members and above, a read-write personal access token, or an API key with `write` (D-V-13). Protected labels need a project admin or a `write` key (D-V-10).
+         * @description Project members and above, a read-write personal access token, or an API key with `write`. Protected labels need a project admin or a `write` key.
          */
         post: operations["post_prompt_version"];
         delete?: never;
@@ -3955,7 +3961,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get the schema */
+        /**
+         * Get the schema
+         * @description Returns the logical views, columns, and functions available to the filter language and SQL console.
+         */
         get: operations["get_schema"];
         put?: never;
         post?: never;
@@ -4020,7 +4029,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** List scores */
+        /**
+         * List scores
+         * @description Lists scores in the project, filtered by target, name, source, experiment, time range, or filter expression.
+         */
         get: operations["list_scores"];
         put?: never;
         /**
@@ -4125,7 +4137,7 @@ export interface paths {
         put?: never;
         /**
          * Run a SQL query
-         * @description Runs one read-only statement over the project's `spans`, `traces`, `sessions` and `scores` views (spec 05 § SQL console). `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.
+         * @description Runs one read-only statement over the project's `traces`, `spans`, `sessions`, `scores`, `experiment_items`, and `dataset_items` views. `from` and `to` window `spans` and `traces` on `start_time` and `scores` on `created_at`. Without them the query reads all history. At most 10,000 rows; `truncated` says when more matched. SQL errors are `invalid_filter` on the `query` field, with a `position` when one is known. Exports stream; an error before the first row is a problem document, a later one cuts the transfer. `timeout_ms` bounds the whole export.
          */
         post: operations["run_sql"];
         delete?: never;
@@ -4221,7 +4233,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Get a span */
+        /**
+         * Get a span
+         * @description Returns one span by trace and span ID, including its normalized input, output, messages, attributes, events, and links.
+         */
         get: operations["get_span"];
         put?: never;
         post?: never;
@@ -4322,7 +4337,7 @@ export interface paths {
         put?: never;
         /**
          * Send a coding agent's session context
-         * @description Called by `cetra agents hook`. Needs an `sk` key with the `ingest` scope. Later spans of the session carry the repository, branch and person (D-CA-9).
+         * @description Called by `cetra agents hook`. Needs an `sk` key with the `ingest` scope. Later spans of the session carry the repository, branch and person.
          */
         post: operations["post_agent_context"];
         delete?: never;
@@ -4427,7 +4442,7 @@ export interface components {
             id?: string;
             /** @description Why the key was refused. Only with `invalid`. */
             reason?: string;
-            /** @description Where to buy or renew a licence (D-P-74). Omitted when `entitlements.upgrade_url` is set. */
+            /** @description Where to buy or renew a licence. Omitted when `entitlements.upgrade_url` is set. */
             renew_url?: string;
             /** @description Where the key comes from. Omitted with `none`. */
             source?: components["schemas"]["LicenseKeySource"];
@@ -4506,7 +4521,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description A coding agent's session context, sent by `cetra agents hook` (D-CA-9). */
+        /** @description A coding agent's session context, sent by `cetra agents hook`. */
         AgentContextBody: {
             /** @description `claude-code`, `codex`, `gemini-cli`, `copilot` or `qwen-code`. */
             agent: string;
@@ -4525,7 +4540,7 @@ export interface components {
          */
         AggBody: "count" | "count_distinct" | "sum" | "avg" | "min" | "max" | "p50" | "p75" | "p90" | "p95" | "p99" | "rate";
         /**
-         * @description What a rule measures and when it breaches (D-K-2).
+         * @description What a rule measures and when it breaches.
          *
          *     Fields that do not apply to `metric` must be absent. A stored or returned
          *     condition always has its defaults filled in.
@@ -4667,11 +4682,11 @@ export interface components {
             next_cursor: string | null;
         };
         /**
-         * @description What a rule measures (D-K-2).
+         * @description What a rule measures.
          * @enum {string}
          */
         AlertMetric: "error_rate" | "cost" | "latency_p95" | "score" | "issue_occurrences";
-        /** @description One alert rule (D-K-2, D-K-4). */
+        /** @description One alert rule. */
         AlertRule: {
             /** @description Channels notified on fired, resolved and reminder events. Ordered by id. */
             channel_ids: string[];
@@ -4736,12 +4751,12 @@ export interface components {
             next_cursor: string | null;
         };
         /**
-         * @description Where a rule stands (D-K-4).
+         * @description Where a rule stands.
          * @enum {string}
          */
         AlertState: "ok" | "firing" | "no_data";
         /**
-         * @description Sliding window length (D-K-3).
+         * @description Sliding window length.
          * @enum {string}
          */
         AlertWindow: "1m" | "5m" | "15m" | "1h" | "6h" | "24h";
@@ -4754,7 +4769,7 @@ export interface components {
             name: string;
             /** @description The page's org, as in the URL (slug or id). Resolved by the server, never stored. */
             org?: string;
-            /** @description The page's project, as in the URL (slug or id). Resolved by the server, never stored. */
+            /** @description The page's project, as in the URL (slug or id), or a project's id alone. Resolved by the server, never stored. */
             project?: string;
             /** @description The event's properties; unknown keys are dropped. */
             properties?: Record<string, never>;
@@ -4931,7 +4946,7 @@ export interface components {
          * @enum {string}
          */
         ApiKeyScope: "ingest" | "read" | "write" | "feedback";
-        /** @description A conversation in the list (D-AS-10). */
+        /** @description A conversation in the list. */
         AssistantConversation: {
             /**
              * Format: date-time
@@ -5006,7 +5021,7 @@ export interface components {
         };
         /** @description One message of a conversation. */
         AssistantMessage: {
-            /** @description The page context sent with a user message (D-AS-14). */
+            /** @description The page context sent with a user message. */
             context?: Record<string, never>;
             /**
              * Format: date-time
@@ -5034,7 +5049,7 @@ export interface components {
          * @enum {string}
          */
         AssistantMessageStatus: "complete" | "cancelled" | "failed";
-        /** @description One part of a message (spec 04 § Assistant). */
+        /** @description One part of a message. */
         AssistantPart: {
             /** @description The text. */
             content: string;
@@ -5056,7 +5071,7 @@ export interface components {
             name: string;
             /** @description Whether the tool succeeded. */
             ok: boolean;
-            /** @description The tool's answer; omitted once stubbed (D-AS-12). */
+            /** @description The tool's answer; omitted once stubbed. */
             result?: Record<string, never>;
             /**
              * Format: int64
@@ -5068,7 +5083,7 @@ export interface components {
              * @description Size of the answer in bytes.
              */
             size_bytes: number;
-            /** @description Whether the answer was replaced by a stub (D-AS-12). */
+            /** @description Whether the answer was replaced by a stub. */
             stubbed: boolean;
             /** @enum {string} */
             type: "tool_result";
@@ -5087,7 +5102,7 @@ export interface components {
          * @enum {string}
          */
         AssistantRole: "user" | "assistant" | "tool";
-        /** @description The org's assistant setting (D-AS-3). */
+        /** @description The org's assistant setting. */
         AssistantSettings: {
             /**
              * Format: uuid
@@ -5110,10 +5125,10 @@ export interface components {
             adapter?: string;
             /**
              * @description The connection's base URL, when `usable` and set: it tells OpenAI from an
-             *     OpenAI-compatible server (D-I-51).
+             *     OpenAI-compatible server.
              */
             base_url?: string;
-            /** @description The connection's name, when `usable`, for the panel's notice (D-AS-18). */
+            /** @description The connection's name, when `usable`, for the panel's notice. */
             connection_name?: string;
             /** @description The model, when `usable`. */
             model?: string;
@@ -5135,11 +5150,11 @@ export interface components {
         /** @description `POST …/assistant/conversations/{id}/turns`: one user message and its page context. */
         AssistantTurnRequest: {
             /**
-             * @description The page context (D-AS-14): a JSON object with a string `page` (1–64 characters), at most
+             * @description The page context: a JSON object with a string `page` (1–64 characters), at most
              *     8 KiB as compact JSON.
              */
             context?: Record<string, never>;
-            /** @description 1–16,384 bytes after trimming (D-AS-15). */
+            /** @description 1–16,384 bytes after trimming. */
             message: string;
         };
         /**
@@ -5230,9 +5245,9 @@ export interface components {
          */
         AuditRefStatus: "present" | "former_member" | "deleted" | "unresolved";
         /**
-         * @description The SIEM stream destination of an org or of the instance (track EA M4, D-EA-11). The URL,
+         * @description The SIEM stream destination of an org or of the instance. The URL,
          *     the signing secret and the header value are never returned. An absent optional field is
-         *     omitted, never `null` (spec 09).
+         *     omitted, never `null`.
          */
         AuditStream: {
             /** @description Whether records are sent. */
@@ -5281,24 +5296,24 @@ export interface components {
         /**
          * @description Login methods the UI should offer.
          *
-         *     `GET /api/auth/config`. Spec 08 § Sign-up policy and spec 09 § Auth.
+         *     `GET /api/auth/config`.
          */
         AuthConfig: {
             /**
              * @description Product analytics are on: the UI sends its catalog events to
-             *     `POST /api/v1/analytics/events` (track TL M6, D-TL-14). True only when the PostHog sink
+             *     `POST /api/v1/analytics/events`. True only when the PostHog sink
              *     runs (`[analytics]` set, not restore mode); self-hosted installs send no events.
              */
             analytics: boolean;
             /** @description New accounts must verify their email before signing in. */
             email_verification_required: boolean;
-            /** @description Users may create orgs (D-P-31). */
+            /** @description Users may create orgs. */
             org_create_allowed: boolean;
             /** @description Where "New organization" goes when users may not create orgs. Omitted when unset. */
             org_create_url?: string;
             /**
              * @description Password login is enabled for everyone. False when `CETRA_AUTH_DISABLE_PASSWORD` is
-             *     set; instance admins then still sign in with a password at `/login?password=1` (D-S-4).
+             *     set; instance admins then still sign in with a password at `/login?password=1`.
              */
             password_enabled: boolean;
             /** @description Configured OAuth and OIDC providers. */
@@ -5311,14 +5326,14 @@ export interface components {
             smtp_enabled: boolean;
             /**
              * @description The login page asks for the email first: some domain signs in through an org's
-             *     provider (D-P-60).
+             *     provider.
              */
             sso_discovery: boolean;
         };
         /**
          * @description One OAuth or OIDC provider the UI can start a login with.
          *
-         *     Spec 08 § OAuth / OIDC. `id` matches `identities.provider`.
+         *     `id` matches `identities.provider`.
          */
         AuthProvider: {
             /** @description Name shown on the login button. */
@@ -5326,7 +5341,7 @@ export interface components {
             /** @description Provider id: `github`, `google`, or `oidc:<name>`. */
             id: string;
         };
-        /** @description A backfill of one online rule (D-I-25). */
+        /** @description A backfill of one online rule. */
         Backfill: {
             /**
              * Format: date-time
@@ -5389,7 +5404,7 @@ export interface components {
             to: string;
         };
         /**
-         * @description What a backfill would read and cost (D-I-42). The estimate is an upper bound: it does not
+         * @description What a backfill would read and cost. The estimate is an upper bound: it does not
          *     subtract targets the rule already scored.
          */
         BackfillEstimate: {
@@ -5439,7 +5454,7 @@ export interface components {
             next_cursor: string | null;
         };
         /**
-         * @description Where a backfill stands (D-I-39).
+         * @description Where a backfill stands.
          * @enum {string}
          */
         BackfillStatus: "running" | "done" | "failed";
@@ -5447,11 +5462,11 @@ export interface components {
         BlobPart: {
             /** @description Base64 payload. */
             content: string;
-            /** @description MIME type, when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description MIME type, when known. Omitted when absent. An explicit `null` from the source is kept. */
             mime_type?: string | null;
-            /** @description Media kind, when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Media kind, when known. Omitted when absent. An explicit `null` from the source is kept. */
             modality?: components["schemas"]["Modality"] | null;
-            /** @description Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept. */
             transcript?: string | null;
             /**
              * @description Part type.
@@ -5511,7 +5526,7 @@ export interface components {
             status: components["schemas"]["DeliveryStatus"];
         };
         /**
-         * @description A notification channel's kind (D-K-6).
+         * @description A notification channel's kind.
          * @enum {string}
          */
         ChannelKind: "slack" | "webhook" | "email";
@@ -5550,11 +5565,7 @@ export interface components {
          * @enum {string}
          */
         ChartType: "line" | "bar" | "area" | "bar_h" | "number" | "table";
-        /**
-         * @description One column of a logical view.
-         *
-         *     Spec 05 § Logical views.
-         */
+        /** @description One column of a logical view. */
         ColumnSchema: {
             /** @description Type the filter UI uses to pick operators. */
             column_type: components["schemas"]["ColumnType"];
@@ -5567,8 +5578,6 @@ export interface components {
         };
         /**
          * @description Column type the filter UI understands.
-         *
-         *     Spec 05 § Logical views.
          * @enum {string}
          */
         ColumnType: "string" | "integer" | "float" | "boolean" | "timestamp" | "string_list" | "string_map" | "json";
@@ -5619,7 +5628,7 @@ export interface components {
         CompareRow: {
             /**
              * @description One cell per experiment that has a result for the item, in request order. Match cells by
-             *     `experiment_id`, never by position (D-J-13).
+             *     `experiment_id`, never by position.
              */
             cells: components["schemas"]["CompareCell"][];
             /**
@@ -5651,15 +5660,11 @@ export interface components {
         ConnectionStatus: "ok" | "failing";
         /**
          * @description An instrumentation convention detected on a span.
-         *
-         *     Spec 01 `conventions` and spec 02 § Convention detection.
          * @enum {string}
          */
         Convention: "cetra" | "genai" | "voltagent" | "openinference" | "openllmetry" | "vercel" | "langfuse" | "laminar" | "google_adk";
         /**
          * @description Where a span's cost came from.
-         *
-         *     Spec 01 `cost_source`.
          * @enum {string}
          */
         CostSource: "computed" | "reported" | "none";
@@ -5716,19 +5721,19 @@ export interface components {
         };
         /**
          * @description `POST /api/v1/projects/{project}/online-rules/{id}/backfills` body, and the body of its
-         *     `estimate` operation (D-I-38, D-I-42). Absent `sample_rate` takes the rule's rate.
+         *     `estimate` operation. Absent `sample_rate` takes the rule's rate.
          */
         CreateBackfillRequest: {
             /** @description Window start, inclusive. RFC 3339 timestamp or epoch milliseconds. */
             from: components["schemas"]["TimeParam"];
             /**
              * Format: int32
-             * @description Most targets the backfill reads, 1 to 10 000 (D-I-25).
+             * @description Most targets the backfill reads, 1 to 10 000.
              */
             max_targets: number;
             /**
              * Format: double
-             * @description Sample rate, above 0 and at most 1. Omitted: the rule's sample rate (D-I-40).
+             * @description Sample rate, above 0 and at most 1. Omitted: the rule's sample rate.
              */
             sample_rate?: number;
             /**
@@ -5850,7 +5855,7 @@ export interface components {
              */
             next_cursor: string | null;
         };
-        /** @description `POST /api/internal/v1/orgs` (D-P-29). */
+        /** @description `POST /api/internal/v1/orgs`. */
         CreateInternalOrgRequest: {
             /**
              * Format: uuid
@@ -5872,7 +5877,7 @@ export interface components {
         /**
          * @description `POST /api/v1/projects/{project}/issue-sources` body. Absent optional fields take their defaults.
          *
-         *     Optional fields refuse `null` (spec 09 § Conventions).
+         *     Optional fields refuse `null`.
          */
         CreateIssueSourceRequest: {
             /** @description Period of the budget. Needed with `budget_usd`. */
@@ -5883,10 +5888,7 @@ export interface components {
              *     priced.
              */
             budget_usd?: number;
-            /**
-             * @description Channels notified of new and regressed issues, at most 10 channels of this project.
-             *     Default none.
-             */
+            /** @description Channels notified of new and regressed issues, at most 10 channels of this project. Default none. */
             channel_ids?: string[];
             /**
              * Format: uuid
@@ -5974,7 +5976,7 @@ export interface components {
         /**
          * @description `POST /api/v1/projects/{project}/online-rules` body. Absent optional fields take their defaults.
          *
-         *     Optional fields refuse `null` (spec 09 § Conventions). Its `Debug` is derived: a rule holds
+         *     Optional fields refuse `null`. Its `Debug` is derived: a rule holds
          *     configuration only, no payload or secret.
          */
         CreateOnlineRuleRequest: {
@@ -6012,6 +6014,11 @@ export interface components {
         CreateOrgRequest: {
             /** @description Display name. Trimmed to 1–100 characters. */
             name: string;
+            /**
+             * @description Name of the org's first project. Trimmed to 1–100 characters; its slug is derived from
+             *     it. Absent names it "Default", slug `default`.
+             */
+            project_name?: string;
             /** @description URL slug. Absent derives one from the name. */
             slug?: string;
         };
@@ -6036,7 +6043,7 @@ export interface components {
             /** @description URL slug. Absent derives one from the name. `settings` is reserved. */
             slug?: string;
         };
-        /** @description `POST /api/v1/projects/{project}/prompts` body (D-V-2, D-V-5 to D-V-7). */
+        /** @description `POST /api/v1/projects/{project}/prompts` body. */
         CreatePromptRequest: {
             /** @description The first version's commit message, up to 500 characters. */
             commit_message?: string;
@@ -6059,13 +6066,9 @@ export interface components {
             /** @description `text` or `chat`. */
             type: components["schemas"]["PromptKind"];
         };
-        /**
-         * @description Body of `POST /api/v1/projects/{project}/saved-views`.
-         *
-         *     Spec 09 § Observability data.
-         */
+        /** @description Body of `POST /api/v1/projects/{project}/saved-views`. */
         CreateSavedView: {
-            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope (D-H-6). Default false. */
+            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope. Default false. */
             is_default?: boolean;
             /** @description Which page the view opens. */
             kind: components["schemas"]["SavedViewKind"];
@@ -6073,7 +6076,7 @@ export interface components {
             name: string;
             /** @description Visible to every member of the project. Default false. */
             shared?: boolean;
-            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7). */
+            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL. */
             state: Record<string, never>;
         };
         /** @description `POST /api/v1/orgs/{org}/scim/tokens` body. */
@@ -6107,7 +6110,7 @@ export interface components {
             /** @description Score name, 1 to 255 bytes after trimming. */
             name: string;
         };
-        /** @description `POST /api/v1/projects/{project}/prompts/{prompt}/versions` body (D-V-7). */
+        /** @description `POST /api/v1/projects/{project}/prompts/{prompt}/versions` body. */
         CreateVersionRequest: {
             /** @description The commit message, up to 500 characters. */
             commit_message?: string;
@@ -6116,7 +6119,7 @@ export interface components {
             };
             /**
              * @description Labels to move to the new version. Protected labels need a project admin or a `write`
-             *     key (D-V-10).
+             *     key.
              */
             labels?: string[];
             /** @description Any JSON value. */
@@ -6156,6 +6159,19 @@ export interface components {
             accept_url: string;
             /** @description The pending invitation. */
             invite: components["schemas"]["Invite"];
+        };
+        /** @description `POST /api/v1/orgs`: the new org, the caller's role (owner) and its first project. */
+        CreatedOrg: {
+            /** @description Org id. */
+            id: components["schemas"]["OrgId"];
+            /** @description Display name. */
+            name: string;
+            /** @description The org's first project. */
+            project: components["schemas"]["Project"];
+            /** @description The caller's role: always `owner`. */
+            role: components["schemas"]["OrgRole"];
+            /** @description URL slug. */
+            slug: string;
         };
         /** @description `POST /api/v1/me/tokens`. The response is the only place the secret appears. */
         CreatedPersonalToken: {
@@ -6287,7 +6303,7 @@ export interface components {
              */
             version: number;
         };
-        /** @description A dataset (D-J-2, D-J-3). */
+        /** @description A dataset. */
         Dataset: {
             /**
              * Format: date-time
@@ -6378,7 +6394,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description The latest experiments of one dataset, newest first (D-J-26). */
+        /** @description The latest experiments of one dataset, newest first. */
         DatasetTrend: {
             /**
              * Format: uuid
@@ -6392,7 +6408,7 @@ export interface components {
         DatasetVersion: {
             /**
              * Format: int64
-             * @description Items this version adds (D-J-24).
+             * @description Items this version adds.
              */
             added: number;
             /**
@@ -6404,14 +6420,14 @@ export interface components {
             created_by?: string;
             /**
              * Format: int64
-             * @description Items this version deletes (D-J-24).
+             * @description Items this version deletes.
              */
             deleted: number;
             /** @description What changed, e.g. `add 12 items`. */
             description: string;
             /**
              * Format: int64
-             * @description Items this version edits (D-J-24).
+             * @description Items this version edits.
              */
             edited: number;
             /**
@@ -6432,7 +6448,7 @@ export interface components {
             /** @description Up to 50 widgets. */
             widgets: components["schemas"]["Widget"][];
         };
-        /** @description `POST …/datasets/{dataset}/items/delete` body (D-J-23): 1 to 1 000 distinct live item ids. */
+        /** @description `POST …/datasets/{dataset}/items/delete` body: 1 to 1 000 distinct live item ids. */
         DeleteItemsRequest: {
             /** @description The live items to delete, 1 to 1 000 distinct ids. */
             ids: string[];
@@ -6565,7 +6581,7 @@ export interface components {
             to: components["schemas"]["TimeParam"];
         };
         /**
-         * @description Where a deletion is (D-M-3).
+         * @description Where a deletion is.
          * @enum {string}
          */
         DeletionStatus: "resolving" | "pending" | "applied" | "failed";
@@ -6663,8 +6679,8 @@ export interface components {
          */
         DomainStatus: "pending" | "verified";
         /**
-         * @description One item of a batch edit (D-J-23): the item id and the fields to replace, as in
-         *     [`UpdateItemRequest`]. An absent field is unchanged; `expected_output: null` clears it.
+         * @description One item of a batch edit: the item id and the fields to replace, as in
+         *     `UpdateItemRequest`. An absent field is unchanged; `expected_output: null` clears it.
          */
         EditItem: {
             /** @description Any JSON value. */
@@ -6680,13 +6696,13 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /** @description `PATCH …/datasets/{dataset}/items` body (D-J-23): 1 to 1 000 distinct live items. */
+        /** @description `PATCH …/datasets/{dataset}/items` body: 1 to 1 000 distinct live items. */
         EditItemsRequest: {
             /** @description The edits, 1 to 1 000 of them, one per item id. */
             items: components["schemas"]["EditItem"][];
         };
         /**
-         * @description The answer to a batch edit (D-J-23): the new version, or `null` when no item changed, and the
+         * @description The answer to a batch edit: the new version, or `null` when no item changed, and the
          *     live revision of every id in request order.
          */
         EditItemsResponse: {
@@ -6695,13 +6711,9 @@ export interface components {
             /** @description The version the changed items were edited in. `null` when nothing changed. */
             version?: components["schemas"]["DatasetVersion"];
         };
-        /**
-         * @description User summary plus the most recent sessions.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description User summary plus the most recent sessions. */
         EndUserDetail: {
-            /** @description The user's most recent sessions. At most [`MAX_USER_SESSIONS`]. */
+            /** @description The user's most recent sessions. At most `MAX_USER_SESSIONS`. */
             sessions: components["schemas"]["SessionSummary"][];
             /** @description User row. */
             user: components["schemas"]["EndUserSummary"];
@@ -6716,8 +6728,7 @@ export interface components {
         /**
          * @description One row of the end-user list.
          *
-         *     `first_seen` is the minimum trace `start_time` and `last_seen` the maximum `end_time`.
-         *     `error_count` is the sum of the traces' `error_count`. Spec 09 § Observability data.
+         *     `first_seen` is the minimum trace `start_time` and `last_seen` the maximum `end_time`. `error_count` is the sum of the traces' `error_count`.
          */
         EndUserSummary: {
             /**
@@ -6774,7 +6785,7 @@ export interface components {
             /** @description End-user id. */
             user_id: string;
         };
-        /** @description An eval job. Spec 09 § Evaluation & alerts. */
+        /** @description An eval job. */
         EvalJob: {
             /**
              * Format: int32
@@ -6906,10 +6917,7 @@ export interface components {
              */
             version: number;
         };
-        /**
-         * @description Finished jobs of one evaluator in the window. A job counts when it finished in the window.
-         *     Its errors are `failed / (done + failed)`, which clients compute.
-         */
+        /** @description Finished jobs of one evaluator in the window. A job counts when it finished in the window. Its errors are `failed / (done + failed)`, which clients compute. */
         EvaluatorJobStats: {
             /**
              * Format: double
@@ -6988,7 +6996,7 @@ export interface components {
             /** @description The most frequent label. Categorical outputs only. Omitted when there is none. */
             top_category?: components["schemas"]["CategoryCount"];
         };
-        /** @description The stats of one evaluator (D-I-48). */
+        /** @description The stats of one evaluator. */
         EvaluatorStats: {
             /**
              * Format: uuid
@@ -7002,7 +7010,7 @@ export interface components {
             /** @description Its scores in the window. */
             scores: components["schemas"]["EvaluatorScoreStats"];
         };
-        /** @description `GET /api/v1/projects/{project}/evaluators/stats` response (D-I-48). */
+        /** @description `GET /api/v1/projects/{project}/evaluators/stats` response. */
         EvaluatorStatsResponse: {
             /**
              * @description One entry per evaluator, ordered by name then id. Evaluators without jobs or scores are
@@ -7268,7 +7276,7 @@ export interface components {
         ExperimentResultsResponse: {
             /**
              * Format: int64
-             * @description Rows not stored because their trace is being deleted (D-J-9).
+             * @description Rows not stored because their trace is being deleted.
              */
             skipped: number;
             /**
@@ -7277,7 +7285,7 @@ export interface components {
              */
             stored: number;
         };
-        /** @description The score of an experiment: the mean and row count of one name and data type (D-J-26). */
+        /** @description The score of an experiment: the mean and row count of one name and data type. */
         ExperimentScoreMean: {
             /**
              * Format: int64
@@ -7306,7 +7314,7 @@ export interface components {
              *     left out.
              */
             data: components["schemas"]["ExperimentSummary"][];
-            /** @description The experiments too large to summarize (D-J-13), in request order. */
+            /** @description The experiments too large to summarize, in request order. */
             skipped: string[];
         };
         /** @description The results of one experiment, aggregated. */
@@ -7346,7 +7354,7 @@ export interface components {
             /** @description One entry per score name, sorted by name. */
             scores: components["schemas"]["ScoreSummary"][];
         };
-        /** @description One of a dataset's latest experiments in the trends answer (D-J-26). */
+        /** @description One of a dataset's latest experiments in the trends answer. */
         ExperimentTrend: {
             /**
              * Format: date-time
@@ -7378,7 +7386,7 @@ export interface components {
             /** @description `running`, `completed` or `failed`. */
             status: string;
         };
-        /** @description The answer of the experiment trends (D-J-26). */
+        /** @description The answer of the experiment trends. */
         ExperimentTrends: {
             /** @description One entry per dataset of the request that exists in the project, in request order. */
             data: components["schemas"]["DatasetTrend"][];
@@ -7400,7 +7408,7 @@ export interface components {
             /** @description The experiment's name. */
             name: string;
         };
-        /** @description Experiments that have a score named like the evaluator's output score (D-I-48). */
+        /** @description Experiments that have a score named like the evaluator's output score. */
         ExperimentsWithScore: {
             /** @description The five with the latest score, newest first. */
             recent: components["schemas"]["ExperimentWithScore"][];
@@ -7411,7 +7419,7 @@ export interface components {
             total: number;
         };
         /**
-         * @description The format of an export (D-J-7).
+         * @description The format of an export.
          * @enum {string}
          */
         ExportFormat: "jsonl" | "csv";
@@ -7533,7 +7541,7 @@ export interface components {
          * @enum {string}
          */
         FacetView: "traces" | "spans" | "sessions";
-        /** @description Body of `POST /api/v1/projects/{project}/facets`: fields over the rows of one list (D-C-24). */
+        /** @description Body of `POST /api/v1/projects/{project}/facets`: fields over the rows of one list. */
         FacetsRequest: {
             /** @description The fields, 1 to 20. Answered in this order. */
             fields: components["schemas"]["FacetFieldRequest"][];
@@ -7560,11 +7568,11 @@ export interface components {
             view: components["schemas"]["FacetView"];
         };
         /**
-         * @description A feature an org may be entitled to. Names are append-only (D-P-12).
+         * @description A feature an org may be entitled to. Names are append-only.
          * @enum {string}
          */
         Feature: "retention_management" | "project_roles" | "sso_enforcement" | "org_sso" | "saml" | "scim" | "audit_log";
-        /** @description `POST /api/public/feedback` body (spec 06 § End-user feedback). */
+        /** @description `POST /api/public/feedback` body. */
         FeedbackRequest: {
             /** @description Free-text comment. */
             comment?: string;
@@ -7587,11 +7595,7 @@ export interface components {
         };
         /** @description A number, a boolean or a string. */
         FeedbackValue: boolean | number | string;
-        /**
-         * @description One field that failed validation.
-         *
-         *     Spec 09 § Conventions.
-         */
+        /** @description One field that failed validation. */
         FieldError: {
             /** @description Request field, query parameter, or expression the error refers to. */
             field: string;
@@ -7610,7 +7614,7 @@ export interface components {
             /** @description Email address. */
             email: string;
         };
-        /** @description `POST …/items/from-trace` body (D-J-8). Fields left out take the span's values. */
+        /** @description `POST …/items/from-trace` body. Fields left out take the span's values. */
         FromTraceRequest: {
             /** @description Any JSON value. */
             expected_output?: unknown;
@@ -7624,13 +7628,13 @@ export interface components {
             /** @description 32 hex digits, either case. */
             trace_id: string;
         };
-        /** @description `POST …/items/from-traces` body (D-J-25): 1 to 100 traces, each copied as `from-trace` copies it. */
+        /** @description `POST …/items/from-traces` body: 1 to 100 traces, each copied as `from-trace` copies it. */
         FromTracesRequest: {
             /** @description The traces to copy, 1 to 100 of them. */
             items: components["schemas"]["TraceRef"][];
         };
         /**
-         * @description The answer of a bulk add from traces (D-J-25): the new version, the items it added, and the
+         * @description The answer of a bulk add from traces: the new version, the items it added, and the
          *     traces that were not copied.
          */
         FromTracesResult: {
@@ -7641,11 +7645,7 @@ export interface components {
             /** @description The version the copies were added in. */
             version: components["schemas"]["DatasetVersion"];
         };
-        /**
-         * @description One function the filter DSL or SQL console can call.
-         *
-         *     Spec 05 § Filter DSL.
-         */
+        /** @description One function the filter DSL or SQL console can call. */
         FunctionSchema: {
             /** @description What the function does. */
             description: string;
@@ -7658,7 +7658,7 @@ export interface components {
             /** @description Argument and return types, for example `score(name: string) -> float`. */
             signature: string;
         };
-        /** @description Where one CSV column goes (D-J-6). */
+        /** @description Where one CSV column goes. */
         ImportColumn: {
             /** @description The header of the column, exactly as in the file. */
             column: string;
@@ -7666,7 +7666,7 @@ export interface components {
             target: string;
         };
         /**
-         * @description The format of an import or a preview (D-J-6).
+         * @description The format of an import or a preview.
          * @enum {string}
          */
         ImportFormat: "csv" | "jsonl";
@@ -7675,7 +7675,7 @@ export interface components {
             /** @description One entry per mapped column, at most 1,000. */
             columns: components["schemas"]["ImportColumn"][];
         };
-        /** @description The head of a file as the import wizard shows it (D-J-6). */
+        /** @description The head of a file as the import wizard shows it. */
         ImportPreview: {
             /** @description CSV: the header. JSONL: the top-level keys of the shown rows, in first-seen order. */
             columns: string[];
@@ -7723,7 +7723,7 @@ export interface components {
         };
         /**
          * @description `POST /api/internal/v1/device/codes` body: the control plane registers a code it issued
-         *     (D-AO-14).
+         *     .
          */
         InternalDeviceCode: {
             /** @description The lowercase hex SHA-256 of the device code: 64 characters. */
@@ -7740,7 +7740,7 @@ export interface components {
             /** @description The user code the user types, `XXXX-XXXX`. */
             user_code: string;
         };
-        /** @description One applied drop in the feed (D-P-49). */
+        /** @description One applied drop in the feed. */
         InternalDrop: {
             /**
              * Format: date-time
@@ -7762,7 +7762,7 @@ export interface components {
             project_id?: string;
         };
         /**
-         * @description A drop kind in the feed of `GET /api/internal/v1/deletions` (D-P-49).
+         * @description A drop kind in the feed of `GET /api/internal/v1/deletions`.
          * @enum {string}
          */
         InternalDropKind: "project" | "org";
@@ -7804,7 +7804,7 @@ export interface components {
         };
         /** @description The owner of a new org. */
         InternalOwner: {
-            /** @description Email; normalized like every email (D136). */
+            /** @description Email; normalized like every email. */
             email: string;
             /** @description Display name for a new user. Ignored when the user exists. */
             name?: string;
@@ -7816,7 +7816,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description One org's usage on one UTC day, summed over its projects (D-P-24). */
+        /** @description One org's usage on one UTC day, summed over its projects. */
         InternalUsageRow: {
             /** Format: int64 */
             bytes: number;
@@ -7856,13 +7856,13 @@ export interface components {
             user_id?: string;
         };
         /**
-         * @description Body of the `users` routes (D-P-39, D-S-9): the user's subject at the control plane's
+         * @description Body of the `users` routes: the user's subject at the control plane's
          *     provider, and its email for a user the subject does not find.
          */
         InternalUserRef: {
             /**
-             * @description Email, normalized like every email (D136). Used only when no identity has the subject,
-             *     and then only for a user with no identity at that provider (D-S-9).
+             * @description Email, normalized like every email. Used only when no identity has the subject,
+             *     and then only for a user with no identity at that provider.
              */
             email: string;
             /** @description The OIDC subject (`identities.subject`) of the user at `entitlements.control_plane_provider`. */
@@ -7931,7 +7931,7 @@ export interface components {
             /** @description Role granted on accept. */
             role: components["schemas"]["OrgRole"];
         };
-        /** @description An issue: one distinct error of an error source (spec 09 § Issues, D-IC-10). */
+        /** @description An issue: one distinct error of an error source. */
         Issue: {
             /**
              * Format: int64
@@ -8015,7 +8015,7 @@ export interface components {
              */
             users: number;
         };
-        /** @description One bucket of an [`IssueAlertPreview`]. */
+        /** @description One bucket of an `IssueAlertPreview`. */
         IssueAlertPoint: {
             /**
              * Format: int64
@@ -8028,7 +8028,7 @@ export interface components {
              */
             time: string;
         };
-        /** @description Occurrence counts of an `issue_occurrences` rule, per bucket as wide as its window (D-K-22). */
+        /** @description Occurrence counts of an `issue_occurrences` rule, per bucket as wide as its window. */
         IssueAlertPreview: {
             /**
              * Format: date-time
@@ -8049,7 +8049,7 @@ export interface components {
             /** @description The window, which is the bucket width. */
             window: components["schemas"]["AlertWindow"];
         };
-        /** @description Candidates of an LLM source created in the last 24 hours, by status (D-IC-12). */
+        /** @description Candidates of an LLM source created in the last 24 hours, by status. */
         IssueCandidateCounts: {
             /**
              * Format: int64
@@ -8082,7 +8082,7 @@ export interface components {
              */
             skipped: number;
         };
-        /** @description `POST …/issues/{id}/dataset-items` body (D-IC-22). */
+        /** @description `POST …/issues/{id}/dataset-items` body. */
         IssueDatasetItemsRequest: {
             /** @description The dataset: its id or its name. */
             dataset: string;
@@ -8110,7 +8110,7 @@ export interface components {
              */
             users: number;
         };
-        /** @description One entry of an issue's history (D-IC-10). */
+        /** @description One entry of an issue's history. */
         IssueEvent: {
             /**
              * Format: uuid
@@ -8158,7 +8158,7 @@ export interface components {
             /** @description Trace id, 32 lowercase hex digits. */
             trace_id: string;
         };
-        /** @description Occurrences of an issue (spec 09 § Issues). */
+        /** @description Occurrences of an issue. */
         IssueOccurrences: {
             /**
              * @description One entry per UTC day of the period with at least one occurrence, oldest first. `users`
@@ -8179,7 +8179,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description Body of `POST /api/v1/projects/{project}/issues/{id}/queue-items` (D-IC-30). */
+        /** @description Body of `POST /api/v1/projects/{project}/issues/{id}/queue-items`. */
         IssueQueueItemsRequest: {
             /**
              * Format: int32
@@ -8192,7 +8192,7 @@ export interface components {
              */
             queue: string;
         };
-        /** @description One refit of an LLM source (D-IC-8). */
+        /** @description One refit of an LLM source. */
         IssueRefit: {
             /**
              * Format: int32
@@ -8252,7 +8252,7 @@ export interface components {
             /** @description The refits, newest first. */
             data: components["schemas"]["IssueRefit"][];
         };
-        /** @description An issue source. Spec 09 § Issues. */
+        /** @description An issue source. */
         IssueSource: {
             /** @description Period of the budget. Present exactly when `budget_usd` is. */
             budget_period?: components["schemas"]["BudgetPeriod"];
@@ -8368,7 +8368,7 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description What an issue source reads. M3 adds kinds (D-IC-1).
+         * @description What an issue source reads. M3 adds kinds.
          * @enum {string}
          */
         IssueSourceKind: "error" | "score" | "feedback" | "topic";
@@ -8382,12 +8382,12 @@ export interface components {
             org_active_sources: number;
         };
         /**
-         * @description The state of an issue (D-IC-10). `merged` issues point at their target.
+         * @description The state of an issue. `merged` issues point at their target.
          * @enum {string}
          */
         IssueState: "open" | "resolved" | "ignored" | "merged";
         /**
-         * @description One item that changed in a version (D-J-24). `before` is the revision the version closed,
+         * @description One item that changed in a version. `before` is the revision the version closed,
          *     `after` the one it started; each is absent when the version did not make it.
          */
         ItemChange: {
@@ -8404,7 +8404,7 @@ export interface components {
             item_id: string;
         };
         /**
-         * @description How an item changed in a version (D-J-24).
+         * @description How an item changed in a version.
          * @enum {string}
          */
         ItemChangeKind: "added" | "edited" | "deleted";
@@ -8416,7 +8416,7 @@ export interface components {
             next_cursor: string | null;
         };
         /**
-         * @description Role given to people who join through the org's provider (D-P-56).
+         * @description Role given to people who join through the org's provider.
          * @enum {string}
          */
         JitRole: "viewer" | "member";
@@ -8453,7 +8453,7 @@ export interface components {
          * @enum {string}
          */
         LatencyTarget: "trace" | "llm_span";
-        /** @description Position and size of a widget on the 60-column grid (D-C-19). */
+        /** @description Position and size of a widget on the 60-column grid. */
         Layout: {
             /**
              * Format: int64
@@ -8477,20 +8477,18 @@ export interface components {
             y: number;
         };
         /**
-         * @description Where the licence key comes from (D-P-75).
+         * @description Where the licence key comes from.
          * @enum {string}
          */
         LicenseKeySource: "config" | "stored";
         /**
-         * @description Where the instance licence stands (D-P-7).
+         * @description Where the instance licence stands.
          * @enum {string}
          */
         LicenseStatus: "none" | "invalid" | "active" | "grace" | "expired";
         /**
          * Format: int32
          * @description Page size. Default 50, accepted range 1–1000.
-         *
-         *     Spec 09 § Conventions.
          * @default 50
          */
         Limit: number;
@@ -8501,7 +8499,7 @@ export interface components {
         LlmAdapter: "openai" | "anthropic" | "gemini";
         /**
          * @description An LLM provider connection an evaluator calls. The API key and the header
-         *     values are not fields (D-I-4).
+         *     values are not fields.
          */
         LlmConnection: {
             /** @description The provider API the connection talks to. */
@@ -8546,9 +8544,8 @@ export interface components {
             last_test_ok?: boolean;
             /**
              * Format: date-time
-             * @description When the saved values were last tested on the default model or an embedding model.
-             *     Omitted when never tested, and after a change of the adapter, key, base URL, structured
-             *     output or headers. JSON is RFC 3339 (D-I-54).
+             * @description When the saved values were last tested on the default model or an embedding model. Omitted when never tested, and after a change of the adapter, key, base URL, structured
+             *     output or headers. JSON is RFC 3339.
              */
             last_tested_at?: string;
             /**
@@ -8611,7 +8608,7 @@ export interface components {
         /**
          * @description The signed-in user and the orgs they belong to.
          *
-         *     `GET /api/auth/me`. Spec 09 § Auth.
+         *     `GET /api/auth/me`.
          */
         Me: {
             /** @description Orgs the user belongs to, with their org role. */
@@ -8653,17 +8650,19 @@ export interface components {
             user_id?: string;
         };
         /**
-         * @description Body of `POST /api/internal/v1/memberships/lookup` (D-P-40). The subject is tried first;
+         * @description Body of `POST /api/internal/v1/memberships/lookup`. The subject is tried first;
          *     the email only when no identity has the subject.
          */
         MembershipLookupRequest: {
-            /** @description Email, normalized like every email (D136), for a user the subject does not find. */
+            /** @description Email, normalized like every email, for a user the subject does not find. */
             email: string;
             /** @description The OIDC subject at `entitlements.control_plane_provider`. */
             subject: string;
         };
         /** @description One active org the user belongs to. */
         MembershipOrg: {
+            /** @description The org's display name. */
+            name: string;
             /**
              * Format: uuid
              * @description The org id.
@@ -8674,7 +8673,7 @@ export interface components {
             /** @description The org slug. */
             slug: string;
         };
-        /** @description `POST …/issues/{id}/merge` body (spec 09 § Issues). */
+        /** @description `POST …/issues/{id}/merge` body. */
         MergeIssueRequest: {
             /**
              * Format: uuid
@@ -8682,11 +8681,11 @@ export interface components {
              */
             into: string;
         };
-        /** @description One message in a conversation. Spec 01 § Canonical message format. */
+        /** @description One message in a conversation. */
         Message: {
-            /** @description Why generation stopped. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Why generation stopped. Omitted when absent. An explicit `null` from the source is kept. */
             finish_reason?: string | null;
-            /** @description Optional speaker name. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Optional speaker name. Omitted when absent. An explicit `null` from the source is kept. */
             name?: string | null;
             /** @description Message parts. Always present; empty when the message has none. */
             parts: components["schemas"]["Part"][];
@@ -8696,11 +8695,7 @@ export interface components {
         };
         /** @description Message speaker. Known values are `system`, `user`, `assistant`, and `tool`. Any other string is kept. */
         MessageRole: string;
-        /**
-         * @description One bucket of a time series.
-         *
-         *     Spec 05 § Dashboard queries, spec 06 (score summaries).
-         */
+        /** @description One bucket of a time series. */
         MetricPoint: {
             /**
              * Format: date-time
@@ -8715,15 +8710,11 @@ export interface components {
         };
         /**
          * @description Width of each bucket of a widget query.
-         *
-         *     Spec 05 § Dashboard queries.
          * @enum {string}
          */
         MetricsBucket: "auto" | "1m" | "5m" | "10m" | "15m" | "30m" | "1h" | "6h" | "12h" | "1d";
         /**
          * @description Dimension that splits a widget's series.
-         *
-         *     Spec 05 § Dashboard queries.
          * @enum {string}
          */
         MetricsGroupBy: "model" | "environment" | "release";
@@ -8789,7 +8780,7 @@ export interface components {
         };
         /**
          * @description Body of `POST /models` and `PATCH /models/{id}`. A PATCH replaces the whole row: an absent
-         *     optional field becomes null (D-T-7).
+         *     optional field becomes null.
          */
         ModelPriceInput: {
             /** @description Regular expression, 1–500 bytes. Absent or blank: exactly `model_name`. */
@@ -8841,13 +8832,13 @@ export interface components {
         /** @description The row that would price a span now. */
         ModelPriceResolution: {
             /**
-             * @description The winning row. Absent when no row prices the model (spec 09: optional fields are
+             * @description The winning row. Absent when no row prices the model (optional fields are
              *     absent, never null).
              */
             price?: components["schemas"]["ModelPrice"];
         };
         /**
-         * @description Who owns a price row. Project beats org, which beats built-in (spec 02 rule 2).
+         * @description Who owns a price row. Project beats org, which beats built-in.
          * @enum {string}
          */
         ModelPriceScope: "builtin" | "org" | "project";
@@ -8903,7 +8894,7 @@ export interface components {
              */
             after?: string;
         };
-        /** @description A notification channel. The URL, the secret and header values are never returned (D-K-6). */
+        /** @description A notification channel. The URL, the secret and header values are never returned. */
         NotificationChannel: {
             /** @description False for an email channel while SMTP is not configured. */
             available: boolean;
@@ -8959,7 +8950,7 @@ export interface components {
             /** Format: int64 */
             units_included?: number;
         };
-        /** @description An online rule. Spec 09 § Evaluation & alerts. */
+        /** @description An online rule. */
         OnlineRule: {
             /** @description Period of the budget. Present exactly when `budget_usd` is. */
             budget_period?: components["schemas"]["BudgetPeriod"];
@@ -9038,7 +9029,7 @@ export interface components {
             /** @description Enabled rules of the whole org, counted for the plan's active-rule limit. */
             org_enabled_rules: number;
         };
-        /** @description The preview's count (D-I-9). */
+        /** @description The preview's count. */
         OnlineRulePreview: {
             /** @description More than 10 000 matched. */
             capped: boolean;
@@ -9059,7 +9050,7 @@ export interface components {
             to: string;
         };
         /**
-         * @description `POST /api/v1/projects/{project}/online-rules/preview` body (D-I-9). Absent fields take their
+         * @description `POST /api/v1/projects/{project}/online-rules/preview` body. Absent fields take their
          *     defaults.
          *
          *     Deserialize only, because `TimeParam` has no `Serialize`. Its `Debug` is derived: the filter
@@ -9075,7 +9066,7 @@ export interface components {
             /** @description Window end. Default: now. */
             to?: components["schemas"]["TimeParam"];
         };
-        /** @description The stats of one online rule (D-I-50). */
+        /** @description The stats of one online rule. */
         OnlineRuleStats: {
             /** @description Its finished jobs in the window, per hour, 24 points, oldest first. */
             jobs_hourly: components["schemas"]["RuleJobsHour"][];
@@ -9087,7 +9078,7 @@ export interface components {
             /** @description Its scores in the window. */
             scores: components["schemas"]["RuleScoreStats"];
         };
-        /** @description `GET /api/v1/projects/{project}/online-rules/stats` response (D-I-50). */
+        /** @description `GET /api/v1/projects/{project}/online-rules/stats` response. */
         OnlineRuleStatsResponse: {
             /**
              * @description One entry per online rule, ordered like the rule list (by name, then id). Rules without
@@ -9097,28 +9088,26 @@ export interface components {
             /** @description The 24 hours the figures cover. */
             window: components["schemas"]["StatsWindow"];
         };
-        /** @description `GET /api/v1/orgs/{org}/entitlements` (D-P-15). */
+        /** @description `GET /api/v1/orgs/{org}/entitlements`. */
         OrgEntitlements: {
             /** @description Features the org may use now, in a fixed order. */
             features: components["schemas"]["Feature"][];
-            /** @description The org's limits (D-P-13). */
+            /** @description The org's limits. */
             limits: components["schemas"]["OrgLimits"];
-            /** @description The org's plan (D-P-32). */
+            /** @description The org's plan. */
             plan: components["schemas"]["OrgPlan"];
             /** @description Where an Upgrade button goes. Omitted when the instance sets none. */
             upgrade_url?: string;
-            /** @description The org's units this month (D-P-16). */
+            /** @description The org's units this month. */
             usage: components["schemas"]["OrgMonthUsage"];
         };
         /**
          * Format: uuid
          * @description Organization id. A UUID, created as UUIDv7 and parsed from any version.
-         *
-         *     Spec README § Cross-cutting conventions and decision D61.
          */
         OrgId: string;
         /**
-         * @description The org's limits (D-P-13). An omitted limit is unlimited, except `audit_retention_days`
+         * @description The org's limits. An omitted limit is unlimited, except `audit_retention_days`
          *     (see its doc).
          */
         OrgLimits: {
@@ -9189,7 +9178,7 @@ export interface components {
             role: components["schemas"]["OrgRole"];
             /**
              * @description The org's identity provider manages this member: its role, overrides and removal
-             *     are locked (D-EA-18). False when SCIM is off or not entitled.
+             *     are locked. False when SCIM is off or not entitled.
              */
             scim_managed: boolean;
             /** @description The member. */
@@ -9202,11 +9191,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /**
-         * @description One org membership of the signed-in user.
-         *
-         *     Spec 04 `org_members`.
-         */
+        /** @description One org membership of the signed-in user. */
         OrgMembership: {
             /** @description Org id. */
             id: components["schemas"]["OrgId"];
@@ -9217,7 +9202,7 @@ export interface components {
             /** @description URL slug. */
             slug: string;
         };
-        /** @description This UTC month's units (D-P-16, D-P-38). */
+        /** @description This UTC month's units. */
         OrgMonthUsage: {
             /** @description `YYYY-MM`. */
             month: string;
@@ -9233,7 +9218,7 @@ export interface components {
              */
             units: number;
         };
-        /** @description `GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page. */
+        /** @description `GET /api/v1/orgs/{org}/offers`: cetra-control's plans, for the Plan page. */
         OrgOffers: {
             add_ons: components["schemas"]["AddOnOffer"][];
             /** @description The org's billing page on cetra-control: card, invoices, credit balance. */
@@ -9282,7 +9267,7 @@ export interface components {
         /**
          * @description Role on an org, and the caller's effective role on a project.
          *
-         *     Spec 04 `org_members.role` and spec 08 § Authorization. `none` is not a response value:
+         *     `none` is not a response value:
          *     a project override of `none` hides the project.
          * @enum {string}
          */
@@ -9295,10 +9280,10 @@ export interface components {
             domains: components["schemas"]["OrgSsoDomain"][];
             /** @description The provider, when the org has one. */
             provider?: components["schemas"]["OrgSsoProvider"];
-            /** @description The values for the org's SAML provider (D-SA-12). The same for every protocol. */
+            /** @description The values for the org's SAML provider. The same for every protocol. */
             saml_sp: components["schemas"]["OrgSsoSamlSp"];
         };
-        /** @description A trusted IdP signing certificate, shown by hash and validity (D-SA-11). */
+        /** @description A trusted IdP signing certificate, shown by hash and validity. */
         OrgSsoCertificate: {
             /**
              * Format: date-time
@@ -9355,9 +9340,9 @@ export interface components {
             created_at: string;
             /** @description Shown on the login page. */
             display_name: string;
-            /** @description Discovery sends users to this provider (D-P-57). */
+            /** @description Discovery sends users to this provider. */
             enabled: boolean;
-            /** @description Password and other sign-ins are refused for the org's domains (D-P-58). */
+            /** @description Password and other sign-ins are refused for the org's domains. */
             enforced: boolean;
             /** @description The OIDC issuer URL. Set for an OIDC provider only. */
             issuer?: string;
@@ -9378,7 +9363,7 @@ export interface components {
              */
             updated_at: string;
         };
-        /** @description A SAML provider's settings (D-SA-11, D-SA-18). Never contains the metadata document. */
+        /** @description A SAML provider's settings. Never contains the metadata document. */
         OrgSsoSaml: {
             /** @description The attribute names the owner set. An absent field uses the default. */
             attributes: components["schemas"]["SamlAttributeNames"];
@@ -9403,7 +9388,7 @@ export interface components {
             /** @description The IdP's HTTP-Redirect sign-on URL. */
             sso_url: string;
         };
-        /** @description The values an owner copies into the IdP (D-SA-12). */
+        /** @description The values an owner copies into the IdP. */
         OrgSsoSamlSp: {
             /** @description The assertion consumer service URL. */
             acs_url: string;
@@ -9428,21 +9413,21 @@ export interface components {
             /** @description Score name, 1 to 255 bytes. */
             name: string;
         };
-        /** @description One part of a canonical message. Spec 01 § Canonical message format. */
+        /** @description One part of a canonical message. */
         Part: components["schemas"]["TextPart"] | components["schemas"]["ReasoningPart"] | components["schemas"]["ToolCallPart"] | components["schemas"]["ToolCallResponsePart"] | components["schemas"]["UriPart"] | components["schemas"]["BlobPart"] | components["schemas"]["UnknownPart"];
         /** @description `PATCH /api/v1/orgs/{org}/sso`: the flags, each optional. */
         PatchOrgSso: {
-            /** @description Discovery sends users to the provider (D-P-57). */
+            /** @description Discovery sends users to the provider. */
             enabled?: boolean;
-            /** @description Enforce SSO for the org's verified domains (D-P-58). */
+            /** @description Enforce SSO for the org's verified domains. */
             enforced?: boolean;
         };
         /**
-         * @description Why a rule is paused (D-I-14, D-I-15).
+         * @description Why a rule is paused.
          * @enum {string}
          */
         PauseReason: "budget" | "errors" | "connection";
-        /** @description Parsed span payload: messages, any JSON, or plain text. Spec 09 § Response shapes. */
+        /** @description Parsed span payload: messages, any JSON, or plain text. */
         Payload: {
             /**
              * @description Payload encoding.
@@ -9587,7 +9572,7 @@ export interface components {
         /**
          * @description `POST /api/v1/projects/{project}/playground/runs` body.
          *
-         *     Unknown fields are refused. Each `messages` entry is a canonical message (spec 01) or a
+         *     Unknown fields are refused. Each `messages` entry is a canonical message or a
          *     placeholder `{"type": "placeholder", "name": ...}`; a placeholder is replaced, in place, by the
          *     messages given under its name in `placeholders`.
          */
@@ -9598,7 +9583,7 @@ export interface components {
              */
             connection_id: string;
             /**
-             * @description Canonical messages (spec 01) and placeholder entries, at least one. A text part of a
+             * @description Canonical messages and placeholder entries, at least one. A text part of a
              *     message written here is rendered with `variables`; a placeholder's messages are not.
              */
             messages: Record<string, never>[];
@@ -9611,10 +9596,7 @@ export interface components {
             params?: components["schemas"]["PlaygroundParams"];
             /** @description Messages that replace the placeholder entries of `messages`, by name. Default: none. */
             placeholders?: Record<string, never>;
-            /**
-             * @description When false, the messages are sent as written; placeholders are still expanded (D-V-38).
-             *     Default: true.
-             */
+            /** @description When false, the messages are sent as written; placeholders are still expanded. Default: true. */
             render_variables?: boolean;
             /** @description The schema the answer must match. The answer is streamed as `text` events. */
             response_format?: components["schemas"]["PlaygroundResponseFormat"];
@@ -9666,11 +9648,7 @@ export interface components {
                 [key: string]: unknown;
             };
         };
-        /**
-         * @description RFC 7807 problem document.
-         *
-         *     Spec 09 § Conventions.
-         */
+        /** @description RFC 7807 problem document. */
         Problem: {
             /** @description Machine-readable error code. */
             code: components["schemas"]["ProblemCode"];
@@ -9691,15 +9669,11 @@ export interface components {
         /**
          * @description Machine-readable error code.
          *
-         *     Spec 09 § Conventions. Later endpoints add codes.
+         *     Later endpoints add codes.
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
-        /**
-         * @description A project the caller can see.
-         *
-         *     Spec 04 `projects` and spec 09 § Orgs, projects, members, keys.
-         */
+        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "slug_unavailable" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
+        /** @description A project the caller can see. */
         Project: {
             /**
              * Format: date-time
@@ -9709,7 +9683,7 @@ export interface components {
             /**
              * Format: int64
              * @description GenAI content log records received on `/v1/logs` and dropped since the project was
-             *     created (D-G-40). Present when one project is read or updated; omitted in lists and
+             *     created. Present when one project is read or updated; omitted in lists and
              *     when the project is created.
              */
             genai_log_events?: number;
@@ -9717,10 +9691,10 @@ export interface components {
             id: components["schemas"]["ProjectId"];
             /**
              * Format: date-time
-             * @description When the server last committed spans sent over OTLP to this project (D-C-20). Kept in
+             * @description When the server last committed spans sent over OTLP to this project. Kept in
              *     memory: absent until the first batch after the server starts. Present when one project
              *     is read; lists omit it. `GET /orgs/{org}/projects/activity` also returns it per project
-             *     (D-C-27).
+             *     .
              */
             last_ingest_at?: string;
             /** @description Display name. */
@@ -9737,9 +9711,15 @@ export interface components {
             /** @description URL slug, unique within the org. */
             slug: string;
             /**
+             * @description Whether `PATCH` may change the slug: true while no API key was ever created for the
+             *     project, revoked keys included. Present when one project is read
+             *     (`GET /projects/{project}`) by a project admin or above; absent for other roles, API
+             *     keys, lists and the other answers.
+             */
+            slug_changeable?: boolean;
+            /**
              * Format: int32
-             * @description Seconds without a new span after which a trace counts as complete for online rules (D-I-7).
-             *     10 to 3600; 60 unless set.
+             * @description Seconds without a new span after which a trace counts as complete for online rules. 10 to 3600; 60 unless set.
              */
             trace_completion_timeout_s: number;
         };
@@ -9759,7 +9739,7 @@ export interface components {
             errors: number;
             /**
              * Format: date-time
-             * @description When the server last committed spans sent over OTLP to this project (D-C-20). Kept in
+             * @description When the server last committed spans sent over OTLP to this project. Kept in
              *     memory: absent until the first batch after the server starts.
              */
             last_ingest_at?: string;
@@ -9767,7 +9747,7 @@ export interface components {
             project_id: components["schemas"]["ProjectId"];
             /**
              * Format: int64
-             * @description Traces that started in the window, with the default exclusions (spec 05).
+             * @description Traces that started in the window, with the default exclusions.
              */
             traces: number;
         };
@@ -9775,7 +9755,7 @@ export interface components {
          * Format: uuid
          * @description Project id. A UUID, created as UUIDv7 and parsed from any version.
          *
-         *     Spec README § Cross-cutting conventions. Stored as lowercase hyphenated text (spec 01 `project_id`).
+         *     Stored as lowercase hyphenated text.
          */
         ProjectId: string;
         /**
@@ -9809,12 +9789,10 @@ export interface components {
         };
         /**
          * @description A stored project override. `none` hides the project.
-         *
-         *     Spec 04 `project_members.role`.
          * @enum {string}
          */
         ProjectRoleOverride: "admin" | "member" | "viewer" | "none";
-        /** @description `GET /api/v1/orgs/{org}/projects/activity`: the requested projects' last 24 hours (D-C-27). */
+        /** @description `GET /api/v1/orgs/{org}/projects/activity`: the requested projects' last 24 hours. */
         ProjectsActivity: {
             /** @description One entry per requested project the caller can see, in request order. */
             data: components["schemas"]["ProjectActivity"][];
@@ -9831,7 +9809,7 @@ export interface components {
             /** @description Requested projects whose query failed or ran out of time, in request order. */
             unavailable: components["schemas"]["ProjectId"][];
         };
-        /** @description A prompt (D-V-2). */
+        /** @description A prompt. */
         Prompt: {
             /**
              * Format: date-time
@@ -9851,7 +9829,7 @@ export interface components {
             labels: components["schemas"]["PromptLabel"][];
             /**
              * Format: int64
-             * @description The highest version. `latest` always resolves to it (D-V-8).
+             * @description The highest version. `latest` always resolves to it.
              */
             latest_version: number;
             /** @description Unique in the project, 1 to 200 characters. Immutable. */
@@ -9867,11 +9845,11 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description `text` or `chat` (D-V-5).
+         * @description `text` or `chat`.
          * @enum {string}
          */
         PromptKind: "text" | "chat";
-        /** @description A label and the version it points at (D-V-8). */
+        /** @description A label and the version it points at. */
         PromptLabel: {
             /** @description The label, `[a-z0-9][a-z0-9_.-]{0,63}`. */
             label: string;
@@ -9886,7 +9864,7 @@ export interface components {
              */
             version: number;
         };
-        /** @description One entry of a label's history (D-V-8). */
+        /** @description One entry of a label's history. */
         PromptLabelEvent: {
             /** @description A user id, or `key:<key id>` for an API key. Absent when the user was removed. */
             actor?: string;
@@ -9915,7 +9893,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description The per-version metrics of a prompt over a window (D-V-17). Versions come newest first. */
+        /** @description The per-version metrics of a prompt over a window. Versions come newest first. */
         PromptMetrics: {
             /**
              * Format: date-time
@@ -9952,12 +9930,12 @@ export interface components {
             /** @description Score name. */
             name: string;
         };
-        /** @description The prompt settings of a project, read and written by the settings routes (D-V-10). */
+        /** @description The prompt settings of a project, read and written by the settings routes. */
         PromptSettings: {
-            /** @description Labels only project admins and `write` keys may move. At most 20 (D-V-10). */
+            /** @description Labels only project admins and `write` keys may move. At most 20. */
             protected_labels: string[];
         };
-        /** @description One version, as the fetch and the version routes return it (D-V-7, D-V-12). */
+        /** @description One version, as the fetch and the version routes return it. */
         PromptVersion: {
             /** @description The commit message, up to 500 characters. */
             commit_message?: string;
@@ -9994,7 +9972,7 @@ export interface components {
         };
         /**
          * @description One version's numbers over the window. Span scores count for their span's version; a trace
-         *     score counts for every version its linked spans carry (D-V-17).
+         *     score counts for every version its linked spans carry.
          */
         PromptVersionMetrics: {
             /**
@@ -10064,7 +10042,7 @@ export interface components {
              * @description Required when `enabled` is true.
              */
             connection_id?: string;
-            /** @description Turns the assistant on or off. Turning it on runs the tool-calling test (D-AS-24). */
+            /** @description Turns the assistant on or off. Turning it on runs the tool-calling test. */
             enabled: boolean;
             /** @description Required when `enabled` is true. 1 to 256 bytes after trimming. */
             model?: string;
@@ -10085,7 +10063,7 @@ export interface components {
             url: string;
         };
         /**
-         * @description `PUT /api/v1/orgs/{org}/sso/saml` (D-SA-18). Exactly one source: `metadata_url`,
+         * @description `PUT /api/v1/orgs/{org}/sso/saml`. Exactly one source: `metadata_url`,
          *     `metadata_xml`, or `idp_entity_id` + `sso_url` + `certificates`. With none of them, only the
          *     settings of the org's SAML provider are saved. `Debug` omits the metadata and the fields.
          */
@@ -10122,7 +10100,7 @@ export interface components {
             /** @description Role of people who join through the provider. */
             jit_role: components["schemas"]["JitRole"];
         };
-        /** @description `PUT /api/internal/v1/orgs/{org_id}/entitlements` (D-P-11). The signature is the credential. */
+        /** @description `PUT /api/internal/v1/orgs/{org_id}/entitlements`. The signature is the credential. */
         PutOrgTokenRequest: {
             /** @description A signed `kind: org` token. Never logged. */
             token: string;
@@ -10161,7 +10139,7 @@ export interface components {
          */
         QueueItemAddedBy: "user" | "pat" | "key";
         /**
-         * @description Where an item is in its review (D-AQ-5).
+         * @description Where an item is in its review.
          * @enum {string}
          */
         QueueItemStatus: "pending" | "completed" | "skipped";
@@ -10222,7 +10200,7 @@ export interface components {
             to: components["schemas"]["TimeParam"];
         };
         /**
-         * @description What a queue's items are (D-AQ-2). Fixed at creation.
+         * @description What a queue's items are. Fixed at creation.
          * @enum {string}
          */
         QueueTarget: "trace" | "span" | "session";
@@ -10251,7 +10229,7 @@ export interface components {
             token: string;
         };
         /**
-         * @description `POST …/datasets/{dataset}/restore` body (D-J-24): the earlier version whose items the dataset
+         * @description `POST …/datasets/{dataset}/restore` body: the earlier version whose items the dataset
          *     takes again.
          */
         RestoreRequest: {
@@ -10339,7 +10317,7 @@ export interface components {
         };
         /**
          * @description The scores of one online rule in the window. Read with the rule's evaluator's current output
-         *     type (D-I-48).
+         *     type.
          */
         RuleScoreStats: {
             /**
@@ -10386,7 +10364,7 @@ export interface components {
             spent_usd: number;
         };
         /**
-         * @description What an online rule matches: a trace, or a span of a trace (D-I-9).
+         * @description What an online rule matches: a trace, or a span of a trace.
          * @enum {string}
          */
         RuleTarget: "trace" | "span";
@@ -10409,14 +10387,14 @@ export interface components {
             };
         };
         /**
-         * @description The form the identity provider posts to the SAML ACS (D-SA-10). Documentation only: the
+         * @description The form the identity provider posts to the SAML ACS. Documentation only: the
          *     handler reads the form itself. The names are fixed by SAML, so they keep their case.
          */
         SamlAcsForm: {
             RelayState?: string;
             SAMLResponse: string;
         };
-        /** @description Attribute names an owner set; an absent field uses the defaults (D-SA-6). */
+        /** @description Attribute names an owner set; an absent field uses the defaults. */
         SamlAttributeNames: {
             /** @description The attribute that carries the display name. */
             display_name?: string;
@@ -10442,11 +10420,7 @@ export interface components {
              */
             version?: number;
         };
-        /**
-         * @description A saved list view or SQL query.
-         *
-         *     Spec 04 `saved_views` and spec 09 § Observability data.
-         */
+        /** @description A saved list view or SQL query. */
         SavedView: {
             /**
              * Format: date-time
@@ -10458,7 +10432,7 @@ export interface components {
              * @description Saved view id.
              */
             id: string;
-            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope (D-H-6). */
+            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope. */
             is_default: boolean;
             /** @description Which page the view opens. */
             kind: components["schemas"]["SavedViewKind"];
@@ -10471,7 +10445,7 @@ export interface components {
             owner_user_id?: string;
             /** @description Visible to every member of the project. */
             shared: boolean;
-            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7). */
+            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL. */
             state: Record<string, never>;
             /**
              * Format: date-time
@@ -10481,8 +10455,6 @@ export interface components {
         };
         /**
          * @description What a saved view opens.
-         *
-         *     Spec 04 `saved_views.kind`.
          * @enum {string}
          */
         SavedViewKind: "traces" | "spans" | "sessions" | "users" | "sql";
@@ -10496,7 +10468,7 @@ export interface components {
         /**
          * @description Views and functions the filter builder and SQL console show.
          *
-         *     `GET /api/v1/projects/{project}/schema`. Spec 05 and spec 09 § Observability data.
+         *     `GET /api/v1/projects/{project}/schema`.
          */
         SchemaResponse: {
             /** @description Functions. */
@@ -10505,7 +10477,7 @@ export interface components {
             views: components["schemas"]["ViewSchema"][];
         };
         /**
-         * @description One SCIM group of the org, with its role mapping (D-EA-14). The display name is shown to
+         * @description One SCIM group of the org, with its role mapping. The display name is shown to
          *     owners on their settings page only; it is never logged or recorded.
          */
         ScimGroup: {
@@ -10533,7 +10505,7 @@ export interface components {
         };
         /**
          * @description A group's role mapping: an org role and one project role per project. Members get the
-         *     highest of their groups' roles (D-EA-14).
+         *     highest of their groups' roles.
          */
         ScimGroupMapping: {
             /** @description The org role the group gives: `admin`, `member` or `viewer`. `null` when it gives none. */
@@ -10597,80 +10569,80 @@ export interface components {
         /**
          * @description One score row.
          *
-         *     Spec 01 § Score. JSON omits empty `Option` and `BTreeMap` fields. Instants are RFC 3339 (D64).
+         *     JSON omits empty `Option` and `BTreeMap` fields. Instants are RFC 3339.
          */
         Score: {
             /**
              * Format: uuid
-             * @description Person who annotated, for `human` scores. Spec 01 `author_user_id`.
+             * @description Person who annotated, for `human` scores.
              */
             author_user_id?: string;
             /**
              * Format: date-time
-             * @description Creation time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `created_at`.
+             * @description Creation time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON.
              */
             created_at: string;
             /**
              * Format: uuid
-             * @description Dataset item the score belongs to. Spec 01 `dataset_item_id`.
+             * @description Dataset item the score belongs to.
              */
             dataset_item_id?: string;
-            /** @description Tombstone. Spec 01 `deleted`. */
+            /** @description Tombstone. */
             deleted: boolean;
             /**
              * Format: uuid
-             * @description Evaluator that produced the score. Spec 01 `evaluator_id`.
+             * @description Evaluator that produced the score.
              */
             evaluator_id?: string;
             /**
              * Format: uuid
-             * @description Experiment the score belongs to. Spec 01 `experiment_id`.
+             * @description Experiment the score belongs to.
              */
             experiment_id?: string;
             /**
              * Format: date-time
-             * @description Server receive time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `ingest_time`.
+             * @description Server receive time: `i64` nanoseconds in Rust, an RFC 3339 string in JSON.
              */
             ingest_time: string;
-            /** @description Evaluator metadata. Values are strings. Spec 01 `metadata` and spec 06. */
+            /** @description Evaluator metadata. Values are strings. */
             metadata?: {
                 [key: string]: string;
             };
-            /** @description Score name, for example `hallucination`. Spec 01 `name`. */
+            /** @description Score name, for example `hallucination`. */
             name: string;
-            /** @description Partition key. Spec 01 `project_id`. */
+            /** @description Partition key. */
             project_id: components["schemas"]["ProjectId"];
             /**
              * Format: uuid
-             * @description Annotation queue the score was written from (D-AQ-6). Spec 01 `queue_id`.
+             * @description Annotation queue the score was written from.
              */
             queue_id?: string;
-            /** @description Explanation. Spec 01 `reason`. */
+            /** @description Explanation. */
             reason?: string;
             /**
              * Format: uuid
-             * @description Online rule that produced the score. Spec 01 `rule_id`.
+             * @description Online rule that produced the score.
              */
             rule_id?: string;
             /**
              * Format: uuid
-             * @description Last-writer-wins key. Spec 01 `score_id`.
+             * @description Last-writer-wins key.
              */
             score_id: string;
-            /** @description Session of a span or trace target, when known. Ignored for session targets. Spec 01 `session_id`. */
+            /** @description Session of a span or trace target, when known. Ignored for session targets. */
             session_id?: string;
-            /** @description Who wrote the score. Spec 01 `source`. */
+            /** @description Who wrote the score. */
             source: components["schemas"]["ScoreSource"];
-            /** @description Span, trace, or session this score is attached to. Spec 01 `target`. */
+            /** @description Span, trace, or session this score is attached to. */
             target: components["schemas"]["ScoreTarget"];
             /**
              * Format: date-time
-             * @description Last-writer-wins version: `i64` nanoseconds in Rust, an RFC 3339 string in JSON (D64). Spec 01 `updated_at`.
+             * @description Last-writer-wins version: `i64` nanoseconds in Rust, an RFC 3339 string in JSON.
              */
             updated_at: string;
-            /** @description End-user id, when the writer knows it. Spec 01 `user_id`. */
+            /** @description End-user id, when the writer knows it. */
             user_id?: string;
-            /** @description The score value. Spec 01 `data_type`, `value_num`, `value_str`. */
+            /** @description The score value. */
             value: components["schemas"]["ScoreValue"];
         };
         /**
@@ -10683,11 +10655,7 @@ export interface components {
             /** @description Between 1 and 1000 scores. */
             scores: components["schemas"]["ScoreCreate"][];
         };
-        /**
-         * @description The latest score of one name on a trace or session row.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description The latest score of one name on a trace or session row. */
         ScoreBrief: {
             /** @description Score name. */
             name: string;
@@ -10701,7 +10669,7 @@ export interface components {
             /** @description Score value. */
             value: components["schemas"]["ScoreValue"];
         };
-        /** @description One score to write. Spec 06 § Scores, D-F-1, D-G-28. */
+        /** @description One score to write. */
         ScoreCreate: {
             /**
              * Format: uuid
@@ -10711,7 +10679,7 @@ export interface components {
             /**
              * Format: uuid
              * @description Experiment the score belongs to; set together with `dataset_item_id`, on a trace target
-             *     (D-J-12).
+             *     .
              */
             experiment_id?: string;
             /** @description String metadata stored with the score. */
@@ -10722,19 +10690,19 @@ export interface components {
             name: string;
             /**
              * Format: uuid
-             * @description Annotation queue the score is written from (D-AQ-6). Not part of the derived id.
+             * @description Annotation queue the score is written from. Not part of the derived id.
              */
             queue_id?: string;
             /** @description Free-text reason for the value. */
             reason?: string;
             /**
              * Format: uuid
-             * @description Client id; a UUIDv7 gives `created_at` from its time (D-G-26). Derived when absent.
+             * @description Client id; a UUIDv7 gives `created_at` from its time. Derived when absent.
              */
             score_id?: string;
             /** @description Session of a span or trace target. Ignored for a session target. */
             session_id?: string;
-            /** @description Who wrote the score. Defaults by caller (D-G-27). */
+            /** @description Who wrote the score. Defaults by caller. */
             source?: components["schemas"]["ScoreSource"];
             /** @description Span, trace or session the score is attached to. */
             target: components["schemas"]["ScoreTarget"];
@@ -10745,8 +10713,6 @@ export interface components {
         };
         /**
          * @description The kind of value a score carries.
-         *
-         *     Spec 01 § Score `data_type`.
          * @enum {string}
          */
         ScoreDataType: "numeric" | "boolean" | "categorical" | "text";
@@ -10869,8 +10835,6 @@ export interface components {
         };
         /**
          * @description Who wrote a score.
-         *
-         *     Spec 01 § Score `source` and spec 06 § Scores.
          * @enum {string}
          */
         ScoreSource: "api" | "sdk" | "human" | "end_user" | "llm_judge" | "check" | "webhook" | "issue";
@@ -10923,7 +10887,7 @@ export interface components {
         /**
          * @description What a score is attached to.
          *
-         *     JSON is internally tagged: `{"type":"span","trace_id":"…","span_id":"…"}`. Spec 01 § Score `target`.
+         *     JSON is internally tagged: `{"type":"span","trace_id":"…","span_id":"…"}`.
          */
         ScoreTarget: {
             /** @description The span. */
@@ -10945,8 +10909,6 @@ export interface components {
         };
         /**
          * @description What a score is attached to.
-         *
-         *     Spec 01 § Score `target`.
          * @enum {string}
          */
         ScoreTargetKind: "span" | "trace" | "session";
@@ -10954,7 +10916,7 @@ export interface components {
          * @description The value carried by a score.
          *
          *     JSON is adjacently tagged: `{"data_type":"numeric","value":0.8}`. A categorical value is
-         *     `{"data_type":"categorical","value":{"label":"correct","value":1.0}}`. Spec 01 § Score.
+         *     `{"data_type":"categorical","value":{"label":"correct","value":1.0}}`.
          */
         ScoreValue: {
             /** @enum {string} */
@@ -10993,17 +10955,13 @@ export interface components {
             /** @description One id per input item, in input order. */
             score_ids: string[];
         };
-        /**
-         * @description Session summary plus its turns.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description Session summary plus its turns. */
         SessionDetail: {
             /** @description Session row. */
             session: components["schemas"]["SessionSummary"];
-            /** @description True when traces were omitted because the session is larger than [`MAX_SESSION_TRACES`]. */
+            /** @description True when traces were omitted because the session is larger than `MAX_SESSION_TRACES`. */
             truncated: boolean;
-            /** @description Traces by `start_time`. At most [`MAX_SESSION_TRACES`]. */
+            /** @description Traces by `start_time`. At most `MAX_SESSION_TRACES`. */
             turns: components["schemas"]["SessionTurn"][];
         };
         /** @description One page of results. `next_cursor` is null when there is no next page. */
@@ -11015,16 +10973,10 @@ export interface components {
         };
         /**
          * @description Sort key for session lists.
-         *
-         *     Spec 09 § Observability data.
          * @enum {string}
          */
         SessionSort: "start_time" | "end_time" | "trace_count" | "cost_total";
-        /**
-         * @description One row of the session list.
-         *
-         *     Spec 01 § Session and spec 09 § Observability data.
-         */
+        /** @description One row of the session list. */
         SessionSummary: {
             /**
              * Format: double
@@ -11082,7 +11034,7 @@ export interface components {
         /**
          * @description One trace in a session, oldest first, with the root span's payloads.
          *
-         *     `input` and `output` are omitted when the trace has no root. Spec 09 § Response shapes.
+         *     `input` and `output` are omitted when the trace has no root.
          */
         SessionTurn: {
             /** @description Root span input. */
@@ -11092,7 +11044,7 @@ export interface components {
             /** @description Trace row. */
             trace: components["schemas"]["TraceSummary"];
         };
-        /** @description `PUT /api/v1/projects/{project}/prompts/{prompt}/labels/{label}` body (D-V-8). */
+        /** @description `PUT /api/v1/projects/{project}/prompts/{prompt}/labels/{label}` body. */
         SetLabelRequest: {
             /**
              * Format: int64
@@ -11105,7 +11057,7 @@ export interface components {
             /** @description The override to store. */
             role: components["schemas"]["ProjectRoleOverride"];
         };
-        /** @description `POST /api/auth/setup`. The token is the one logged at startup (D144). */
+        /** @description `POST /api/auth/setup`. The token is the one logged at startup. */
         SetupRequest: {
             /** @description Email address of the first admin. */
             email: string;
@@ -11139,8 +11091,6 @@ export interface components {
         };
         /**
          * @description Who may register after the first user exists.
-         *
-         *     Spec 08 `CETRA_AUTH_SIGNUP`.
          * @enum {string}
          */
         SignupPolicy: "open" | "invite_only" | "disabled";
@@ -11181,7 +11131,7 @@ export interface components {
             /** @description Why it was not added. Never the rejected value. */
             message: string;
         };
-        /** @description A trace of a bulk add that was not copied (D-J-25). */
+        /** @description A trace of a bulk add that was not copied. */
         SkippedTrace: {
             /**
              * Format: int64
@@ -11195,15 +11145,13 @@ export interface components {
         };
         /**
          * @description Sort direction. Default is descending.
-         *
-         *     Spec 09 § Conventions.
          * @enum {string}
          */
         SortOrder: "asc" | "desc";
         /**
          * @description Every stored span column except `project_id`, plus computed `duration_ns` and `model`.
          *
-         *     `input_format` and `output_format` are the `format` tag of [`Payload`]. Spec 01 § Span.
+         *     `input_format` and `output_format` are the `format` tag of `Payload`.
          */
         SpanDetail: {
             /** @description Span attributes not consumed by normalization. */
@@ -11292,7 +11240,7 @@ export interface components {
             output_tokens?: number;
             /** @description Parent span. Omitted when this span is a root of the received trace. */
             parent_span_id?: components["schemas"]["SpanId"];
-            /** @description Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes (D-V-15, D-V-16). */
+            /** @description Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes. */
             prompt_name?: string;
             /**
              * Format: int64
@@ -11370,7 +11318,7 @@ export interface components {
         /**
          * @description One span event as returned by the API.
          *
-         *     Absent stored attributes become `{}`. Spec 01 `events`.
+         *     Absent stored attributes become `{}`.
          */
         SpanEventView: {
             /** @description Event attributes. `{}` when the stored span had none. */
@@ -11388,14 +11336,14 @@ export interface components {
         /**
          * @description Kind of work a span represents.
          *
-         *     Spec 01 § Span kinds. Stored in `spans.span_kind`.
+         *     Stored in `spans.span_kind`.
          * @enum {string}
          */
         SpanKind: "llm" | "embedding" | "tool" | "agent" | "chain" | "retriever" | "reranker" | "guardrail" | "evaluator" | "span";
         /**
          * @description One span link as returned by the API.
          *
-         *     Absent stored attributes become `{}`. Spec 01 `links`.
+         *     Absent stored attributes become `{}`.
          */
         SpanLinkView: {
             /** @description Link attributes. `{}` when the stored span had none. */
@@ -11414,23 +11362,17 @@ export interface components {
         };
         /**
          * @description Sort key for span lists.
-         *
-         *     Spec 09 § Observability data.
          * @enum {string}
          */
         SpanSort: "start_time" | "duration" | "cost_total" | "total_tokens";
         /**
          * @description OTel span status.
          *
-         *     Spec 01 `status`. Stored in `spans.status` and `traces.status`.
+         *     Stored in `spans.status` and `traces.status`.
          * @enum {string}
          */
         SpanStatus: "unset" | "ok" | "error";
-        /**
-         * @description Light columns of one span, for lists, trees, and the span stream.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description Light columns of one span, for lists, trees, and the span stream. */
         SpanSummary: {
             /**
              * Format: int64
@@ -11483,7 +11425,7 @@ export interface components {
             output_tokens?: number;
             /** @description Parent span. Omitted when this span is a root of the received trace. */
             parent_span_id?: components["schemas"]["SpanId"];
-            /** @description Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes (D-V-15, D-V-16). */
+            /** @description Prompt name from `cetra.prompt.name` or Langfuse's prompt attributes. */
             prompt_name?: string;
             /**
              * Format: int64
@@ -11538,17 +11480,13 @@ export interface components {
             /** @description Output column name. */
             name: string;
             /**
-             * @description Unified cetra type display name (D-QE-15): `string`, `integer`, `float`, `decimal`,
+             * @description Unified cetra type display name: `string`, `integer`, `float`, `decimal`,
              *     `boolean`, `timestamp`, `date`, `interval`, `binary`, `string_list`, `string_map`,
              *     `list`, `json`, or `null`.
              */
             type: string;
         };
-        /**
-         * @description Body of `POST /api/v1/projects/{project}/sql`.
-         *
-         *     Spec 09 § Observability data, D-H-8.
-         */
+        /** @description Body of `POST /api/v1/projects/{project}/sql`. */
         SqlQueryRequest: {
             /**
              * Format: date-time
@@ -11562,7 +11500,7 @@ export interface components {
             limit?: number;
             /** @description Values for the placeholders, by name. Default empty. */
             params?: Record<string, never>;
-            /** @description One statement, with `{name:Type}` placeholders (spec 05 § Parameters). */
+            /** @description One statement, with `{name:Type}` placeholders. */
             query: string;
             /**
              * Format: int64
@@ -11575,7 +11513,7 @@ export interface components {
              */
             to?: string;
         };
-        /** @description JSON answer of `POST …/sql` (D98). */
+        /** @description JSON answer of `POST …/sql`. */
         SqlQueryResult: {
             /** @description Output columns, in order. */
             columns: components["schemas"]["SqlColumnInfo"][];
@@ -11593,7 +11531,7 @@ export interface components {
             email: string;
         };
         /**
-         * @description Whether the email's domain signs in through an org's provider (D-P-60). A function of the
+         * @description Whether the email's domain signs in through an org's provider. A function of the
          *     domain only.
          */
         SsoDiscovery: {
@@ -11601,7 +11539,7 @@ export interface components {
             sso: boolean;
         };
         /**
-         * @description The protocol of an org's provider (D-SA-2, D-SA-17).
+         * @description The protocol of an org's provider.
          * @enum {string}
          */
         SsoProtocol: "oidc" | "saml";
@@ -11641,10 +11579,7 @@ export interface components {
          *     Its `Debug` prints flags, not the config or the secret.
          */
         TestEvaluatorBody: {
-            /**
-             * @description The kind-specific configuration. Absent: the saved configuration, which needs `evaluator_id`.
-             *     For a webhook, a present configuration needs `webhook_secret` too.
-             */
+            /** @description The kind-specific configuration. Absent: the saved configuration, which needs `evaluator_id`. For a webhook, a present configuration needs `webhook_secret` too. */
             config?: Record<string, never>;
             /** @description What the evaluator does. Must match the saved evaluator's kind. */
             kind: components["schemas"]["EvaluatorKind"];
@@ -11652,10 +11587,7 @@ export interface components {
             name?: string;
             /** @description The score the evaluator writes. */
             output_score: components["schemas"]["OutputScoreBody"];
-            /**
-             * @description Signing secret of a webhook. Absent: the saved secret, which needs `evaluator_id`.
-             *     Required with a webhook `config`.
-             */
+            /** @description Signing secret of a webhook. Absent: the saved secret, which needs `evaluator_id`. Required with a webhook `config`. */
             webhook_secret?: string;
         };
         /**
@@ -11663,7 +11595,7 @@ export interface components {
          *     `api_key`, `base_url`, `structured_output`, `extra_headers`) have PATCH semantics: absent means
          *     the saved value, including the saved key, which a draft `base_url` or `adapter` also uses
          *     when `api_key` is absent. A test with a draft field that differs from the saved
-         *     value, or with `api_key` or `extra_headers`, stores nothing (D-I-53).
+         *     value, or with `api_key` or `extra_headers`, stores nothing.
          */
         TestLlmConnectionRequest: {
             /** @description Draft provider API. */
@@ -11688,7 +11620,7 @@ export interface components {
         };
         /**
          * @description `POST /api/v1/orgs/{org}/llm-connections/test` body: a connection that is not saved. Nothing
-         *     is stored (D-I-53).
+         *     is stored.
          */
         TestUnsavedLlmConnectionRequest: {
             /** @description The provider API. */
@@ -11720,11 +11652,7 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /**
-         * @description A 1-based character position inside a field value.
-         *
-         *     Spec 09 § Conventions.
-         */
+        /** @description A 1-based character position inside a field value. */
         TextPosition: {
             /**
              * Format: int32
@@ -11743,7 +11671,7 @@ export interface components {
         ToolCallPart: {
             /** @description Arguments, as JSON. Absent for a call without arguments. */
             arguments?: unknown;
-            /** @description Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept. */
             id?: string | null;
             /** @description Tool name. */
             name: string;
@@ -11757,7 +11685,7 @@ export interface components {
         };
         /** @description The result of a tool call. */
         ToolCallResponsePart: {
-            /** @description Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Provider call id, when the source has one. Omitted when absent. An explicit `null` from the source is kept. */
             id?: string | null;
             /** @description Tool result, as JSON. */
             response: unknown;
@@ -11769,7 +11697,7 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description One group of a total, with every measure. Spec 05 § Dashboard queries. */
+        /** @description One group of a total, with every measure. */
         TotalRow: {
             /** @description The breakdown value. Omitted without a breakdown, and for the other group. */
             group?: string;
@@ -11780,17 +11708,13 @@ export interface components {
             /** @description The value of each measure, in query order. Null when the group has no rows. */
             values: (number | null)[];
         };
-        /**
-         * @description Trace summary plus its span tree.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description Trace summary plus its span tree. */
         TraceDetail: {
-            /** @description Spans in pre-order. At most [`MAX_TRACE_SPANS`]. */
+            /** @description Spans in pre-order. At most `MAX_TRACE_SPANS`. */
             spans: components["schemas"]["TreeSpan"][];
             /** @description Trace row. */
             trace: components["schemas"]["TraceSummary"];
-            /** @description True when spans were omitted because the trace is larger than [`MAX_TRACE_SPANS`]. */
+            /** @description True when spans were omitted because the trace is larger than `MAX_TRACE_SPANS`. */
             truncated: boolean;
         };
         /** @description Trace id, 16 bytes as hex. Responses use lowercase; requests may use either case. All zeros is invalid. */
@@ -11802,7 +11726,7 @@ export interface components {
             /** @description Opaque cursor for the next page, or null when this is the last page. */
             next_cursor: string | null;
         };
-        /** @description One trace of a bulk add from traces (D-J-25): the trace, and the span when it is not the root. */
+        /** @description One trace of a bulk add from traces: the trace, and the span when it is not the root. */
         TraceRef: {
             /** @description 16 hex digits. Absent: the trace root. */
             span_id?: string;
@@ -11811,16 +11735,10 @@ export interface components {
         };
         /**
          * @description Sort key for trace lists.
-         *
-         *     Spec 09 § Observability data.
          * @enum {string}
          */
         TraceSort: "start_time" | "duration" | "cost_total" | "total_tokens";
-        /**
-         * @description One row of the trace list.
-         *
-         *     Spec 01 § Trace and spec 09 § Observability data.
-         */
+        /** @description One row of the trace list. */
         TraceSummary: {
             /**
              * Format: int64
@@ -11883,10 +11801,7 @@ export interface components {
              * @description Sum of span output tokens. Omitted when every span omitted the field.
              */
             output_tokens?: number;
-            /**
-             * @description Distinct `name@version` of the prompt versions that this trace's spans link (D-V-15).
-             *     Omitted when no span links a prompt version.
-             */
+            /** @description Distinct `name@version` of the prompt versions that this trace's spans link. Omitted when no span links a prompt version. */
             prompts?: string[];
             /**
              * Format: int64
@@ -11925,11 +11840,7 @@ export interface components {
             /** @description End-user id. */
             user_id?: string;
         };
-        /**
-         * @description Totals of the traces a trace list matches (D-C-31).
-         *
-         *     Spec 09 § Observability data.
-         */
+        /** @description Totals of the traces a trace list matches. */
         TraceTotals: {
             /**
              * Format: double
@@ -11947,11 +11858,7 @@ export interface components {
              */
             trace_count: number;
         };
-        /**
-         * @description One span in a flat pre-order trace tree.
-         *
-         *     Spec 09 § Response shapes.
-         */
+        /** @description One span in a flat pre-order trace tree. */
         TreeSpan: {
             /**
              * Format: int32
@@ -11983,7 +11890,7 @@ export interface components {
         };
         /**
          * @description Body of `PATCH /alert-rules/{id}`. An absent field keeps its value. A new
-         *     `condition`, or a change of `enabled`, resets the state to `ok` (D-K-4).
+         *     `condition`, or a change of `enabled`, resets the state to `ok`.
          */
         UpdateAlertRuleRequest: {
             /** @description New channels of this project, at most 10. `[]` removes every channel. */
@@ -12093,7 +12000,7 @@ export interface components {
             webhook_secret?: string;
         };
         /**
-         * @description `PATCH …/issues/{id}` body. Absent means unchanged (spec 09 § Issues).
+         * @description `PATCH …/issues/{id}` body. Absent means unchanged.
          *
          *     Optional fields refuse `null`, except `description`, where `null` clears it.
          */
@@ -12282,16 +12189,20 @@ export interface components {
              */
             retention_days?: number | null;
             /**
+             * @description New URL slug, under the rules of project creation (2–48 characters of `[a-z0-9-]`, not
+             *     `-` at either end or doubled, never `settings`). Accepted while no API key was ever
+             *     created for the project (`slug_changeable`); otherwise `409`. A slug another project of
+             *     the org uses is `409` with a `slug` field error. The current slug is accepted and changes
+             *     nothing. Absent leaves the slug unchanged.
+             */
+            slug?: string;
+            /**
              * Format: int32
-             * @description Seconds without a new span after which a trace counts as complete for online rules, 10 to 3600.
-             *     Absent leaves it unchanged.
+             * @description Seconds without a new span after which a trace counts as complete for online rules, 10 to 3600. Absent leaves it unchanged.
              */
             trace_completion_timeout_s?: number;
         };
-        /**
-         * @description `PATCH /api/v1/projects/{project}/prompts/{prompt}` body. An absent field is unchanged.
-         *     The name, the type and the versions never change (D-V-2, D-V-7).
-         */
+        /** @description `PATCH /api/v1/projects/{project}/prompts/{prompt}` body. An absent field is unchanged. The name, the type and the versions never change. */
         UpdatePromptRequest: {
             /** @description New description, when present. `null` clears it. */
             description?: string | null;
@@ -12301,16 +12212,16 @@ export interface components {
         /**
          * @description Body of `PATCH /api/v1/projects/{project}/saved-views/{id}`.
          *
-         *     Omitted fields are left unchanged. Spec 09 § Observability data.
+         *     Omitted fields are left unchanged.
          */
         UpdateSavedView: {
-            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope (D-H-6). Omitted: unchanged. */
+            /** @description The default of its scope: among the owner's private views of this kind ("my default"), or among the project's shared views of this kind ("project default"). Setting it clears the other default of that scope. Omitted: unchanged. */
             is_default?: boolean;
             /** @description Display name. */
             name?: string;
             /** @description Visible to every member of the project. Omitted: unchanged. */
             shared?: boolean;
-            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL (D-H-7). */
+            /** @description Opaque UI state: list-page URL params, or `{query, params, range}` / `{query, params, from, to}` for SQL. */
             state?: Record<string, never>;
         };
         /** @description `PATCH /api/v1/orgs/{org}/scim` body. Absent fields keep their value. */
@@ -12349,11 +12260,11 @@ export interface components {
         };
         /** @description Media addressed by a URI, including `media://` after extraction. */
         UriPart: {
-            /** @description MIME type, when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description MIME type, when known. Omitted when absent. An explicit `null` from the source is kept. */
             mime_type?: string | null;
-            /** @description Media kind, when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Media kind, when known. Omitted when absent. An explicit `null` from the source is kept. */
             modality?: components["schemas"]["Modality"] | null;
-            /** @description Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept (D65). */
+            /** @description Spoken text of the media (an audio part's transcript), when known. Omitted when absent. An explicit `null` from the source is kept. */
             transcript?: string | null;
             /**
              * @description Part type.
@@ -12392,11 +12303,7 @@ export interface components {
          * @enum {string}
          */
         UsageNotice: "none" | "warning" | "reached";
-        /**
-         * @description A user account.
-         *
-         *     Spec 04 `users` and spec 08.
-         */
+        /** @description A user account. */
         User: {
             /** @description Email address. */
             email: string;
@@ -12414,7 +12321,7 @@ export interface components {
             /** @description Display name. Omitted when the user has not set one. */
             name?: string;
         };
-        /** @description Average of one score name over a user's traces (spec 09 § Observability data). */
+        /** @description Average of one score name over a user's traces. */
         UserScore: {
             /**
              * Format: double
@@ -12433,8 +12340,6 @@ export interface components {
         };
         /**
          * @description Sort key for user lists.
-         *
-         *     Spec 09 § Observability data.
          * @enum {string}
          */
         UserSort: "last_seen" | "trace_count" | "cost_total" | "session_count" | "total_tokens" | "error_count" | "error_rate" | "traces_per_session" | "first_seen";
@@ -12445,16 +12350,10 @@ export interface components {
         };
         /**
          * @description Logical views a filter or SQL query can name.
-         *
-         *     Spec 05 § Logical views.
          * @enum {string}
          */
         ViewName: "spans" | "traces" | "sessions" | "scores" | "experiment_items" | "dataset_items";
-        /**
-         * @description One logical view.
-         *
-         *     Spec 05 § Logical views.
-         */
+        /** @description One logical view. */
         ViewSchema: {
             /** @description Columns, in spec order. */
             columns: components["schemas"]["ColumnSchema"][];
@@ -12483,7 +12382,7 @@ export interface components {
          * @enum {string}
          */
         WidgetKind: "chart" | "heading";
-        /** @description One bucket of a series. Spec 05 § Dashboard queries. */
+        /** @description One bucket of a series. */
         WidgetPoint: {
             /**
              * Format: int64
@@ -12512,7 +12411,7 @@ export interface components {
             /** @description The view the query reads. */
             source: components["schemas"]["WidgetSourceBody"];
         };
-        /** @description Body of `POST /api/v1/projects/{project}/dashboards/query`. Spec 05 § Dashboard queries. */
+        /** @description Body of `POST /api/v1/projects/{project}/dashboards/query`. */
         WidgetQueryRequest: {
             /** @description Bucket width. Defaults to `auto`. Ignored for `total`. */
             bucket?: components["schemas"]["MetricsBucket"];
@@ -12549,7 +12448,7 @@ export interface components {
             /** @enum {string} */
             shape: "total";
         });
-        /** @description One measure of one group over the buckets. Spec 05 § Dashboard queries. */
+        /** @description One measure of one group over the buckets. */
         WidgetSeries: {
             /** @description The breakdown value. Omitted without a breakdown, and for the other group. */
             group?: string;
@@ -12560,7 +12459,7 @@ export interface components {
             /** @description One point per bucket with rows, in time order. */
             points: components["schemas"]["WidgetPoint"][];
         };
-        /** @description A series answer. `shape` is `series`. Spec 05 § Dashboard queries. */
+        /** @description A series answer. `shape` is `series`. */
         WidgetSeriesResponse: {
             /**
              * Format: int64
@@ -12580,7 +12479,7 @@ export interface components {
          * @enum {string}
          */
         WidgetSourceBody: "traces" | "spans" | "scores";
-        /** @description A total answer. `shape` is `total`. Spec 05 § Dashboard queries. */
+        /** @description A total answer. `shape` is `total`. */
         WidgetTotalResponse: {
             /** @description One row per group, in breakdown order (other last). One row without a breakdown. */
             rows: components["schemas"]["TotalRow"][];
@@ -13908,6 +13807,15 @@ export interface operations {
             };
             /** @description Too many requests. */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The server is busy or a dependency is unavailable. Retry later. */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -15920,13 +15828,13 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The new organization. The caller is its owner. */
+            /** @description The new organization, with its first project. The caller is its owner. */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["OrgMembership"];
+                    "application/json": components["schemas"]["CreatedOrg"];
                 };
             };
             /** @description The request is malformed or a filter is invalid. */
@@ -19983,6 +19891,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["Problem"];
                 };
             };
+            /** @description The request conflicts with the current state. */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
             /** @description Too many requests. */
             429: {
                 headers: {
@@ -20219,10 +20136,7 @@ export interface operations {
     get_alert_issue_preview: {
         parameters: {
             query: {
-                /**
-                 * @description The issue counted, with its merge target and the issues merged into that target.
-                 *     Exactly one of `issue_id` and `source_id`.
-                 */
+                /** @description The issue counted, with its merge target and the issues merged into that target. Exactly one of `issue_id` and `source_id`. */
                 issue_id?: string;
                 /**
                  * @description The source whose issues are counted, except the ignored and merged ones (with the issues
@@ -28343,15 +28257,9 @@ export interface operations {
                 q?: string;
                 /** @description `last_seen` (default) or `first_seen`, newest first. */
                 sort?: string;
-                /**
-                 * @description Start of the period for `count` and `users`, inclusive. RFC 3339 or epoch milliseconds.
-                 *     Default 24 hours before `to`.
-                 */
+                /** @description Start of the period for `count` and `users`, inclusive. RFC 3339 or epoch milliseconds. Default 24 hours before `to`. */
                 from?: components["schemas"]["TimeParam"];
-                /**
-                 * @description End of the period for `count` and `users`, exclusive. RFC 3339 or epoch milliseconds.
-                 *     Default now.
-                 */
+                /** @description End of the period for `count` and `users`, exclusive. RFC 3339 or epoch milliseconds. Default now. */
                 to?: components["schemas"]["TimeParam"];
                 /**
                  * @description Comma-separated issue ids, at most 100. Only these issues are listed. Blank means no
@@ -32670,7 +32578,7 @@ export interface operations {
                 evaluator_id?: string;
                 /** @description Scores written by this online rule. */
                 rule_id?: string;
-                /** @description Only scores written from this annotation queue (D-AQ-6). */
+                /** @description Only scores written from this annotation queue. */
                 queue_id?: string;
                 /** @description Inclusive `created_at` start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
@@ -32943,7 +32851,7 @@ export interface operations {
     list_sessions: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the `sessions` view (spec 05). */
+                /** @description Filter DSL expression over the `sessions` view. */
                 filter?: string;
                 /** @description Inclusive range start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
@@ -32957,9 +32865,9 @@ export interface operations {
                 limit?: components["schemas"]["Limit"];
                 /** @description Opaque cursor from a previous page. */
                 cursor?: string;
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -33141,9 +33049,9 @@ export interface operations {
     list_spans: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the `spans` view (spec 05). */
+                /** @description Filter DSL expression over the `spans` view. */
                 filter?: string;
-                /** @description Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39). */
+                /** @description Full-text search. At most 1,024 bytes. */
                 search?: string;
                 /** @description Inclusive range start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
@@ -33157,9 +33065,9 @@ export interface operations {
                 limit?: components["schemas"]["Limit"];
                 /** @description Opaque cursor from a previous page. */
                 cursor?: string;
-                /** @description Include spans from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include spans from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment spans. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment spans. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -33359,9 +33267,9 @@ export interface operations {
     list_traces: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the `traces` view (spec 05). */
+                /** @description Filter DSL expression over the `traces` view. */
                 filter?: string;
-                /** @description Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39). */
+                /** @description Full-text search. At most 1,024 bytes. */
                 search?: string;
                 /** @description Inclusive range start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
@@ -33375,9 +33283,9 @@ export interface operations {
                 limit?: components["schemas"]["Limit"];
                 /** @description Opaque cursor from a previous page. */
                 cursor?: string;
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -33466,17 +33374,17 @@ export interface operations {
     stream_traces: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the light columns of the `traces` view (spec 05). */
+                /** @description Filter DSL expression over the light columns of the `traces` view. */
                 filter?: string;
                 /**
-                 * @description Full-text search (spec 05 § Full-text search). A trace is sent once a span of it that
-                 *     arrives while the stream is open matches, then on every update (D-C-5, D-G-33). At most
-                 *     1,024 bytes (D-G-39).
+                 * @description Full-text search. A trace is sent once a span of it that
+                 *     arrives while the stream is open matches, then on every update. At most
+                 *     1,024 bytes.
                  */
                 search?: string;
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -33565,17 +33473,17 @@ export interface operations {
     get_trace_totals: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the `traces` view (spec 05). */
+                /** @description Filter DSL expression over the `traces` view. */
                 filter?: string;
-                /** @description Full-text search (spec 05 § Full-text search). At most 1,024 bytes (D-G-39). */
+                /** @description Full-text search. At most 1,024 bytes. */
                 search?: string;
                 /** @description Inclusive range start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
                 /** @description Exclusive range end. RFC 3339 or epoch milliseconds. */
                 to?: components["schemas"]["TimeParam"];
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -33915,7 +33823,7 @@ export interface operations {
     list_users: {
         parameters: {
             query?: {
-                /** @description Filter DSL expression over the `traces` view, applied before grouping (spec 05). */
+                /** @description Filter DSL expression over the `traces` view, applied before grouping. */
                 filter?: string;
                 /** @description Inclusive range start. RFC 3339 or epoch milliseconds. */
                 from?: components["schemas"]["TimeParam"];
@@ -33929,9 +33837,9 @@ export interface operations {
                 limit?: components["schemas"]["Limit"];
                 /** @description Opaque cursor from a previous page. */
                 cursor?: string;
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
@@ -34024,9 +33932,9 @@ export interface operations {
                 from?: components["schemas"]["TimeParam"];
                 /** @description Exclusive range end. RFC 3339 or epoch milliseconds. */
                 to?: components["schemas"]["TimeParam"];
-                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. Spec 05 § Default exclusions. */
+                /** @description Include traces from the reserved environments (`cetra-eval`, `cetra-playground`, `cetra-assistant`). Default false. */
                 include_eval?: boolean;
-                /** @description Include experiment traces. Default false. Spec 05 § Default exclusions. */
+                /** @description Include experiment traces. Default false. */
                 include_experiments?: boolean;
             };
             header?: never;
