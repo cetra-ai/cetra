@@ -10,7 +10,7 @@ import ThemeSelect from "@astrojs/starlight/components/ThemeSelect.astro";
 import Button from "../marketing/components/Button.astro";
 import Logo from "../marketing/components/Logo.astro";
 import { MARKETING_ROUTES } from "../marketing/routes.mjs";
-import { CLOUD, DOCS_URL, GITHUB_URL, NAV } from "../marketing/site";
+import { CLOUD, DOCS_URL, GITHUB_URL, NAV, signupUrl } from "../marketing/site";
 
 const items = NAV.filter((item) => !item.route || MARKETING_ROUTES.includes(item.route));
 ---
@@ -35,7 +35,7 @@ const items = NAV.filter((item) => !item.route || MARKETING_ROUTES.includes(item
     <a class="quiet wide-only" href={GITHUB_URL} rel="noopener">GitHub</a>
     <a class="quiet wide-only" href={CLOUD.login}>Log in</a>
     <span class="wide-only"><ThemeSelect /></span>
-    <Button href={CLOUD.signup} external>Start free</Button>
+    <Button href={signupUrl("docs-header")} external>Start free</Button>
   </div>
 </div>
 

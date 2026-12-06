@@ -47,6 +47,8 @@ export default defineConfig({
         PageTitle: "./src/components/PageTitle.astro",
         // The site's header bar, with the docs' search and theme switch.
         Header: "./src/components/Header.astro",
+        // Contextual conversion bar on integration docs pages.
+        Footer: "./src/components/Footer.astro",
       },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/cetra-ai/cetra" }],
       editLink: { baseUrl: "https://github.com/cetra-ai/cetra/edit/main/website/" },

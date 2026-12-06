@@ -3,7 +3,7 @@ import Button from "../components/Button.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
 import { formatMoney, formatUnits, PLANS } from "../data/pricing.mjs";
-import { CLOUD, CONTACT_EMAIL } from "../site";
+import { CONTACT_EMAIL, signupUrl } from "../site";
 
 const GUARANTEES = [
   {
@@ -48,7 +48,7 @@ const GUARANTEES = [
         <li>EU or US region—you pick where data lives</li>
       </ul>
       <div class="actions">
-        <Button href={CLOUD.signup} external>Start free</Button>
+        <Button href={signupUrl("home-deploy")} external>Start free</Button>
       </div>
     </article>
 
