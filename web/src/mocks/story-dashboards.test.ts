@@ -111,6 +111,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     invoiceExtraction: "01900000-0000-7000-8000-000000570404",
     codingAgents: "01900000-0000-7000-8000-000000570405",
     productionCost: "01900000-0000-7000-8000-000000570406",
+    codingAgentsFlow: "01900000-0000-7000-8000-000000570407",
   });
   const dashboards = storyDashboards();
   expect(dashboards.map((dashboard) => dashboard.id)).toEqual([
@@ -120,8 +121,9 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "01900000-0000-7000-8000-000000570404",
     "01900000-0000-7000-8000-000000570405",
     "01900000-0000-7000-8000-000000570406",
+    "01900000-0000-7000-8000-000000570407",
   ]);
-  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(6);
+  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(7);
   expect(dashboards.map((dashboard) => dashboard.name)).toEqual([
     "Prompt quality by version",
     "Code agent health",
@@ -129,6 +131,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "Invoice extraction",
     "Coding agents",
     "Production & cost",
+    "Coding agent spend flow",
   ]);
   expect(dashboards.map((dashboard) => dashboard.definition.widgets.map((w) => w.title))).toEqual([
     [
@@ -140,18 +143,14 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     ["Failed runs per day", "Error rate", "Cost per run", "p95 duration"],
     ["p95 reply time", "Reply time by day", "Calls over 3 s", "Calls per day"],
     ["Invoices per day", "Schema check failures", "Cost per invoice", "Invoices by model"],
-    [
-      "Cost by repository",
-      "Cost by coding agent",
-      "Spend flow (agent → repository → status)",
-      "Cost per repository",
-    ],
+    ["Cost per repository", "Cost by model"],
     ["Cost by feature", "Cost by model", "LLM latency (p50 vs p95)", "Correctness score"],
+    ["Spend flow (agent → repository → status)"],
   ]);
   for (const dashboard of dashboards) {
     for (const widget of dashboard.definition.widgets) {
-      expect([0, 30, 36]).toContain(widget.layout.x);
-      expect([24, 30, 36, 60]).toContain(widget.layout.w);
+      expect([0, 30]).toContain(widget.layout.x);
+      expect([30, 60]).toContain(widget.layout.w);
       expect(widget.layout.x + widget.layout.w).toBeLessThanOrEqual(60);
     }
   }

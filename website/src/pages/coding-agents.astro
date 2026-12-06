@@ -72,7 +72,7 @@ const allCodingAgents = [...featuredAgents, ...extraAgents].map((agent) => ({
 const CODING_DASHBOARD_PATH =
   "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d";
 const CODING_SANKEY_PATH =
-  "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=spend-flow";
+  "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570407?range=7d&widget=spend-flow";
 const CODING_TRACE_PATH = SHOWCASE_EMBED_ROUTES.trace.coding.path;
 
 const optimizedDashboard = await getImage({
@@ -90,12 +90,12 @@ const optimizedTrace = await getImage({ src: codingTracePoster, width: 1200, for
 const PREVIEW_TABS = [
   {
     key: "dashboard",
-    tab: "Spend by repo & agent",
-    label: "Coding agents · Cost by repository & agent (7d)",
+    tab: "Spend by repo & model",
+    label: "Coding agents · Cost by repository & model (7d)",
     caption:
-      "Compare API-equivalent spend across Claude Code, Codex and Gemini CLI broken down by Git repository.",
+      "Compare API-equivalent spend across Claude, Codex, Gemini, GLM 5.3 and DeepSeek broken down by Git repository.",
     path: CODING_DASHBOARD_PATH,
-    alt: "cetra Coding agents dashboard showing a 7-day treemap of cost by repository and donut chart of cost by coding agent across Claude Code, Codex and Gemini CLI.",
+    alt: "cetra Coding agents dashboard showing 7-day cost per repository alongside a donut chart of cost by model across Claude Sonnet 4.5, GPT-5.3 Codex, Gemini 2.5 Pro, GLM 5.3 and DeepSeek V3.2.",
   },
   {
     key: "sankey",

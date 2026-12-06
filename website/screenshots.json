@@ -121,17 +121,14 @@
   {
     "name": "marketing-coding-cost",
     "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d",
-    "waitFor": "Cost by repository",
+    "waitFor": "Cost per repository",
     "waitAfter": "github.com/sebastiencs/chromium",
     "theme": "dark",
     "viewport": {
       "width": 1332,
       "height": 1100
     },
-    "clip": [
-      "section[aria-label=\"Cost by repository\"]",
-      "section[aria-label=\"Cost per repository\"]"
-    ]
+    "clip": ["section[aria-label=\"Cost per repository\"]", "section[aria-label=\"Cost by model\"]"]
   },
   {
     "name": "marketing-playground",
@@ -743,8 +740,8 @@
   {
     "name": "embed-coding-dashboard",
     "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&embed=1",
-    "waitFor": "Cost by repository",
-    "waitAfter": "github.com/sebastiencs/chromium",
+    "waitFor": "Cost per repository",
+    "waitAfter": "claude-sonnet-4-5",
     "theme": "dark",
     "viewport": {
       "width": 1152,
@@ -753,7 +750,7 @@
   },
   {
     "name": "embed-coding-sankey",
-    "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&widget=spend-flow&embed=1",
+    "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570407?range=7d&widget=spend-flow&embed=1",
     "waitFor": "Spend flow",
     "waitAfter": "claude-code",
     "theme": "dark",
