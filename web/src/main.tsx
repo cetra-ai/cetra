@@ -43,6 +43,7 @@ async function main(): Promise<void> {
     (import.meta.env.DEV && import.meta.env.MODE !== "server")
   ) {
     if (embed) {
+      document.documentElement.dataset.embed = "true";
       const current = new URL(window.location.href);
       const to = current.searchParams.get("to");
       if (to?.startsWith("/") && !to.startsWith("//")) {

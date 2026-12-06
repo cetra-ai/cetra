@@ -64,9 +64,15 @@ const rootRoute = createRootRouteWithContext<EmbedRouterContext>()({
   notFoundComponent: () => null,
 });
 
-const projectRoute = createRoute({
+const orgRoute = createRoute({
   getParentRoute: () => rootRoute,
-  path: "$org/$project",
+  path: "$org",
+  component: () => <Outlet />,
+});
+
+const projectRoute = createRoute({
+  getParentRoute: () => orgRoute,
+  path: "$project",
   loader: async ({ context, params }) => {
     try {
       await context.queryClient.ensureQueryData(projectQuery(params.org, params.project));
@@ -205,7 +211,9 @@ function EmbedDashboardPage() {
   );
 }
 
-const routeTree = rootRoute.addChildren([projectRoute.addChildren([traceRoute, dashboardRoute])]);
+const routeTree = rootRoute.addChildren([
+  orgRoute.addChildren([projectRoute.addChildren([traceRoute, dashboardRoute])]),
+]);
 
 /**
  * Kicks off the lazy view chunk for the initial embed route before router mount so chunk fetch

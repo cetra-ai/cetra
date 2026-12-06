@@ -37,7 +37,11 @@ const externalDemoUrl = import.meta.env.PUBLIC_DEMO_URL || null;
 const preloadPath = resolve(process.cwd(), "src/generated/demo-preload.json");
 const demoPreload: { scripts: string[]; styles: string[] } =
   !externalDemoUrl && existsSync(preloadPath)
-    ? (JSON.parse(readFileSync(preloadPath, "utf8")) as { scripts: string[]; styles: string[] })
+    ? (
+        JSON.parse(readFileSync(preloadPath, "utf8")) as {
+          embedTrace: { scripts: string[]; styles: string[] };
+        }
+      ).embedTrace
     : { scripts: [], styles: [] };
 ---
 

@@ -95,9 +95,13 @@ const styleVars = [
       </span>
     </div>
     <div class="embed-stage-wrap">
-      <div class="embed-loader" aria-hidden="true">
-        <span class="embed-pulse"></span>
-      </div>
+      {
+        !poster && (
+          <div class="embed-loader" aria-hidden="true">
+            <span class="embed-pulse"></span>
+          </div>
+        )
+      }
       <div class="embed-stage">
         {
           poster && (
@@ -392,21 +396,17 @@ const styleVars = [
     height: 100%;
     object-fit: cover;
     object-position: top left;
-    opacity: 0.52;
-    filter: blur(2px) saturate(0.85);
-    transform: scale(1.005);
+    opacity: 1;
     transition:
-      opacity 0.12s ease,
-      filter 0.12s ease,
-      transform 0.12s ease,
-      visibility 0.12s ease;
+      opacity 0s linear 0.14s,
+      visibility 0s linear 0.14s;
     pointer-events: none;
     z-index: 0;
   }
   .live-embed[data-embed-fallback="true"] .embed-poster {
     opacity: 1;
-    filter: none;
-    transform: none;
+    visibility: visible;
+    transition: none;
   }
   .live-embed[data-embed-ready="true"] .embed-poster {
     opacity: 0;

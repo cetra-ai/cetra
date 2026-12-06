@@ -165,6 +165,11 @@ function unsupported(path: string): Response {
   );
 }
 
+export function answerWidgetQuery(dataset: Dataset, body: Body): Schema<"WidgetQueryResponse"> {
+  // Match HttpResponse.json() serialization (e.g. undefined array entries become null).
+  return JSON.parse(JSON.stringify(answer(dataset, body))) as Schema<"WidgetQueryResponse">;
+}
+
 function answer(dataset: Dataset, body: Body) {
   const query = body.query;
   const from = Date.parse(body.from);

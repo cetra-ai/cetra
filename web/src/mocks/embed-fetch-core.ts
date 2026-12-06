@@ -1,5 +1,11 @@
 import type { HttpHandler } from "msw";
+import type { Schema } from "@/api/types";
 import meFixture from "../../../fixtures/api/static/me.json";
+import {
+  canonicalShowcaseQueryKey,
+  type EmbedDashboardsSnapshot,
+  readGlobalEmbedDashboards,
+} from "./embed-dashboard-snapshot";
 import type { FullMockModules } from "./embed-fetch-full";
 import { buildShowcaseTrace, createDataset, type ShowcaseTraceBundle } from "./generated/dataset";
 import { ALL_SCORE_DEFINITIONS, buildTraceScores } from "./generated/scores";
@@ -119,6 +125,7 @@ export type EmbedDispatch = (request: Request) => Promise<Response | undefined>;
 export function createEmbedDispatcherCore(
   now: number,
   loadFull: () => Promise<FullMockModules>,
+  dashboardSnapshot: EmbedDashboardsSnapshot | undefined = readGlobalEmbedDashboards(),
 ): EmbedDispatch {
   const showcaseCache = new Map<string, ShowcaseTraceBundle | null>();
   const projectCache = new Map<StoryId, HttpHandler[]>();
@@ -135,13 +142,39 @@ export function createEmbedDispatcherCore(
     return built;
   };
 
-  const fastDispatch = (request: Request, url: URL): Response | undefined => {
+  const fastDispatch = async (request: Request, url: URL): Promise<Response | undefined> => {
+    const { pathname } = url;
+    if (request.method === "POST") {
+      if (!dashboardSnapshot) {
+        return undefined;
+      }
+      const parsed = parseProjectPath(pathname);
+      if (parsed?.tail !== "/dashboards/query") {
+        return undefined;
+      }
+      const storyProject = projectOfRef(parsed.ref);
+      if (!storyProject) {
+        return undefined;
+      }
+      try {
+        const body = (await request.clone().json()) as Schema<"WidgetQueryRequest">;
+        const key = canonicalShowcaseQueryKey(storyProject.story, body);
+        if (key && key in dashboardSnapshot.queries) {
+          return jsonResponse(dashboardSnapshot.queries[key]);
+        }
+      } catch {
+        return undefined;
+      }
+      return undefined;
+    }
     if (request.method !== "GET") {
       return undefined;
     }
-    const { pathname } = url;
     if (pathname === "/api/auth/me") {
       return jsonResponse(meFixture);
+    }
+    if (dashboardSnapshot && /^\/api\/v1\/orgs\/[^/]+\/entitlements$/.test(pathname)) {
+      return jsonResponse(dashboardSnapshot.entitlements);
     }
     const parsed = parseProjectPath(pathname);
     if (!parsed) {
@@ -156,6 +189,18 @@ export function createEmbedDispatcherCore(
     }
     if (parsed.tail === "/score-definitions") {
       return jsonResponse({ data: ALL_SCORE_DEFINITIONS, next_cursor: null });
+    }
+    if (parsed.tail === "/schema" && dashboardSnapshot) {
+      return jsonResponse(dashboardSnapshot.schema);
+    }
+    if (parsed.tail.startsWith("/dashboards/") && dashboardSnapshot) {
+      const dashboardId = parsed.tail.slice("/dashboards/".length);
+      if (dashboardId && !dashboardId.includes("/")) {
+        const cached = dashboardSnapshot.dashboards[`${storyProject.story}:${dashboardId}`];
+        if (cached) {
+          return jsonResponse(cached);
+        }
+      }
     }
     if (parsed.tail === "/scores") {
       const traceId = url.searchParams.get("trace_id");
@@ -229,7 +274,7 @@ export function createEmbedDispatcherCore(
       throw abortError(request.signal);
     }
     const url = new URL(request.url);
-    const fast = fastDispatch(request, url);
+    const fast = await fastDispatch(request, url);
     if (fast !== undefined) {
       return withAbortableBody(fast, request.signal);
     }

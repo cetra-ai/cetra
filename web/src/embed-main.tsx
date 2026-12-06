@@ -1,11 +1,17 @@
 import { QueryClientProvider } from "@tanstack/react-query";
 import { RouterProvider } from "@tanstack/react-router";
 import { createRoot } from "react-dom/client";
-import "@fontsource-variable/inter";
-import "@fontsource-variable/jetbrains-mono";
 import { createAppQueryClient } from "@/api/client";
-import { meQuery, projectQuery, spanDetailQuery, traceDetailQuery } from "@/api/queries";
+import { dashboardQuery, widgetQuery } from "@/api/dashboards";
+import {
+  meQuery,
+  projectQuery,
+  schemaQuery,
+  spanDetailQuery,
+  traceDetailQuery,
+} from "@/api/queries";
 import { liveScoreDefinitionsQuery } from "@/api/queries-evaluation";
+import { orgEntitlementsQuery } from "@/api/queries-settings";
 import {
   applyDensity,
   applyPalette,
@@ -19,6 +25,14 @@ import {
 import { createEmbedRouter, preloadEmbedRoute } from "@/embed-router";
 import { isEmbedMode } from "@/lib/embed";
 import { installEmbedBridge } from "@/lib/embed-bridge";
+import { inheritParentFonts } from "@/lib/embed-fonts";
+import {
+  canonicalShowcaseQueryKey,
+  modelRankingWidgetBody,
+  readGlobalEmbedDashboards,
+  SEVEN_DAYS_MS,
+  showcaseWidgetBody,
+} from "@/mocks/embed-dashboard-snapshot";
 import { installEmbedFetch } from "@/mocks/embed-fetch";
 import { buildShowcaseTrace } from "@/mocks/generated/dataset";
 import { ALL_SCORE_DEFINITIONS } from "@/mocks/generated/scores";
@@ -44,9 +58,9 @@ function resolveInitialEmbedUrl(): URL {
 }
 
 /**
- * Synchronously pre-seeds the TanStack Query cache for standalone showcase traces so the Hero
- * preview paints its full waterfall and span inspector on the very first React frame with zero
- * async loader waterfalls or loading skeletons.
+ * Synchronously pre-seeds the TanStack Query cache for standalone showcase traces and precomputed
+ * showcase dashboards so previews paint real waterfalls and charts on the very first React frame
+ * with zero loading skeletons and zero `embed-fetch-full` download.
  */
 function seedInitialShowcase(
   queryClient: ReturnType<typeof createAppQueryClient>,
@@ -90,13 +104,63 @@ function seedInitialShowcase(
         }
       }
     }
+    return;
+  }
+
+  if (section === "dashboard" && id) {
+    const snapshot = readGlobalEmbedDashboards();
+    if (!snapshot) {
+      return;
+    }
+    queryClient.setQueryData(orgEntitlementsQuery(org).queryKey, snapshot.entitlements);
+    queryClient.setQueryData(schemaQuery(org, project).queryKey, snapshot.schema);
+    const dashboard = snapshot.dashboards[`${storyProject.story}:${id}`];
+    if (!dashboard) {
+      return;
+    }
+    queryClient.setQueryData(dashboardQuery(org, project, id).queryKey, dashboard);
+
+    // Match DashboardView's minute-anchored 7d window when the URL asks for range=7d with no filter/group.
+    if (
+      url.searchParams.get("range") === "7d" &&
+      !url.searchParams.get("filter") &&
+      !url.searchParams.get("group") &&
+      url.searchParams.get("eval") !== "1" &&
+      url.searchParams.get("exp") !== "1"
+    ) {
+      const anchor = Math.floor(now / 60_000) * 60_000;
+      const from = new Date(anchor - SEVEN_DAYS_MS).toISOString();
+      const to = new Date(anchor).toISOString();
+
+      const rankingBody = modelRankingWidgetBody(from, to);
+      const rankingKey = canonicalShowcaseQueryKey(storyProject.story, rankingBody);
+      if (rankingKey && rankingKey in snapshot.queries) {
+        queryClient.setQueryData(
+          widgetQuery(org, project, rankingBody).queryKey,
+          snapshot.queries[rankingKey],
+        );
+      }
+
+      for (const widget of dashboard.definition.widgets) {
+        const body = showcaseWidgetBody(widget, from, to);
+        if (!body) {
+          continue;
+        }
+        const key = canonicalShowcaseQueryKey(storyProject.story, body);
+        if (key && key in snapshot.queries) {
+          queryClient.setQueryData(widgetQuery(org, project, body).queryKey, snapshot.queries[key]);
+        }
+      }
+    }
   }
 }
 
 function main(): void {
+  document.documentElement.dataset.embed = "true";
   applyResolvedTheme(resolveTheme(readStoredTheme()));
   applyPalette(readStoredPalette());
   applyDensity(readStoredDensity());
+  inheritParentFonts();
 
   const targetUrl = resolveInitialEmbedUrl();
   isEmbedMode();

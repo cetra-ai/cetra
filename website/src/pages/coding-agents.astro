@@ -1,6 +1,8 @@
 ---
 import { getImage } from "astro:assets";
 import { Code } from "astro:components";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import codingDashboardPoster from "../assets/screenshots/embed-coding-dashboard.png";
 import codingLoopPoster from "../assets/screenshots/embed-coding-loop.png";
 import codingSankeyPoster from "../assets/screenshots/embed-coding-sankey.png";
@@ -181,6 +183,16 @@ const jsonLd = [
   ]),
   faqPageSchema(FAQS),
 ];
+const externalDemoUrl = import.meta.env.PUBLIC_DEMO_URL || null;
+const preloadPath = resolve(process.cwd(), "src/generated/demo-preload.json");
+const demoPreload: { scripts: string[]; styles: string[] } =
+  !externalDemoUrl && existsSync(preloadPath)
+    ? (
+        JSON.parse(readFileSync(preloadPath, "utf8")) as {
+          embedDashboard: { scripts: string[]; styles: string[] };
+        }
+      ).embedDashboard
+    : { scripts: [], styles: [] };
 ---
 
 <MarketingLayout
@@ -191,6 +203,17 @@ const jsonLd = [
   ogAlt="cetra coding agent observability: track Claude Code, Codex CLI, Gemini CLI and Copilot spend across your team."
   jsonLd={jsonLd}
 >
+  {externalDemoUrl && <link rel="preconnect" href={externalDemoUrl} slot="head" />}
+  {
+    demoPreload.styles.map((href) => (
+      <link rel="preload" href={href} as="style" crossorigin slot="head" />
+    ))
+  }
+  {
+    demoPreload.scripts.map((href) => (
+      <link rel="modulepreload" href={href} crossorigin slot="head" />
+    ))
+  }
   <div class="hero-wrap">
     <Section tone="ink" pad="md" labelledby="ca-hero-title">
       <div class="hero-centered">

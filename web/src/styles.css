@@ -1022,6 +1022,16 @@ html[data-ssr="true"] .detail-swap {
   animation-duration: 100ms;
 }
 
+/* Marketing previews fade in over a sharp poster (or pre-rendered SSR HTML), so mount entrance
+   animations like bars growing from zero would visually clash with the finished chart/waterfall. */
+html[data-embed="true"] .timeline-bar-enter,
+html[data-embed="true"] .timeline-label-enter,
+html[data-embed="true"] .detail-swap,
+html[data-embed="true"] .trace-swap,
+html[data-embed="true"] .page-in {
+  animation: none;
+}
+
 /* Code colours come from the palette tokens, so every palette and theme styles code. */
 .hljs-keyword,
 .hljs-selector-tag {
