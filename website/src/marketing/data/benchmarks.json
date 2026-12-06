@@ -3,31 +3,36 @@
   "runs": 3,
   "machine": "Intel Core i7-8700 (6 cores, 12 threads), 94 GiB RAM, virtio SSD, Linux x86_64 VM; one product at a time",
   "dataset": "OpenAssistant oasst2 (Apache-2.0) as span text, seed 42, about 7.4 KiB per span, sent over OTLP/HTTP protobuf",
-  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench",
+  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",
+  "featuredProducts": ["cetra", "langfuse", "laminar", "phoenix"],
   "products": [
     {
       "id": "cetra",
       "name": "cetra",
       "version": "main at 4888448 (tested at 4bcb79d), release build",
-      "setup": "1 process, no containers"
+      "setup": "1 process, no containers",
+      "color": "#2dd4bf"
     },
     {
       "id": "langfuse",
       "name": "Langfuse",
       "version": "4.86",
-      "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO"
+      "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO",
+      "color": "#f59e0b"
     },
     {
       "id": "laminar",
       "name": "Laminar",
       "version": "latest images of 2026-11-28 (app server sha256:d2457055)",
-      "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey"
+      "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey",
+      "color": "#a78bfa"
     },
     {
       "id": "phoenix",
       "name": "Phoenix",
       "version": "22.0.1",
-      "setup": "2 containers: Phoenix, Postgres 17"
+      "setup": "2 containers: Phoenix, Postgres 17",
+      "color": "#fb7185"
     }
   ],
   "groups": [
@@ -39,7 +44,7 @@
     {
       "id": "browse",
       "title": "Browsing 1 million spans",
-      "lede": "On 1 million stored spans across all four products: medians of 3 runs (or total time where stated)."
+      "lede": "On 1 million stored spans across all tested products: medians of 3 runs (or total time where stated)."
     },
     {
       "id": "concurrency",
@@ -54,7 +59,7 @@
     {
       "id": "load",
       "title": "Under load",
-      "lede": "Reads and memory while 1,000 spans/s arrive on 1 million stored spans (50 spans/s for Phoenix). Medians of 3 runs."
+      "lede": "Reads and memory while 1,000 spans/s arrive on 1 million stored spans (capped where noted). Medians of 3 runs."
     },
     {
       "id": "resources",
@@ -85,7 +90,7 @@
       "id": "visibility-lag",
       "group": "ingest",
       "label": "Live visibility at half top rate",
-      "method": "Time until a new span appears while ingesting at half each product's top rate (21k, 500, 250, 75 spans/s).",
+      "method": "Time until a new span appears while ingesting at half each product's top passing rate.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -701,5 +706,72 @@
         { "rate": 40000, "achieved": 704.5, "rejected": true, "errors": 208426 }
       ]
     }
-  }
+  },
+  "diskBreakdown": {
+    "cetra": [
+      {
+        "label": "compressed columnar objects (with embedded UTF-8 byte-trigram posting indexes and bloom filters)",
+        "mib": 864.3
+      },
+      { "label": "catalog SQLite DB", "mib": 3.3 },
+      { "label": "metadata SQLite DB", "mib": 2.2 },
+      { "label": "WAL", "mib": 0.0 }
+    ],
+    "phoenix": [
+      {
+        "label": "PostgreSQL 17 tables and B-tree indexes (no full-text search index)",
+        "mib": 8845.3
+      }
+    ],
+    "langfuse": [
+      { "label": "MinIO object blobs", "mib": 7675.1 },
+      { "label": "ClickHouse data", "mib": 3161.2 },
+      { "label": "ClickHouse logs", "mib": 84.4 },
+      { "label": "Postgres", "mib": 45.1 },
+      { "label": "Redis", "mib": 0.2 }
+    ],
+    "laminar": [
+      { "label": "Quickwit search index", "mib": 17500.0 },
+      { "label": "Valkey dump", "mib": 3535.8 },
+      { "label": "ClickHouse data", "mib": 3110.6 },
+      { "label": "ClickHouse logs", "mib": 329.5 },
+      { "label": "Postgres", "mib": 66.2 }
+    ]
+  },
+  "failedProbes": [
+    {
+      "product": "cetra",
+      "target": "42,000 spans/s (2 of 3 passed)",
+      "probe": "43,000 spans/s",
+      "outcome": "Achieved 39,693 spans/s (92.3%, below the 95% bar); 0 errors, 82.8 ms visibility"
+    },
+    {
+      "product": "Langfuse",
+      "target": "1,000 spans/s (3 of 3 passed)",
+      "probe": "1,250 and 1,500 spans/s",
+      "outcome": "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)"
+    },
+    {
+      "product": "Laminar",
+      "target": "500 spans/s (3 of 3 passed)",
+      "probe": "750 and 850 spans/s",
+      "outcome": "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)"
+    },
+    {
+      "product": "Phoenix",
+      "target": "150 spans/s (3 of 3 passed)",
+      "probe": "200 spans/s",
+      "outcome": "174 ingest errors (171 rejected spans, 3 HTTP 5xx) and visibility timed out (> 60 s)"
+    }
+  ],
+  "exclusions": [
+    {
+      "name": "Braintrust",
+      "reason": "Closed-source SaaS with proprietary Brainstore and a vendor-hosted control plane."
+    },
+    {
+      "name": "LangSmith",
+      "reason": "Closed-source SaaS; self-hosted deployment requires an enterprise license key."
+    }
+  ]
 }
