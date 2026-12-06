@@ -13,3 +13,13 @@ allowBuilds:
 # wrangler's runtime binary: its install script only fetches a binary that
 # `wrangler deploy` of a static-assets Worker does not use; declined so the install passes (D-W-3).
   workerd: false
+
+# Security fixes (Dependabot): parents still resolve vulnerable ranges.
+# cross-spawn GHSA-w3gc-668g-rf8f, GHSA-m6qr-m48x-3xhh, GHSA-ghv9-86vm-4v8m (execa, MCP SDK);
+# ws GHSA-37g9-w4hg-h9qr (miniflare, openai, langsmith); form-data GHSA-hmw2-7cc7-3qxx (cloudflare, httpsnippet);
+# minimatch GHSA-c859-jr93-m5j4, GHSA-g3hv-75wg-m249 (ts-morph via shadcn; no 10.x fix exists).
+overrides:
+  cross-spawn@^7: 7.1.2
+  ws@^8: 8.23.1
+  form-data@^4: 4.0.6
+  minimatch@^10: 11.0.9
