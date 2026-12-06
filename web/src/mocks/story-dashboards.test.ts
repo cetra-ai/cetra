@@ -62,7 +62,7 @@ function queryOf(widget: Widget): NonNullable<Widget["query"]> {
 /** Asks the large mock for one widget. `series` takes a daily bucket; `total` may compare. */
 async function ask(
   widget: Widget,
-  shape: "series" | "total",
+  shape: "series" | "total" | "sankey",
   compare = false,
 ): Promise<{ status: number; json: unknown }> {
   const body: Partial<Body> & Pick<Body, "query"> = {
@@ -111,6 +111,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     invoiceExtraction: "01900000-0000-7000-8000-000000570404",
     codingAgents: "01900000-0000-7000-8000-000000570405",
     productionCost: "01900000-0000-7000-8000-000000570406",
+    codingAgentsFlow: "01900000-0000-7000-8000-000000570407",
   });
   const dashboards = storyDashboards();
   expect(dashboards.map((dashboard) => dashboard.id)).toEqual([
@@ -120,8 +121,9 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "01900000-0000-7000-8000-000000570404",
     "01900000-0000-7000-8000-000000570405",
     "01900000-0000-7000-8000-000000570406",
+    "01900000-0000-7000-8000-000000570407",
   ]);
-  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(6);
+  expect(new Set(dashboards.map((dashboard) => dashboard.id)).size).toBe(7);
   expect(dashboards.map((dashboard) => dashboard.name)).toEqual([
     "Prompt quality by version",
     "Code agent health",
@@ -129,6 +131,7 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     "Invoice extraction",
     "Coding agents",
     "Production & cost",
+    "Coding agent spend flow",
   ]);
   expect(dashboards.map((dashboard) => dashboard.definition.widgets.map((w) => w.title))).toEqual([
     [
@@ -140,13 +143,15 @@ it("the story dashboards have the planned ids, names and widget titles", () => {
     ["Failed runs per day", "Error rate", "Cost per run", "p95 duration"],
     ["p95 reply time", "Reply time by day", "Calls over 3 s", "Calls per day"],
     ["Invoices per day", "Schema check failures", "Cost per invoice", "Invoices by model"],
-    ["Cost by repository", "Cost by coding agent", "Cost per repository"],
+    ["Cost per repository", "Cost by model"],
     ["Cost by feature", "Cost by model", "LLM latency (p50 vs p95)", "Correctness score"],
+    ["Spend flow (agent → repository → status)"],
   ]);
   for (const dashboard of dashboards) {
     for (const widget of dashboard.definition.widgets) {
       expect([0, 30]).toContain(widget.layout.x);
-      expect(widget.layout.w).toBe(30);
+      expect([30, 60]).toContain(widget.layout.w);
+      expect(widget.layout.x + widget.layout.w).toBeLessThanOrEqual(60);
     }
   }
 });
@@ -211,13 +216,26 @@ it("the large mock answers every widget of every story dashboard with data", asy
     server.use(...largeHandlers(datasetOf(story, 5000)));
     for (const widget of dashboard.definition.widgets) {
       const type = widget.chart?.type;
-      if (type === "bar_h" || type === "table") {
+      if (type === "bar_h" || type === "table" || type === "treemap" || type === "donut") {
         const answer = await ask(widget, "total");
         expect(answer.status).toBe(200);
         const body = answer.json as { shape: string; rows: { values: unknown[] }[] };
         expect(body.shape).toBe("total");
         expect(body.rows.length).toBeGreaterThanOrEqual(2);
         expect(typeof body.rows[0]?.values[0]).toBe("number");
+        continue;
+      }
+      if (type === "sankey") {
+        const answer = await ask(widget, "sankey");
+        expect(answer.status).toBe(200);
+        const body = answer.json as {
+          shape: string;
+          stages: { nodes: unknown[] }[];
+          links: { value: number }[];
+        };
+        expect(body.shape).toBe("sankey");
+        expect(body.stages.length).toBeGreaterThanOrEqual(2);
+        expect(body.links.length).toBeGreaterThanOrEqual(1);
         continue;
       }
       if (type === "number") {

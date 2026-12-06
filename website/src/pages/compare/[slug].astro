@@ -1,0 +1,589 @@
+---
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import ArchitectureDiff from "../../marketing/compare/ArchitectureDiff.astro";
+import CompareFaq from "../../marketing/compare/CompareFaq.astro";
+import CostBreakdown from "../../marketing/compare/CostBreakdown.astro";
+import FactTable from "../../marketing/compare/FactTable.astro";
+import HeadToHeadBench from "../../marketing/compare/HeadToHeadBench.astro";
+import Button from "../../marketing/components/Button.astro";
+import Section from "../../marketing/components/Section.astro";
+import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import { findResult, formatRatio, loadBenchmarks } from "../../marketing/data/benchmarks.mjs";
+import {
+  COMPETITORS,
+  formatDate,
+  loadProduct,
+  strengthProblems,
+} from "../../marketing/data/compare.mjs";
+import { editorialFor, isMeasuredCompetitor } from "../../marketing/data/compare-editorial.mjs";
+import { PLANS } from "../../marketing/data/pricing.mjs";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
+
+export function getStaticPaths() {
+  return COMPETITORS.map((slug) => ({
+    params: { slug },
+    props: { slug, them: loadProduct(slug) },
+  }));
+}
+
+const { slug, them } = Astro.props;
+const cetra = loadProduct("cetra");
+const editorial = editorialFor(slug);
+const problems = strengthProblems(them, cetra);
+if (problems.length > 0) throw new Error(problems.join("; "));
+
+// Only some competitors have a migration guide. The path is relative to website/, the build's cwd.
+const hasGuide = ["mdx", "md"].some((ext) =>
+  existsSync(join(process.cwd(), `src/content/docs/docs/integrations/from-${slug}.${ext}`)),
+);
+const benchSlug = isMeasuredCompetitor(slug) ? slug : null;
+const benchmarks = loadBenchmarks();
+const ingestResult = findResult(benchmarks, "ingest-rate");
+const cetraIngest = ingestResult.values.cetra?.value ?? 0;
+const starterMonthlyNum = PLANS.find((p) => p.id === "starter")?.priceMonthly ?? 30;
+
+const OTHER_HOOKS: Record<string, string> = {
+  langsmith: "No per-seat tax",
+  braintrust: `${formatRatio(249 / starterMonthlyNum)} lower entry`,
+  helicone: "No proxy bottleneck",
+  opik: "1 binary + built-in auth",
+  langwatch: "Unlimited seats",
+  mlflow: "Built for LLMs",
+};
+
+const otherProducts = COMPETITORS.filter((s) => s !== slug)
+  .map((s) => {
+    const product = loadProduct(s);
+    const measured = isMeasuredCompetitor(s);
+    const themIngest = measured ? ingestResult.values[s]?.value : undefined;
+    const hook =
+      measured && themIngest
+        ? `${formatRatio(cetraIngest / themIngest)} faster ingest`
+        : (OTHER_HOOKS[s] ?? product.facts.selfHostStack.short);
+    return { product, measured, hook };
+  })
+  .sort((a, b) => Number(b.measured) - Number(a.measured));
+
+const jsonLd = [
+  webPageSchema({
+    name: `${editorial.metaTitle} · cetra`,
+    description: editorial.metaDescription,
+    path: `/compare/${slug}/`,
+  }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Compare", path: "/compare/" },
+    { name: `cetra vs ${them.name}`, path: `/compare/${slug}/` },
+  ]),
+  faqPageSchema(editorial.faqs),
+];
+---
+
+<MarketingLayout
+  title={editorial.metaTitle}
+  description={editorial.metaDescription}
+  route={`/compare/${slug}/`}
+  ogImage={`/og/compare-${slug}.png`}
+  ogAlt={`cetra vs ${them.name}: ${editorial.ogTagline}`}
+  jsonLd={jsonLd}
+>
+  <Section tone="ink" pad="md" labelledby="compare-title">
+    <SectionHeading
+      level={1}
+      eyebrow={editorial.eyebrow}
+      title={`cetra vs ${them.name}`}
+      id="compare-title"
+      lede={editorial.tagline}
+    />
+    <div class="actions hero-actions">
+      <Button href={signupUrl(`compare-${slug}`)} external>Start free</Button>
+      {
+        hasGuide ? (
+          <Button href={`/docs/integrations/from-${slug}/`} variant="secondary">
+            Migration guide
+          </Button>
+        ) : (
+          <Button href="/docs/get-started/instrument/" variant="secondary">
+            Send OpenTelemetry
+          </Button>
+        )
+      }
+      <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+    </div>
+    <p class="checked muted">
+      Checked on {formatDate(them.checkedOn)} against {them.name}'s own documentation, pricing and
+      source. Spotted an error? <a href="/contact/?topic=general">Report an issue</a>.
+    </p>
+  </Section>
+
+  <Section tone="raised" divider labelledby="verdict-title">
+    <div class="verdict-head">
+      <SectionHeading
+        eyebrow="The verdict"
+        title={editorial.verdict.headline}
+        id="verdict-title"
+        lede={editorial.verdict.summary}
+      />
+    </div>
+    <div class="wedges">
+      {
+        editorial.verdict.wedges.map((wedge, i) => (
+          <article class="wedge-card">
+            <div class="wedge-head">
+              <span class="wedge-num" aria-hidden="true">
+                {String(i + 1).padStart(2, "0")}
+              </span>
+              <h3>{wedge.label}</h3>
+            </div>
+            <dl class="wedge-pair">
+              <div class="wedge-row wedge-row--ours">
+                <dt>
+                  <span class="wedge-check" aria-hidden="true">✓</span> cetra
+                </dt>
+                <dd>{wedge.cetra}</dd>
+              </div>
+              <div class="wedge-row wedge-row--them">
+                <dt>{them.name}</dt>
+                <dd>{wedge.them}</dd>
+              </div>
+            </dl>
+          </article>
+        ))
+      }
+    </div>
+  </Section>
+
+  {
+    benchSlug && (
+      <Section tone="teal" divider labelledby="bench-title">
+        <SectionHeading
+          eyebrow="1M-span benchmarks"
+          title={`cetra vs ${them.name} head-to-head`}
+          id="bench-title"
+          lede={`Tested alone on the same 6-core Linux host with 1 million OpenAssistant spans (~7.4 KiB per span) against ${them.name}'s documented self-hosted setup.`}
+        />
+        <HeadToHeadBench slug={benchSlug} themName={them.name} />
+      </Section>
+    )
+  }
+
+  <Section tone="ink" divider labelledby="arch-title">
+    <SectionHeading
+      eyebrow="Architecture"
+      title={editorial.architecture.title}
+      id="arch-title"
+      lede={editorial.architecture.summary}
+    />
+    <ArchitectureDiff them={them} architecture={editorial.architecture} />
+  </Section>
+
+  <Section tone="raised" divider labelledby="cost-title">
+    <SectionHeading
+      eyebrow="Pricing & total cost"
+      title={editorial.cost.title}
+      id="cost-title"
+      lede={editorial.cost.summary}
+    />
+    <CostBreakdown themName={them.name} cost={editorial.cost} />
+  </Section>
+
+  <Section tone="ink" divider labelledby="full-title">
+    <SectionHeading
+      eyebrow="Feature matrix"
+      title="Full capability comparison, with sources"
+      id="full-title"
+      lede={`Every row is verified against ${them.name}'s public documentation, pricing page or source repository.`}
+    />
+    <FactTable them={them} cetra={cetra} />
+  </Section>
+
+  <Section tone="raised" divider labelledby="choose-us-title">
+    <div class="why-switch-card">
+      <div class="why-switch-head">
+        <p class="eyebrow">Why teams switch</p>
+        <h2 id="choose-us-title">Why teams switch from {them.name} to cetra</h2>
+      </div>
+      <div class="reason-grid">
+        {
+          editorial.switchReasons.map((reason) => (
+            <article class="reason-tile">
+              <div class="reason-title-row">
+                <span class="reason-badge" aria-hidden="true">✓</span>
+                <h3>{reason.title}</h3>
+              </div>
+              <p>{reason.body}</p>
+            </article>
+          ))
+        }
+      </div>
+      <div class="why-switch-foot">
+        <div class="actions">
+          <Button href={signupUrl(`compare-${slug}-switch`)} external>Start free</Button>
+          {
+            hasGuide ? (
+              <Button href={`/docs/integrations/from-${slug}/`} variant="secondary">
+                Read migration guide →
+              </Button>
+            ) : (
+              <Button href="/docs/self-hosting/deploy/" variant="secondary">
+                Self-host in 60 seconds →
+              </Button>
+            )
+          }
+          <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+        </div>
+      </div>
+    </div>
+  </Section>
+
+  <Section tone="teal" divider labelledby="switch-title">
+    <SectionHeading eyebrow="Switch" title="Switching to cetra" id="switch-title" />
+    {
+      hasGuide ? (
+        <p class="switch">
+          Follow the migration guide to move your traces over OpenTelemetry or the cetra SDK,
+          including what carries over and what changes.
+        </p>
+      ) : (
+        <p class="switch">
+          cetra ingests standard OpenTelemetry over HTTP and gRPC. Point your existing exporter at
+          cetra or use the Python or TypeScript SDK.
+        </p>
+      )
+    }
+    <div class="actions switch-actions">
+      {
+        hasGuide ? (
+          <Button href={`/docs/integrations/from-${slug}/`}>Migration guide</Button>
+        ) : (
+          <Button href="/docs/get-started/instrument/">Send OpenTelemetry</Button>
+        )
+      }
+      <Button href={signupUrl(`compare-${slug}-bottom`)} variant="secondary" external>
+        Start free
+      </Button>
+      <Button href="/contact/?topic=general" variant="ghost">Talk to us →</Button>
+    </div>
+  </Section>
+
+  <CompareFaq
+    id="compare-faq-title"
+    eyebrow="Questions"
+    title={`Questions about switching from ${them.name}`}
+    tone="ink"
+    faqs={editorial.faqs}
+  />
+
+  <Section tone="raised" divider labelledby="other-compare-title">
+    <div class="other-header">
+      <SectionHeading
+        eyebrow="More comparisons"
+        title="Compare other alternatives"
+        id="other-compare-title"
+      />
+      <Button href="/compare/" variant="secondary">Compare all 9 side by side →</Button>
+    </div>
+    <ul class="other-grid" role="list">
+      {
+        otherProducts.map(({ product: other, measured, hook }) => (
+          <li>
+            <a class="other-card" href={`/compare/${other.slug}/`}>
+              <span class="other-top">
+                <span class="other-name">{other.name}</span>
+                <span class="other-arrow" aria-hidden="true">→</span>
+              </span>
+              <span class:list={["other-hook", measured && "other-hook--bench"]}>{hook}</span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </Section>
+</MarketingLayout>
+
+<style>
+  .hero-actions {
+    margin-top: var(--space-6);
+  }
+  .checked {
+    font-size: var(--text-sm);
+    margin-top: var(--space-5);
+  }
+  .verdict-head :global(.lede) {
+    max-width: 66ch;
+    color: var(--c-stone-300);
+  }
+  .wedges {
+    margin-top: var(--space-7);
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+  .wedge-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink);
+    box-shadow: var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+  }
+  .wedge-head {
+    display: flex;
+    flex-direction: column;
+    gap: 0.25rem;
+  }
+  .wedge-num {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: var(--tracking-label);
+    color: var(--accent);
+    opacity: 0.85;
+  }
+  .wedge-card h3 {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+  }
+  .wedge-pair {
+    flex: 1;
+    margin: var(--space-4) 0 0;
+    display: grid;
+    grid-template-rows: 1fr 1fr;
+    gap: var(--space-3);
+  }
+  .wedge-row {
+    display: flex;
+    flex-direction: column;
+    gap: 0.35rem;
+    padding: var(--space-4);
+    border-radius: var(--radius);
+  }
+  .wedge-row dt {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+  }
+  .wedge-row dd {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    color: var(--fg-muted);
+  }
+  .wedge-row--ours {
+    background: color-mix(in srgb, var(--accent) 7%, var(--c-ink-2));
+    border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line));
+  }
+  .wedge-row--ours dt {
+    color: var(--accent);
+  }
+  .wedge-check {
+    margin-right: 0.15rem;
+  }
+  .wedge-row--ours dd {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .wedge-row--them {
+    background: var(--c-ink-2);
+    border: 1px solid var(--line);
+  }
+  .why-switch-card {
+    padding: var(--space-7);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line-strong));
+    background:
+      radial-gradient(65% 85% at 0% 0%, rgb(45 212 191 / 0.09), transparent 65%),
+      var(--c-ink);
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-6);
+  }
+  .why-switch-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .why-switch-head h2 {
+    font-size: var(--text-2xl);
+  }
+  .reason-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .reason-tile {
+    padding: var(--space-5);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--c-ink-2);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .reason-title-row {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--space-3);
+  }
+  .reason-badge {
+    flex-shrink: 0;
+    width: 1.45rem;
+    height: 1.45rem;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 55%, var(--line));
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+    color: var(--accent);
+    font-size: 0.78rem;
+    font-weight: 700;
+    line-height: 1;
+    margin-top: 0.1rem;
+  }
+  .reason-tile h3 {
+    font-size: var(--text-lg);
+    line-height: 1.25;
+  }
+  .reason-tile p {
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--fg-muted);
+    padding-left: calc(1.45rem + var(--space-3));
+  }
+  .why-switch-foot {
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--line);
+  }
+  .switch {
+    max-width: 46rem;
+    margin-top: var(--space-5);
+  }
+  .switch-actions {
+    margin-top: var(--space-6);
+  }
+  .other-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+  .other-grid {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .other-card {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink);
+    text-decoration: none;
+    height: 100%;
+    transition:
+      border-color 0.16s ease,
+      transform 0.16s ease,
+      box-shadow 0.16s ease;
+  }
+  .other-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+    transform: translateY(-2px);
+    box-shadow: 0 10px 24px -16px rgb(0 0 0 / 0.75);
+  }
+  .other-card:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .other-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .other-name {
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: 1.05rem;
+    letter-spacing: -0.015em;
+    color: var(--fg);
+  }
+  .other-arrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+    transition:
+      transform 0.16s ease,
+      color 0.16s ease;
+  }
+  .other-card:hover .other-arrow {
+    color: var(--accent);
+    transform: translateX(3px);
+  }
+  .other-hook {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    color: var(--fg-muted);
+    line-height: 1.3;
+  }
+  .other-hook--bench {
+    color: var(--accent);
+    font-weight: 600;
+    padding: 0.14rem 0.55rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .other-card,
+    .other-arrow {
+      transition: none;
+    }
+    .other-card:hover,
+    .other-card:hover .other-arrow {
+      transform: none;
+    }
+  }
+  @media (max-width: 960px) {
+    .wedges {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .other-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 760px) {
+    .why-switch-card {
+      padding: var(--space-5);
+    }
+    .reason-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .reason-tile p {
+      padding-left: 0;
+    }
+  }
+  @media (max-width: 520px) {
+    .other-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+</style>

@@ -1,0 +1,104 @@
+---
+import Default from "@astrojs/starlight/components/Footer.astro";
+import { formatUnits, PLANS } from "../marketing/data/pricing.mjs";
+import { signupUrl } from "../marketing/site";
+
+const normalizedPath = Astro.url.pathname.endsWith("/")
+  ? Astro.url.pathname
+  : `${Astro.url.pathname}/`;
+const { entry } = Astro.locals.starlightRoute;
+const showCta = entry.id !== "404" && normalizedPath.startsWith("/docs/integrations/");
+const isIndex = normalizedPath === "/docs/integrations/";
+const isMigration = normalizedPath.startsWith("/docs/integrations/from-");
+const heading = isIndex
+  ? "Ready to send traces to cetra?"
+  : isMigration
+    ? `${entry.data.title.replace(/^Migrating\s+/i, "Migrate ")} to cetra.`
+    : `Trace ${entry.data.title} in cetra.`;
+const freeUnits = formatUnits(PLANS[0].includedUnits);
+---
+{showCta && (
+  <aside class="docs-cta" aria-label="Get started with cetra" data-pagefind-ignore>
+    <div class="docs-cta-copy">
+      <p class="docs-cta-title">{heading}</p>
+      <p class="docs-cta-body">
+        Start free with {freeUnits} spans and scores a month on cetra Cloud, or self-host the MIT single binary.
+      </p>
+    </div>
+    <div class="docs-cta-actions">
+      <a class="docs-cta-primary" href={signupUrl("docs-integration")} target="_blank" rel="noopener noreferrer">
+        Start free
+      </a>
+      <a class="docs-cta-secondary" href="/docs/self-hosting/deploy/">Self-host guide</a>
+    </div>
+  </aside>
+)}
+<Default {...Astro.props} />
+<style>
+  .docs-cta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 1rem 1.5rem;
+    background: var(--sl-color-bg-nav);
+    border: 1px solid var(--sl-color-hairline-light);
+    border-radius: 0.625rem;
+    padding: 1.25rem 1.5rem;
+    margin-top: 2.5rem;
+  }
+  .docs-cta-copy {
+    flex: 1 1 20rem;
+    min-width: 0;
+  }
+  .docs-cta-title {
+    margin: 0;
+    color: var(--sl-color-white);
+    font-family: var(--cetra-font-display);
+    font-size: var(--sl-text-lg);
+    font-weight: 600;
+    line-height: 1.3;
+  }
+  .docs-cta-body {
+    margin: 0.35rem 0 0;
+    color: var(--sl-color-gray-2);
+    font-size: var(--sl-text-sm);
+    line-height: 1.5;
+  }
+  .docs-cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+  }
+  .docs-cta-primary,
+  .docs-cta-secondary {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 0.5rem 1rem;
+    font-size: var(--sl-text-sm);
+    font-weight: 600;
+    text-decoration: none;
+    white-space: nowrap;
+    transition: opacity 0.15s ease, border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .docs-cta-primary {
+    background: var(--sl-color-text-accent);
+    color: var(--sl-color-black);
+    border: 1px solid transparent;
+  }
+  .docs-cta-primary:hover {
+    opacity: 0.9;
+  }
+  .docs-cta-secondary {
+    background: transparent;
+    color: var(--sl-color-white);
+    border: 1px solid var(--sl-color-hairline-light);
+  }
+  .docs-cta-secondary:hover {
+    border-color: var(--sl-color-gray-4);
+    background: var(--sl-color-gray-6);
+  }
+</style>

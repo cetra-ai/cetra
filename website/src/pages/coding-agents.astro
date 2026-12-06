@@ -1,0 +1,869 @@
+---
+import { getImage } from "astro:assets";
+import { Code } from "astro:components";
+import codingDashboardPoster from "../assets/screenshots/embed-coding-dashboard.png";
+import codingLoopPoster from "../assets/screenshots/embed-coding-loop.png";
+import codingSankeyPoster from "../assets/screenshots/embed-coding-sankey.png";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import CopyCommand from "../marketing/components/CopyCommand.astro";
+import LiveEmbed from "../marketing/components/LiveEmbed.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { loadIntegrations } from "../marketing/data/integrations.mjs";
+import { formatMoney, PLANS } from "../marketing/data/pricing.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const benchmarks = loadBenchmarks();
+const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
+const starterPlan = PLANS.find((p) => p.id === "starter");
+if (!starterPlan) throw new Error("coding-agents: missing starter plan");
+const starterMonthly = formatMoney(starterPlan.priceMonthly);
+
+const SETUP_COMMANDS = [
+  { label: "Claude Code", command: "cetra agents setup claude-code" },
+  { label: "Codex CLI", command: "cetra agents setup codex" },
+  { label: "Gemini CLI", command: "cetra agents setup gemini-cli" },
+  { label: "GitHub Copilot", command: "cetra agents setup copilot" },
+] as const;
+
+const CLI_AGENT_HREFS = new Set([
+  "/docs/integrations/claude-code/",
+  "/docs/integrations/codex/",
+  "/docs/integrations/gemini-cli/",
+  "/docs/integrations/copilot/",
+  "/docs/integrations/qwen-code/",
+  "/docs/integrations/pi/",
+  "/docs/integrations/openclaw/",
+  "/docs/integrations/opencode/",
+  "/docs/integrations/goose/",
+  "/docs/integrations/oh-my-pi/",
+]);
+
+const featuredAgents = loadIntegrations().filter((item) => item.group === "Coding agents");
+const extraAgents = [
+  {
+    title: "Augment Code",
+    description: "Auggie CLI OpenTelemetry extension variables and message content controls.",
+    href: "/docs/integrations/augment-code/",
+  },
+  {
+    title: "Devin SDK",
+    description: "Session turns, model requests and tool spans via @cognition-ai/sdk/tracing.",
+    href: "/docs/integrations/devin-sdk/",
+  },
+  {
+    title: "Omnigent",
+    description: "Turn and tool spans across Claude Code, Codex and Pi runtimes.",
+    href: "/docs/integrations/omnigent/",
+  },
+] as const;
+
+const allCodingAgents = [...featuredAgents, ...extraAgents].map((agent) => ({
+  ...agent,
+  cliSetup: CLI_AGENT_HREFS.has(agent.href),
+}));
+
+const CODING_DASHBOARD_PATH =
+  "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d";
+const CODING_SANKEY_PATH =
+  "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570407?range=7d&widget=spend-flow";
+const CODING_LOOP_PATH =
+  "/acme/code-agent/traces/a000000000000000000000000000000c?mode=timeline&span=0000000c0000000b";
+
+const optimizedDashboard = await getImage({
+  src: codingDashboardPoster,
+  width: 1200,
+  format: "webp",
+});
+const optimizedSankey = await getImage({
+  src: codingSankeyPoster,
+  width: 1200,
+  format: "webp",
+});
+const optimizedLoop = await getImage({ src: codingLoopPoster, width: 1200, format: "webp" });
+
+const PREVIEW_TABS = [
+  {
+    key: "dashboard",
+    tab: "Spend by repo & model",
+    label: "Coding agents · Cost by repository & model (7d)",
+    caption:
+      "Compare API-equivalent spend across Claude, Codex, Gemini, GLM 5.3 and DeepSeek broken down by Git repository.",
+    path: CODING_DASHBOARD_PATH,
+    alt: "cetra Coding agents dashboard showing 7-day cost per repository alongside a donut chart of cost by model across Claude Sonnet 4.5, GPT-5.3 Codex, Gemini 2.5 Pro, GLM 5.3 and DeepSeek V3.2.",
+  },
+  {
+    key: "sankey",
+    tab: "Spend flow",
+    label: "Coding agents · Spend flow (agent → repository → status)",
+    caption:
+      "Trace every dollar from coding agent through Git repository to ok vs. error status—spotting wasted spend on failed runs at a glance.",
+    path: CODING_SANKEY_PATH,
+    alt: "cetra Sankey flow chart tracing 7-day coding agent spend from Claude Code, Codex and Gemini CLI through five Git repositories to ok and error outcomes.",
+  },
+  {
+    key: "trace",
+    tab: "Runaway MCP loop",
+    label: "claude-code · 3× MCP timeout loop (142.6k ctx · $0.94)",
+    caption:
+      "Spot a failing MCP server retrying three times in 45 seconds as context balloons from 18.4k to 142.6k tokens—with full tool payloads and stacktrace.",
+    path: CODING_LOOP_PATH,
+    alt: "cetra timeline waterfall for a Claude Code session showing three consecutive mcp__postgres__explain_query timeouts and context growing to 142.6k tokens.",
+  },
+] as const;
+
+const previewPosterMap: Record<string, { src: string; alt: string }> = {
+  dashboard: { src: optimizedDashboard.src, alt: PREVIEW_TABS[0].alt },
+  sankey: { src: optimizedSankey.src, alt: PREVIEW_TABS[1].alt },
+  trace: { src: optimizedLoop.src, alt: PREVIEW_TABS[2].alt },
+};
+
+const PAIN_POINTS = [
+  "Fragmented vendor portals across Anthropic, OpenAI, Google and GitHub—zero team-wide adoption or spend view.",
+  "API, Bedrock and Vertex bills spike silently from broken prompt caching, 95k-token context bloat and retry loops.",
+  "No visibility into which MCP servers fail most, which repos stall agents, or which CLAUDE.md rules cut retries.",
+  "No audit trail of agent sessions and tool calls that stays inside your own infrastructure.",
+] as const;
+
+const CETRA_OUTCOMES = [
+  "One dashboard across 14 coding agents tracking sessions, adoption and API-equivalent spend across 3,200+ models.",
+  "Full tool-call trees (agent, llm, tool) revealing failing MCP tools, context bloat and cache_read_tokens hit rates.",
+  "Every turn auto-tagged with user_id, metadata['coding_agent'], metadata['repository'] and metadata['branch'] for SQL.",
+  "Rolling 1m–24h Slack, email and HMAC-signed webhook alerts on spend spikes or failing tool loops—with private VPC storage.",
+] as const;
+
+const SQL_SNIPPET = `SELECT
+  metadata['coding_agent'] AS agent,
+  metadata['repository'] AS repository,
+  count(DISTINCT trace_id) AS turns,
+  sum(input_tokens) AS input_tokens,
+  sum(cache_read_tokens) AS cache_read_tokens,
+  round(sum(cost_total), 2) AS api_equiv_usd
+FROM spans
+WHERE span_kind = 'llm'
+  AND metadata['coding_agent'] IS NOT NULL
+  AND start_time > now() - INTERVAL '7 days'
+GROUP BY agent, repository
+ORDER BY api_equiv_usd DESC
+LIMIT 25;`;
+
+const FAQS = [
+  {
+    question: "How does API-equivalent token pricing work with seat subscriptions?",
+    answerText:
+      "When engineers run Claude Code on a Max seat, Codex under a ChatGPT plan or GitHub Copilot with seat multipliers, vendors do not bill per token directly. cetra prices each llm span from its catalog of 3,200+ models (or your custom organization rates) into cost_total so you can compare model mixes, measure prompt-cache hit rates and catch runaway tool loops.",
+  },
+  {
+    question: "How do we keep source code and prompts off third-party servers?",
+    answerText:
+      "You can combine two controls: pass --no-content to cetra agents setup so prompt text and tool payloads never leave developer laptops while tokens, cost_total, repository and branch still report, or run the single MIT Rust binary inside your own VPC so full transcripts stay on your server.",
+  },
+  {
+    question: "How does one-command setup work across 10 coding agents?",
+    answerText:
+      "Run cetra login once, export CETRA_INGEST_KEY, and run cetra agents setup <agent>. The CLI writes the agent's hooks, extension or OTLP configuration (0600 credentials in agents.toml), reads git user.email for attribution, supports --print for dry runs and reverses cleanly with cetra agents remove <agent>.",
+  },
+] as const;
+
+const title = "Coding agent observability";
+const description =
+  "Track Claude Code, Codex CLI, Gemini CLI and GitHub Copilot spend, tool calls and sessions across your team in one MIT Rust binary or cetra Cloud.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/coding-agents/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Coding agents", path: "/coding-agents/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/coding-agents/"
+  ogImage="/og/solution-coding-agents.png"
+  ogAlt="cetra coding agent observability: track Claude Code, Codex CLI, Gemini CLI and Copilot spend across your team."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="ca-hero-title">
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · Coding agents
+        </p>
+        <h1 id="ca-hero-title" class="hero-title">
+          See what your coding agents<br />
+          <span class="hero-accent">are doing—and spending.</span>
+        </h1>
+        <p class="hero-lede">
+          Track API spend, catch failing MCP tools and context bloat, measure adoption by repo, and
+          audit sessions across Claude Code, Codex CLI, Gemini CLI, Copilot and 10 more agents—in
+          one MIT Rust binary or cetra Cloud.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-coding-agents")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/docs/integrations/claude-code/" size="lg" variant="ghost">
+            Claude Code setup →
+          </Button>
+        </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>14</strong> coding agents</li>
+          <li><strong>1-command</strong> CLI rollout</li>
+          <li><strong>$0</strong> MIT self-hosted or <strong>{starterMonthly}/mo</strong> Cloud (unlimited seats)</li>
+        </ul>
+
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="Coding agent views">
+            {
+              PREVIEW_TABS.map((item, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`ca-tab-${item.key}`}
+                  class="preview-tab"
+                  data-ca-tab={item.key}
+                  aria-controls="ca-live-panel"
+                  aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
+                >
+                  {item.tab}
+                </button>
+              ))
+            }
+          </div>
+          <div
+            class="preview-stage"
+            id="ca-live-panel"
+            role="tabpanel"
+            aria-labelledby={`ca-tab-${PREVIEW_TABS[0].key}`}
+          >
+            <LiveEmbed
+              id="ca-live-embed"
+              iframeTitle="Interactive cetra coding-agent analytics"
+              label={PREVIEW_TABS[0].label}
+              caption={PREVIEW_TABS[0].caption}
+              height={520}
+              mobileHeight={460}
+              mobileMinWidth={760}
+              poster={codingDashboardPoster}
+              posterAlt={PREVIEW_TABS[0].alt}
+              posterPriority={true}
+              posterMap={previewPosterMap}
+              ref="solution-coding-agents-embed"
+            />
+          </div>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="ca-why-title">
+    <SectionHeading
+      eyebrow="Why cetra"
+      title="Built for DevEx, FinOps and security—not just seat invoices."
+      id="ca-why-title"
+      lede="Anthropic only shows Claude, OpenAI only shows Codex, and none of them show failing MCP tools, context bloat or which repo burned the tokens. cetra puts every coding agent in one SQL-queryable workspace."
+    />
+
+    <div class="contrast-grid">
+      <article class="contrast-card contrast-card--pain">
+        <p class="contrast-kicker">Without cetra</p>
+        <h3>Flying blind across agents and repos</h3>
+        <ul class="contrast-list contrast-list--pain">
+          {
+            PAIN_POINTS.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--pain" aria-hidden="true">–</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+
+      <article class="contrast-card contrast-card--ours">
+        <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
+        <h3>One pane for spend, tool failures and audit</h3>
+        <ul class="contrast-list contrast-list--ours">
+          {
+            CETRA_OUTCOMES.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--ours" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+    </div>
+
+    <div class="code-card">
+      <div class="code-bar">
+        <span class="code-caption">
+          SQL analytics · API-equivalent spend and cache tokens by agent and repository (last 7 days)
+        </span>
+      </div>
+      <div class="code">
+        <Code code={SQL_SNIPPET} lang="sql" theme="css-variables" />
+      </div>
+    </div>
+  </Section>
+
+  <Section tone="teal" pad="md" divider labelledby="ca-privacy-title">
+    <SectionHeading
+      eyebrow="Zero source-code leakage"
+      title="Two ways to keep proprietary code off third-party servers."
+      id="ca-privacy-title"
+      lede="Security teams block cloud coding-agent telemetry for good reason. cetra gives engineering leaders strict privacy controls from day one."
+    />
+
+    <div class="privacy-grid">
+      <article class="privacy-card">
+        <div class="privacy-top">
+          <span class="privacy-pill">Flag: --no-content</span>
+        </div>
+        <h3>Metadata-only mode</h3>
+        <p>
+          Pass <code>--no-content</code> to <code>cetra agents setup</code> so prompts, file diffs
+          and tool payloads never leave developer laptops. Token counts, API-equivalent{" "}
+          <code>cost_total</code>, repository, branch and latency still flow to Cloud or self-hosted.
+        </p>
+      </article>
+
+      <article class="privacy-card privacy-card--ours">
+        <div class="privacy-top">
+          <span class="privacy-pill privacy-pill--ours">MIT · {idleRam} idle RAM</span>
+        </div>
+        <h3>Full self-hosted VPC mode</h3>
+        <p>
+          Run one static MIT Rust binary inside your own network with zero external database. Full
+          agent transcripts and tool calls stay strictly on your infrastructure—with optional
+          OIDC/SAML SSO, SCIM and audit logs when you need enterprise controls.
+        </p>
+      </article>
+    </div>
+
+    <div class="actions privacy-actions">
+      <Button href="/self-hosting/">Self-host cetra</Button>
+      <Button
+        href="/blog/tracking-coding-agent-spend-across-engineering-teams/"
+        variant="secondary"
+      >
+        Read team spend guide
+      </Button>
+      <Button href="/contact/?topic=self-hosted-licence" variant="ghost">Talk to us →</Button>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="ca-agents-title">
+    <div class="rollout-grid">
+      <div>
+        <SectionHeading
+          eyebrow="60-second rollout · 14 coding agents"
+          title="Roll out across every agent your engineers use."
+          id="ca-agents-title"
+          lede="10 agents configure in one command via cetra agents setup (reversible with cetra agents remove), plus 4 more OpenTelemetry and SDK guides."
+        />
+        <div class="actions rollout-actions">
+          <Button href="/integrations/" variant="secondary">All 80+ integrations →</Button>
+        </div>
+      </div>
+      <div class="rollout-setup">
+        <CopyCommand
+          id="ca-setup"
+          commands={SETUP_COMMANDS}
+          note="Pass --no-content for zero prompt capture, or --url for self-hosted servers."
+          noteHref="/docs/integrations/claude-code/"
+        />
+        <p class="cli-note muted">
+          After <code>cetra login</code> and <code>export CETRA_INGEST_KEY=sk-cetra-…</code>.
+        </p>
+      </div>
+    </div>
+
+    <ul class="agent-directory" role="list">
+      {
+        allCodingAgents.map((agent) => (
+          <li>
+            <a class="agent-tile" href={agent.href}>
+              <span class="agent-top">
+                <span class="agent-name">{agent.title}</span>
+                <span class="agent-arrow" aria-hidden="true">→</span>
+              </span>
+              <span class:list={["agent-badge", agent.cliSetup && "agent-badge--cli"]}>
+                {agent.cliSetup ? "1-cmd CLI setup" : "OTLP / SDK guide"}
+              </span>
+            </a>
+          </li>
+        ))
+      }
+    </ul>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="ca-faq-title"
+    eyebrow="Questions"
+    title="Questions about coding-agent tracking"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-coding-agents-bottom" />
+</MarketingLayout>
+
+<script define:vars={{ PREVIEW_TABS }}>
+  window.__CETRA_CA_TABS__ = PREVIEW_TABS;
+</script>
+
+<script>
+  import { type EmbedTarget, mountEmbedHost } from "../marketing/lib/embed-host";
+
+  type TabItem = EmbedTarget & { tab: string; alt: string };
+  const tabs = (window as unknown as { __CETRA_CA_TABS__?: TabItem[] }).__CETRA_CA_TABS__ ?? [];
+  const root = document.getElementById("ca-live-embed");
+  const panel = document.getElementById("ca-live-panel");
+  if (root && tabs.length > 0) {
+    const host = mountEmbedHost(root, tabs[0]);
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-ca-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.caTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
+      });
+    }
+  }
+</script>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
+      var(--band-bg);
+  }
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+    justify-content: center;
+  }
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-5);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .hero-visual {
+    width: 100%;
+    margin-top: var(--space-7);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+  }
+  .preview-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    max-width: 100%;
+    padding: 0.25rem;
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    gap: 0.2rem;
+    flex-shrink: 0;
+  }
+  .preview-tab {
+    appearance: none;
+    border: 0;
+    background: transparent;
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 500;
+    padding: 0.42rem 0.95rem;
+    border-radius: 999px;
+    cursor: pointer;
+    transition:
+      background-color 0.14s ease,
+      color 0.14s ease;
+  }
+  .preview-tab:hover {
+    color: var(--fg);
+  }
+  .preview-tab[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink-3));
+    color: var(--accent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent);
+  }
+  .preview-tab:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 1px;
+  }
+  .preview-stage {
+    width: 100%;
+    margin-top: var(--space-4);
+    text-align: left;
+  }
+  .rollout-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: var(--space-6);
+    align-items: center;
+  }
+  .rollout-actions {
+    margin-top: var(--space-5);
+  }
+  .rollout-setup {
+    min-width: 0;
+  }
+  .cli-note {
+    margin-top: var(--space-2);
+    font-size: var(--text-xs);
+  }
+
+  .contrast-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-7);
+  }
+  .contrast-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+  }
+  .contrast-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line-strong));
+    background:
+      radial-gradient(65% 85% at 0% 0%, rgb(45 212 191 / 0.08), transparent 65%),
+      var(--surface);
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      var(--shadow-panel);
+  }
+  .contrast-kicker {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    letter-spacing: var(--tracking-label);
+    text-transform: uppercase;
+    color: var(--fg-muted);
+  }
+  .contrast-kicker--ours {
+    color: var(--accent);
+  }
+  .contrast-card h3 {
+    margin-top: var(--space-2);
+    font-size: var(--text-xl);
+    line-height: 1.2;
+  }
+  .contrast-list {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+  .contrast-list li {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+  }
+  .contrast-list--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-list--ours {
+    color: var(--fg);
+  }
+  .contrast-mark {
+    flex-shrink: 0;
+    width: 1em;
+    text-align: center;
+    font-weight: 700;
+  }
+  .contrast-mark--pain {
+    color: var(--c-stone-600);
+  }
+  .contrast-mark--ours {
+    color: var(--accent);
+  }
+
+  .code-card {
+    margin-top: var(--space-6);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.65rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code {
+    padding: var(--space-4) var(--space-5);
+    overflow-x: auto;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    --astro-code-foreground: var(--c-paper);
+    --astro-code-background: transparent;
+    --astro-code-token-keyword: var(--c-teal-light);
+    --astro-code-token-string: var(--c-code-string);
+    --astro-code-token-string-expression: var(--c-code-string);
+    --astro-code-token-constant: var(--c-code-constant);
+    --astro-code-token-function: var(--c-code-function);
+    --astro-code-token-parameter: var(--c-stone-300);
+    --astro-code-token-punctuation: var(--c-stone-400);
+    --astro-code-token-comment: var(--c-stone-400);
+    --astro-code-token-link: var(--c-teal-light);
+  }
+  .code :global(pre) {
+    margin: 0;
+    font-family: var(--font-mono);
+    white-space: pre;
+  }
+
+  .privacy-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-6);
+  }
+  .privacy-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
+    background: color-mix(in srgb, var(--c-ink) 68%, var(--c-teal-deep));
+    box-shadow: 0 12px 28px -18px rgb(0 0 0 / 0.65);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .privacy-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 52%, transparent);
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      0 12px 28px -18px rgb(0 0 0 / 0.65);
+  }
+  .privacy-pill {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    padding: 0.16rem 0.58rem;
+    border-radius: 999px;
+    border: 1px solid rgb(255 255 255 / 0.16);
+    color: var(--c-stone-300);
+    background: rgb(255 255 255 / 0.05);
+  }
+  .privacy-pill--ours {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+    background: color-mix(in srgb, var(--accent) 16%, transparent);
+  }
+  .privacy-card h3 {
+    font-size: var(--text-xl);
+    color: var(--fg);
+  }
+  .privacy-card p {
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    color: var(--c-stone-300);
+  }
+  .privacy-actions {
+    margin-top: var(--space-6);
+  }
+
+  .agent-directory {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-3);
+  }
+  .agent-tile {
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: var(--space-3);
+    padding: var(--space-4);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    text-decoration: none;
+    height: 100%;
+    transition:
+      border-color 0.16s ease,
+      transform 0.16s ease;
+  }
+  .agent-tile:hover {
+    border-color: color-mix(in srgb, var(--accent) 55%, var(--line-strong));
+    transform: translateY(-2px);
+  }
+  .agent-tile:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .agent-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-2);
+  }
+  .agent-name {
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: var(--text-base);
+    color: var(--fg);
+  }
+  .agent-arrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+    transition:
+      transform 0.16s ease,
+      color 0.16s ease;
+  }
+  .agent-tile:hover .agent-arrow {
+    color: var(--accent);
+    transform: translateX(3px);
+  }
+  .agent-badge {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--fg-muted);
+  }
+  .agent-badge--cli {
+    color: var(--accent);
+    font-weight: 600;
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+  }
+
+  @media (max-width: 960px) {
+    .rollout-grid,
+    .contrast-grid,
+    .privacy-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .agent-directory {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 520px) {
+    .agent-directory {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .agent-tile,
+    .agent-arrow,
+    .preview-tab {
+      transition: none;
+    }
+    .agent-tile:hover,
+    .agent-tile:hover .agent-arrow {
+      transform: none;
+    }
+  }
+</style>

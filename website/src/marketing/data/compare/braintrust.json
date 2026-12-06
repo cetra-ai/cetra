@@ -2,7 +2,7 @@
   "slug": "braintrust",
   "name": "Braintrust",
   "url": "https://www.braintrust.dev",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Hosted platform for tracing, evaluating and monitoring LLM applications and agents, with a proprietary backend.",
   "facts": {
     "selfHostStack": {

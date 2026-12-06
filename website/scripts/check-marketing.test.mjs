@@ -3,11 +3,13 @@ import { describe, it } from "node:test";
 import { ALWAYS_NOINDEX, MARKETING_ROUTES } from "../src/marketing/routes.mjs";
 import {
   checkDarkModeOptOut,
+  checkOgImage,
   checkPage,
   checkSitemap,
   listedRoutes,
   pageWeight,
   stripBlocks,
+  stripCodeTags,
 } from "./check-marketing.mjs";
 
 describe("stripBlocks", () => {
@@ -26,6 +28,16 @@ describe("stripBlocks", () => {
   it("drops an unclosed block or comment to the end", () => {
     assert.equal(stripBlocks("a<style>x"), "a");
     assert.equal(stripBlocks("a<!-- x"), "a");
+  });
+});
+
+describe("stripCodeTags", () => {
+  it("replaces code blocks with spaces so adjacent words stay separate", () => {
+    assert.equal(
+      stripCodeTags("<p>Run <code>powerful Cetra</code>simply</p>"),
+      "<p>Run  simply</p>",
+    );
+    assert.equal(stripCodeTags("foo<code>bar</code>baz"), "foo baz");
   });
 });
 
@@ -356,6 +368,33 @@ describe("checkPage", () => {
     assert.deepEqual(checkPage("/x/", page({ body }), noindex), []);
   });
 
+  it("ignores banned words and Cetra inside code blocks while catching prose outside", () => {
+    const body = "<h1>A</h1><p>Use <code><span>Cetra</span> powerful simply</code> in config.</p>";
+    assert.deepEqual(checkPage("/x/", page({ body }), noindex), []);
+    const mixed = "<h1>A</h1><p>Use <code>Cetra simply</code> to do powerful work with Cetra.</p>";
+    assert.deepEqual(checkPage("/x/", page({ body: mixed }), noindex), [
+      "banned word: powerful",
+      "write cetra in lower case",
+    ]);
+  });
+
+  it("checks 404 without canonical when checkCanonical is false", () => {
+    assert.deepEqual(
+      checkPage("/404/", page({ canonical: "" }), { ...noindex, checkCanonical: false }),
+      [],
+    );
+    assert.deepEqual(checkPage("/404/", page(), { ...noindex, checkCanonical: false }), [
+      "canonical not allowed",
+    ]);
+    assert.deepEqual(
+      checkPage("/404/", page({ canonical: "", robots: "" }), {
+        ...noindex,
+        checkCanonical: false,
+      }),
+      ["noindex expected"],
+    );
+  });
+
   it("og:image missing", () => {
     assert.deepEqual(checkPage("/x/", page({ ogImage: "" }), noindex), ["og:image missing"]);
   });
@@ -364,6 +403,61 @@ describe("checkPage", () => {
     assert.deepEqual(checkPage("/x/", page(), { noindex: true, distFiles: new Set() }), [
       "og image /og.png not built",
     ]);
+  });
+
+  it("per-route og image passes when built and fails when absent", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(
+      checkPage("/x/", page({ ogImage }), {
+        noindex: true,
+        distFiles: new Set(["/og/benchmarks.png"]),
+      }),
+      [],
+    );
+    assert.deepEqual(
+      checkPage("/x/", page({ ogImage }), {
+        noindex: true,
+        distFiles: new Set(["/og.png"]),
+      }),
+      ["og image /og/benchmarks.png not built"],
+    );
+  });
+});
+
+describe("checkOgImage", () => {
+  it("passes for /og/benchmarks.png when present in distFiles", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(checkOgImage(page({ ogImage }), new Set(["/og/benchmarks.png"])), []);
+  });
+
+  it("fails when the referenced og image path is absent from distFiles", () => {
+    const ogImage = '<meta property="og:image" content="https://cetra.sh/og/benchmarks.png">';
+    assert.deepEqual(checkOgImage(page({ ogImage }), new Set(["/og.png"])), [
+      "og image /og/benchmarks.png not built",
+    ]);
+  });
+
+  it("fails when og:image is missing, non-local, or inside a script", () => {
+    assert.deepEqual(checkOgImage(page({ ogImage: "" }), new Set(["/og.png"])), [
+      "og:image missing",
+    ]);
+    assert.deepEqual(
+      checkOgImage(
+        page({ ogImage: '<meta property="og:image" content="https://example.com/og.png">' }),
+        new Set(["/og.png"]),
+      ),
+      ["og:image missing"],
+    );
+    assert.deepEqual(
+      checkOgImage(
+        page({
+          ogImage:
+            '<script>"<meta property=\\"og:image\\" content=\\"https://cetra.sh/og.png\\">"</script>',
+        }),
+        new Set(["/og.png"]),
+      ),
+      ["og:image missing"],
+    );
   });
 });
 
@@ -383,6 +477,15 @@ describe("checkSitemap", () => {
   it("a noindex page listed is reported", () => {
     const xml = sitemapOf([...indexable, ...ALWAYS_NOINDEX]);
     assert.deepEqual(checkSitemap(xml, true), [`sitemap lists noindex page ${ALWAYS_NOINDEX[0]}`]);
+  });
+
+  it("/404/ and /404.html in sitemap are reported", () => {
+    assert.deepEqual(checkSitemap(sitemapOf([...indexable, "/404/"]), true), [
+      "sitemap lists noindex page /404/",
+    ]);
+    assert.deepEqual(checkSitemap(sitemapOf([...indexable, "/404.html"]), true), [
+      "sitemap lists noindex page /404.html",
+    ]);
   });
 
   it("a missing marketing route is reported when launched", () => {

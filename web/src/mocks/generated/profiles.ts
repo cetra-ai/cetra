@@ -1,4 +1,5 @@
 import {
+  CLAUDE_CODE_LOOP_SHOWCASE,
   CODING_SHOWCASE,
   EXTRACTION_SHOWCASE,
   mix,
@@ -100,11 +101,19 @@ export const CODING_PROFILE: Profile = {
     "claude-sonnet-4-5",
     "claude-sonnet-4-5",
     "claude-sonnet-4-5",
+    "gpt-5.3-codex",
+    "gpt-5.3-codex",
+    "gpt-5.3-codex",
+    "gpt-5.3-codex",
+    "gpt-5.3-codex",
+    "gemini-2.5-pro",
+    "gemini-2.5-pro",
+    "gemini-2.5-pro",
+    "glm-5.3",
+    "glm-5.3",
+    "deepseek-v3.2",
+    "deepseek-v3.2",
     "claude-haiku-4-5",
-    "claude-haiku-4-5",
-    "claude-haiku-4-5",
-    "gpt-4.1",
-    "gpt-4.1",
   ],
   kinds: ["llm", "tool", "tool", "chain", "llm", "tool", "tool", "tool", "llm", "evaluator"],
   spanNames: {
@@ -230,7 +239,7 @@ export const CODING_PROFILE: Profile = {
           },
         ]
       : [],
-  showcases: [{ ...CODING_SHOWCASE, user: "dev-007" }],
+  showcases: [{ ...CODING_SHOWCASE, user: "dev-007" }, CLAUDE_CODE_LOOP_SHOWCASE],
 };
 
 /** The voice desk's generation (M16): short turns of the front desk's calls, one caller per call. */

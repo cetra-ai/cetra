@@ -1,4 +1,8 @@
 ---
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { DEFAULT_DEMO_ORIGIN } from "../marketing/data/embeds.mjs";
+import { homeFaqItems } from "../marketing/data/faq.mjs";
+import { PLANS } from "../marketing/data/pricing.mjs";
 import AgentEra from "../marketing/home/AgentEra.astro";
 import Chapters from "../marketing/home/Chapters.astro";
 import ClosingCta from "../marketing/home/ClosingCta.astro";
@@ -10,21 +14,38 @@ import ProofStrip from "../marketing/home/ProofStrip.astro";
 import Speed from "../marketing/home/Speed.astro";
 import Stack from "../marketing/home/Stack.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import {
+  faqPageSchema,
+  organizationSchema,
+  softwareApplicationSchema,
+  websiteSchema,
+} from "../marketing/lib/seo.mjs";
+import { CLOUD } from "../marketing/site";
+
+const b = loadBenchmarks();
+const ingest = findResult(b, "ingest-rate");
+const idle = findResult(b, "idle-memory");
+const description = `Open-source LLM observability in one Rust binary. ${formatEntry(ingest.values.cetra, ingest.unit)} ingest, ${formatEntry(idle.values.cetra, idle.unit)} RAM, zero ClickHouse. Self-host free or use cetra Cloud.`;
+const jsonLd = [
+  organizationSchema(),
+  websiteSchema(),
+  softwareApplicationSchema({ plans: PLANS }),
+  faqPageSchema(homeFaqItems(b)),
+];
+const demoOrigin = import.meta.env.PUBLIC_DEMO_URL || DEFAULT_DEMO_ORIGIN;
 ---
 
-<MarketingLayout
-  title="cetra"
-  description="Open-source LLM observability in one Rust binary. 27× faster ingest, 100 MiB RAM, zero ClickHouse or Redis. Self-host free or use cetra Cloud."
-  route="/"
->
+<MarketingLayout title="cetra" description={description} route="/" jsonLd={jsonLd}>
+  <link rel="preconnect" href={demoOrigin} slot="head" />
+  <link rel="dns-prefetch" href={new URL(CLOUD.signup).origin} slot="head" />
   <Hero />
   <ProofStrip />
   <Chapters />
-  <Speed />
-  <Stack />
   <AgentEra />
   <Integrations />
+  <Speed />
+  <Stack />
   <CloudOrSelfHost />
   <Faq />
-  <ClosingCta />
+  <ClosingCta ref="home-bottom" />
 </MarketingLayout>

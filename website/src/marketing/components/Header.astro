@@ -1,11 +1,20 @@
 ---
 import { formatStars, starsOnce } from "../lib/github-stars.mjs";
 import { MARKETING_ROUTES } from "../routes.mjs";
-import { CLOUD, GITHUB_REPO, GITHUB_URL, MIN_STARS_SHOWN, NAV } from "../site";
+import {
+  CLOUD,
+  GITHUB_REPO,
+  GITHUB_URL,
+  MIN_STARS_SHOWN,
+  NAV,
+  SOLUTIONS_NAV,
+  signupUrl,
+} from "../site";
 import Button from "./Button.astro";
 import Logo from "./Logo.astro";
 
 const items = NAV.filter((i) => !i.route || MARKETING_ROUTES.includes(i.route));
+const solutions = SOLUTIONS_NAV.filter((i) => !i.route || MARKETING_ROUTES.includes(i.route));
 const stars = await starsOnce(GITHUB_REPO);
 const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
 ---
@@ -14,6 +23,41 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     <Logo />
     <nav aria-label="Main">
       <ul class="nav-list">
+        <li class="nav-dropdown-item">
+          <details class="nav-dropdown" data-nav-dropdown>
+            <summary class="nav-dropdown-trigger">
+              <span>Solutions</span>
+              <svg
+                class="nav-chevron"
+                width="12"
+                height="12"
+                viewBox="0 0 12 12"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M2.5 4.5 6 8l3.5-3.5" />
+              </svg>
+            </summary>
+            <div class="nav-dropdown-panel">
+              <ul class="nav-dropdown-grid" role="list">
+                {
+                  solutions.map((s) => (
+                    <li>
+                      <a href={s.href} class="nav-solution-link">
+                        <span class="nav-solution-title">{s.label}</span>
+                        <span class="nav-solution-desc">{s.desc}</span>
+                      </a>
+                    </li>
+                  ))
+                }
+              </ul>
+            </div>
+          </details>
+        </li>
         {
           items.map((item) => (
             <li>
@@ -33,7 +77,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
         <span class="visually-hidden">{shown !== null ? ` ${shown} stars, cetra on GitHub` : " (cetra on GitHub)"}</span>
       </a>
       <a class="login" href={CLOUD.login}>Log in</a>
-      <Button href={CLOUD.signup} external>Start free</Button>
+      <Button href={signupUrl("header")} external>Start free</Button>
       <details class="menu">
         <summary aria-label="Menu">
           <span class="bar"></span>
@@ -41,6 +85,15 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
           <span class="bar"></span>
         </summary>
         <ul class="menu-panel">
+          <li class="menu-section-label">Solutions</li>
+          {
+            solutions.map((s) => (
+              <li>
+                <a href={s.href}>{s.label}</a>
+              </li>
+            ))
+          }
+          <li class="menu-divider" aria-hidden="true"></li>
           {
             items.map((item) => (
               <li>
@@ -48,6 +101,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
               </li>
             ))
           }
+          <li class="menu-divider" aria-hidden="true"></li>
           <li>
             <a href={CLOUD.login}>Log in</a>
           </li>
@@ -78,18 +132,108 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
   }
   .nav-list {
     display: flex;
+    align-items: center;
     gap: var(--space-5);
     list-style: none;
     margin: 0;
     padding: 0;
   }
-  .nav-list a {
+  .nav-list > li > a {
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
-  .nav-list a:hover {
+  .nav-list > li > a:hover {
     color: var(--fg);
+  }
+  .nav-dropdown-item {
+    position: relative;
+  }
+  .nav-dropdown-trigger {
+    list-style: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    cursor: pointer;
+    user-select: none;
+  }
+  .nav-dropdown-trigger::-webkit-details-marker {
+    display: none;
+  }
+  .nav-dropdown-trigger:hover,
+  .nav-dropdown[open] > .nav-dropdown-trigger {
+    color: var(--fg);
+  }
+  .nav-chevron {
+    transition: transform 0.15s ease;
+  }
+  .nav-dropdown[open] .nav-chevron {
+    transform: rotate(180deg);
+  }
+  .nav-dropdown-panel {
+    position: absolute;
+    left: -0.75rem;
+    top: calc(100% + 0.85rem);
+    width: 520px;
+    padding: var(--space-3);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    box-shadow: var(--shadow-panel);
+    z-index: 40;
+  }
+  .nav-dropdown-grid {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0.35rem;
+  }
+  .nav-solution-link {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+    padding: 0.6rem 0.75rem;
+    border-radius: var(--radius);
+    border: 1px solid transparent;
+    text-decoration: none;
+    transition:
+      background-color 0.14s ease,
+      border-color 0.14s ease;
+  }
+  .nav-solution-link:hover {
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink));
+    border-color: color-mix(in srgb, var(--accent) 32%, var(--line));
+  }
+  .nav-solution-title {
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .nav-solution-link:hover .nav-solution-title {
+    color: var(--accent);
+  }
+  .nav-solution-desc {
+    font-size: 0.78rem;
+    line-height: 1.35;
+    color: var(--fg-muted);
+  }
+  .menu-section-label {
+    font-family: var(--font-mono);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--accent);
+  }
+  .menu-divider {
+    height: 1px;
+    background: var(--line);
+    margin: 0.15rem 0;
   }
   .actions {
     display: flex;
@@ -104,6 +248,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
   .gh:hover {
     color: var(--fg);
@@ -119,6 +264,7 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     color: var(--fg-muted);
     text-decoration: none;
     font-size: var(--text-sm);
+    white-space: nowrap;
   }
   .login:hover {
     color: var(--fg);
@@ -164,7 +310,15 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
     text-decoration: none;
     font-size: var(--text-sm);
   }
-  @media (max-width: 859px) {
+  @media (max-width: 1080px) {
+    .header-inner {
+      gap: var(--space-4);
+    }
+    .nav-list {
+      gap: var(--space-4);
+    }
+  }
+  @media (max-width: 959px) {
     .nav-list,
     .login {
       display: none;
@@ -189,8 +343,10 @@ const shown = stars !== null && stars >= MIN_STARS_SHOWN ? stars : null;
   }
 </style>
 <script>
-  // The mobile menu closes on Escape, on a link inside it, and on a click outside it.
-  document.querySelectorAll<HTMLDetailsElement>("details.menu").forEach((menu) => {
+  // Mobile menu and Solutions dropdown close on Escape, on a link inside, and on outside click.
+  document
+    .querySelectorAll<HTMLDetailsElement>("details.menu, details[data-nav-dropdown]")
+    .forEach((menu) => {
     const close = () => menu.removeAttribute("open");
     menu.querySelectorAll("a").forEach((link) => link.addEventListener("click", close));
     document.addEventListener("keydown", (event) => {

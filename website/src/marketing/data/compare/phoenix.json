@@ -2,7 +2,7 @@
   "slug": "phoenix",
   "name": "Arize Phoenix",
   "url": "https://phoenix.arize.com",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Source-available LLM tracing, evaluation and prompt tooling from Arize, built on OpenTelemetry and OpenInference.",
   "facts": {
     "selfHostStack": {

@@ -1,0 +1,744 @@
+---
+import { getImage } from "astro:assets";
+import { Code } from "astro:components";
+import evaluatePoster from "../assets/screenshots/embed-showcase-evaluate.png";
+import issuesPoster from "../assets/screenshots/embed-showcase-issues.png";
+import promptsPoster from "../assets/screenshots/embed-showcase-prompts.png";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import LiveEmbed from "../marketing/components/LiveEmbed.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import Tabs from "../marketing/components/Tabs.astro";
+import { SHOWCASE_EMBED_ROUTES } from "../marketing/data/embeds.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const optimizedEvaluate = await getImage({ src: evaluatePoster, width: 1200, format: "webp" });
+const optimizedIssues = await getImage({ src: issuesPoster, width: 1200, format: "webp" });
+const optimizedPrompts = await getImage({ src: promptsPoster, width: 1200, format: "webp" });
+
+const PREVIEW_TABS = [
+  {
+    key: "evaluate",
+    tab: "Experiment diff",
+    label: "invoice-pipeline · Compare experiments (changed rows only)",
+    caption:
+      "Diff baseline vs. candidate runs side by side across accuracy, latency and cost—filtering to regressions in one click.",
+    path: SHOWCASE_EMBED_ROUTES.evaluate.path,
+    alt: "cetra experiment comparison showing side-by-side score diffs and changed rows between two invoice extraction runs.",
+  },
+  {
+    key: "issues",
+    tab: "Issue clustering",
+    label: "support-bot · Issue: Answer contradicts its sources",
+    caption:
+      "Cluster failing spans, bad judge scores and negative feedback into triaged issues—and export up to 100 examples straight into a dataset.",
+    path: SHOWCASE_EMBED_ROUTES.issues.path,
+    alt: "cetra issue detail clustering traces where the support bot answer contradicts its retrieved sources.",
+  },
+  {
+    key: "prompts",
+    tab: "Prompt playground",
+    label: "support-reply · Compare v2 vs. v3 side by side",
+    caption:
+      "Test versioned prompts across up to four models with pinned variables before promoting the production label.",
+    path: SHOWCASE_EMBED_ROUTES.prompts.path,
+    alt: "cetra prompt playground comparing support-reply v2 and v3 side by side with verdicts.",
+  },
+] as const;
+
+const previewPosterMap: Record<string, { src: string; alt: string }> = {
+  evaluate: { src: optimizedEvaluate.src, alt: PREVIEW_TABS[0].alt },
+  issues: { src: optimizedIssues.src, alt: PREVIEW_TABS[1].alt },
+  prompts: { src: optimizedPrompts.src, alt: PREVIEW_TABS[2].alt },
+};
+
+const PAIN_POINTS = [
+  "Prompt and model upgrades ship on gut feel—silent regressions only surface when customers complain.",
+  "Uncapped LLM-as-a-judge loops burn through model budgets during traffic spikes with zero circuit breaker.",
+  "Production failures sit trapped in logs while teams copy-paste test cases into spreadsheets by hand.",
+  "Online rules, clustering and alerts are locked behind commercial enterprise licences on other self-hosted tools.",
+] as const;
+
+const CETRA_OUTCOMES = [
+  "Online rules score live traffic with deterministic sampling and hard daily or monthly budget_usd caps.",
+  "Six in-process checks (json_schema, regex, levenshtein, contains, exact_match, json_valid) run at zero LLM cost.",
+  "Export up to 100 occurrence traces from any triaged Issue straight into an immutable dataset version.",
+  "Fail CI builds automatically with result.assert_min() in Python or result.assertMin() in TypeScript—100% MIT self-hosted.",
+] as const;
+
+const CI_TABS = [
+  {
+    label: "Python",
+    lang: "python" as const,
+    caption: "tests/eval_support.py · Pin a dataset version and fail CI below 0.90",
+    code: [
+      "import cetra",
+      "",
+      "result = cetra.evaluate(",
+      '    dataset="support-faq",',
+      "    task=answer_question,",
+      "    scorers=[contains_expected, valid_json_schema],",
+      '    experiment_name="support-faq-v3",',
+      '    metadata={"prompt_version": "v3", "model": "claude-sonnet-4-5"},',
+      "    concurrency=8,",
+      ")",
+      "",
+      "print(result.summary())",
+      'result.assert_min("contains_expected", 0.9)',
+    ].join("\n"),
+  },
+  {
+    label: "TypeScript",
+    lang: "ts" as const,
+    caption: "eval/support.eval.ts · Gate merges on experiment scores in CI",
+    code: [
+      'import { evaluate } from "@cetra-ai/sdk";',
+      "",
+      "const result = await evaluate({",
+      '  dataset: "support-faq",',
+      "  task: answerQuestion,",
+      "  scorers: [containsExpected, validJsonSchema],",
+      '  experimentName: "support-faq-v3",',
+      '  metadata: { promptVersion: "v3", model: "claude-sonnet-4-5" },',
+      "  concurrency: 8,",
+      "});",
+      "",
+      "console.log(result.summary());",
+      'result.assertMin("containsExpected", 0.9);',
+    ].join("\n"),
+  },
+] as const;
+
+const FAQS = [
+  {
+    question: "How do online rules prevent runaway LLM judge spend?",
+    answerText:
+      "Every online rule supports deterministic trace/span sampling (0–100%), Filter DSL targeting and an optional daily or monthly budget_usd cap. When spend reaches the cap, the rule pauses automatically and resumes on the next UTC day or month rollover—and internal cetra-eval, cetra-playground and cetra-assistant traces are always excluded.",
+  },
+  {
+    question: "Can we run automated checks without calling an LLM judge?",
+    answerText:
+      "Yes. Six deterministic checks run in-process with zero network calls: exact_match, contains, regex, json_valid, json_schema (Draft 2020-12) and levenshtein similarity. You can also connect signed HMAC-SHA256 webhook evaluators for domain validators.",
+  },
+  {
+    question: "How do production failures become regression tests in CI?",
+    answerText:
+      "Export up to 100 occurrence traces straight from any triaged Issue (or Traces) into an immutable dataset version, iterate on variants in the 4-column Playground, and run cetra.evaluate() or TypeScript evaluate() against the pinned dataset version with result.assert_min() in CI.",
+  },
+] as const;
+
+const title = "LLM evaluation and online judges";
+const description =
+  "Score live LLM traffic with budgeted judges and deterministic checks, cluster recurring issues, manage versioned prompts and run dataset experiments.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/llm-evaluation/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "LLM evaluation", path: "/llm-evaluation/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/llm-evaluation/"
+  ogImage="/og/solution-llm-evaluation.png"
+  ogAlt="cetra LLM evaluation: online judges with USD spend caps, issue clustering, prompt versions and experiments."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="eval-hero-title">
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · LLM evaluation
+        </p>
+        <h1 id="eval-hero-title" class="hero-title">
+          Score live LLM traffic.<br />
+          <span class="hero-accent">Ship prompt changes with proof.</span>
+        </h1>
+        <p class="hero-lede">
+          Connect budgeted online judges, automatic issue clustering and human annotation queues
+          directly to versioned prompts and SDK <code>evaluate()</code> CI gates—in one MIT Rust
+          binary or cetra Cloud.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-llm-evaluation")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/docs/evaluation/" size="lg" variant="ghost">Evaluation docs →</Button>
+        </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>6</strong> zero-cost in-process checks</li>
+          <li><strong>Hard USD</strong> judge budget caps</li>
+          <li><strong>MIT</strong> self-hosted (zero paywalled evals)</li>
+        </ul>
+
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="Evaluation views">
+            {
+              PREVIEW_TABS.map((item, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`eval-tab-${item.key}`}
+                  class="preview-tab"
+                  data-eval-tab={item.key}
+                  aria-controls="eval-live-panel"
+                  aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
+                >
+                  {item.tab}
+                </button>
+              ))
+            }
+          </div>
+          <div
+            class="preview-stage"
+            id="eval-live-panel"
+            role="tabpanel"
+            aria-labelledby={`eval-tab-${PREVIEW_TABS[0].key}`}
+          >
+            <LiveEmbed
+              id="eval-live-embed"
+              iframeTitle="Interactive cetra LLM evaluation workspace"
+              label={PREVIEW_TABS[0].label}
+              caption={PREVIEW_TABS[0].caption}
+              height={520}
+              mobileHeight={460}
+              mobileMinWidth={760}
+              poster={evaluatePoster}
+              posterAlt={PREVIEW_TABS[0].alt}
+              posterPriority={true}
+              posterMap={previewPosterMap}
+              ref="solution-llm-evaluation-embed"
+            />
+          </div>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="eval-why-title">
+    <SectionHeading
+      eyebrow="Production to CI"
+      title="Turn live failures into merge-blocking regression tests."
+      id="eval-why-title"
+      lede="Catch silent quality drops in production with budgeted evaluators, cluster them into triaged issues, and assert score floors before any prompt or model change ships."
+    />
+
+    <div class="contrast-grid">
+      <article class="contrast-card contrast-card--pain">
+        <p class="contrast-kicker">Without cetra</p>
+        <h3>Vibe checks and surprise judge bills</h3>
+        <ul class="contrast-list contrast-list--pain">
+          {
+            PAIN_POINTS.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--pain" aria-hidden="true">–</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+
+      <article class="contrast-card contrast-card--ours">
+        <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
+        <h3>Budgeted online scoring + automated CI gates</h3>
+        <ul class="contrast-list contrast-list--ours">
+          {
+            CETRA_OUTCOMES.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--ours" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+    </div>
+
+    <div class="ci-snippet">
+      <Tabs id="eval-ci" label="CI evaluation SDK" labels={CI_TABS.map((t) => t.label)}>
+        {
+          CI_TABS.map((tab) => (
+            <div data-tab-panel>
+              <div class="code-card">
+                <div class="code-bar">
+                  <span class="code-caption">{tab.caption}</span>
+                </div>
+                <div class="code">
+                  <Code code={tab.code} lang={tab.lang} theme="css-variables" />
+                </div>
+              </div>
+            </div>
+          ))
+        }
+      </Tabs>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="eval-loop-title">
+    <SectionHeading
+      eyebrow="Closed quality loop"
+      title="Six building blocks from production traffic to CI gates."
+      id="eval-loop-title"
+      lede="Collect quality signals automatically, curate real failures into immutable datasets, and verify every prompt or model change before updating your production label."
+    />
+    <div class="cards cards--three">
+      <Card title="Online rules with sampling & USD caps" href="/docs/evaluation/online-evaluation-and-issues/">
+        <p>
+          Attach evaluators to live <code>traces</code> or <code>spans</code> with Filter DSL
+          conditions, deterministic <code>sample_rate</code>, daily or monthly{" "}
+          <code>budget_usd</code> limits and up to 30-day historical backfills.
+        </p>
+      </Card>
+      <Card title="Deterministic checks & MiniJinja judges" href="/docs/evaluation/evaluators/">
+        <p>
+          Combine six zero-cost in-process checks (<code>json_schema</code>, <code>regex</code>,{" "}
+          <code>levenshtein</code>, <code>contains</code>, <code>exact_match</code>,{" "}
+          <code>json_valid</code>), MiniJinja LLM judges with rationale and signed webhooks.
+        </p>
+      </Card>
+      <Card title="Error fingerprinting & topic clustering" href="/docs/evaluation/online-evaluation-and-issues/">
+        <p>
+          Group error spans deterministically at zero LLM cost, or cluster bad scores, negative user
+          feedback and topics into triaged issues with automatic regression reopening.
+        </p>
+      </Card>
+      <Card title="Annotation queues with reviewer leases" href="/docs/evaluation/scores-and-annotation/">
+        <p>
+          Queue traces from search filters or issues for team review with ordered score definitions
+          and automatic 5-minute item leases so teammates never duplicate work.
+        </p>
+      </Card>
+      <Card title="Versioned prompts & 4-model Playground" href="/docs/evaluation/prompts-and-playground/">
+        <p>
+          Store immutable prompt versions with protected <code>production</code> labels, 60-second
+          cached SDK resolution with fallbacks, and side-by-side 4-column model comparison.
+        </p>
+      </Card>
+      <Card title="Versioned datasets & SDK evaluate()" href="/docs/evaluation/datasets-and-experiments/">
+        <p>
+          Pin immutable dataset versions from issues or CSV/JSONL imports, run Python or TypeScript{" "}
+          <code>evaluate()</code> experiments and compare regressions against your baseline.
+        </p>
+      </Card>
+    </div>
+  </Section>
+
+  <Section tone="teal" pad="md" divider labelledby="eval-freedom-title">
+    <SectionHeading
+      eyebrow="MIT self-hosted & Cloud"
+      title="Budgeted judges and alerts without commercial feature gates."
+      id="eval-freedom-title"
+      lede="Self-hosted cetra includes online rules, deterministic checks, MiniJinja LLM judges, signed webhooks and Slack/email alerts in the MIT binary."
+    />
+    <div class="compare-grid">
+      <Card title="Arize Phoenix" href="/compare/phoenix/">
+        <p>
+          Dataset evaluators run in Phoenix, while continuous online evaluation and monitors are
+          documented under Arize AX—a separate commercial product—and self-hosted Phoenix uses
+          Elastic License 2.0.
+        </p>
+      </Card>
+      <Card title="Helicone" href="/compare/helicone/">
+        <p>
+          Focuses on gateway logging: Helicone docs state it does not run evaluations itself and
+          deprecated its Experiments feature, leaving scoring to external scripts.
+        </p>
+      </Card>
+      <Card title="Laminar" href="/compare/laminar/">
+        <p>
+          Laminar Signals, clustering and email/Slack alerts require an enterprise licence key when
+          self-hosted; cetra ships online rules, clustering and alerts in the MIT core.
+        </p>
+      </Card>
+      <article class="ours-card">
+        <p class="ours-pill">MIT core · zero eval paywalls</p>
+        <h3>cetra evaluation stack</h3>
+        <p>
+          Every evaluator trace records to <code>cetra-eval</code> for cost transparency, online
+          judges enforce hard <code>budget_usd</code> caps, and self-hosting has zero limits on rules
+          or queues.
+        </p>
+        <div class="ours-foot">
+          <a href="/docs/evaluation/">Read evaluation docs →</a>
+          <a href="/compare/">Compare all 9 alternatives →</a>
+        </div>
+      </article>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="eval-faq-title"
+    eyebrow="Questions"
+    title="Questions about LLM evaluation"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-llm-evaluation-bottom" />
+</MarketingLayout>
+
+<script define:vars={{ PREVIEW_TABS }}>
+  window.__CETRA_EVAL_TABS__ = PREVIEW_TABS;
+</script>
+
+<script>
+  import { type EmbedTarget, mountEmbedHost } from "../marketing/lib/embed-host";
+
+  type TabItem = EmbedTarget & { tab: string; alt: string };
+  const tabs =
+    (window as unknown as { __CETRA_EVAL_TABS__?: TabItem[] }).__CETRA_EVAL_TABS__ ?? [];
+  const root = document.getElementById("eval-live-embed");
+  const panel = document.getElementById("eval-live-panel");
+  if (root && tabs.length > 0) {
+    const host = mountEmbedHost(root, tabs[0]);
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-eval-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.evalTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
+      });
+    }
+  }
+</script>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
+      var(--band-bg);
+  }
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+    justify-content: center;
+  }
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-visual {
+    width: 100%;
+    max-width: 1120px;
+    margin-top: var(--space-7);
+    text-align: left;
+  }
+  .preview-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.3rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    margin: 0 auto var(--space-4);
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .preview-tab {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.45rem 1rem;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      border-color 0.15s ease;
+  }
+  .preview-tab:hover {
+    color: var(--fg);
+  }
+  .preview-tab[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .preview-stage {
+    width: 100%;
+  }
+
+  .contrast-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .contrast-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+  }
+  .contrast-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 7%, var(--c-ink-0)),
+      var(--c-ink-0) 60%
+    );
+  }
+  .contrast-kicker {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .contrast-kicker--ours {
+    color: var(--accent);
+  }
+  .contrast-card h3 {
+    margin-top: var(--space-2);
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.25;
+  }
+  .contrast-list {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .contrast-list li {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+  }
+  .contrast-list--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-list--ours {
+    color: var(--c-stone-300);
+  }
+  .contrast-mark {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .contrast-mark--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-mark--ours {
+    color: var(--accent);
+  }
+
+  .ci-snippet {
+    margin-top: var(--space-5);
+  }
+  .code-card {
+    margin-top: var(--space-3);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code :global(pre) {
+    margin: 0;
+    padding: var(--space-4);
+    background: transparent !important;
+    font-size: 0.84rem;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .compare-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .ours-card {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 9%, var(--c-ink-0)),
+      var(--c-ink-0) 65%
+    );
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .ours-pill {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--accent);
+    padding: 0.18rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .ours-card h3 {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    margin: 0;
+  }
+  .ours-card p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .ours-foot {
+    margin-top: auto;
+    padding-top: var(--space-2);
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+  }
+  .ours-foot a {
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .ours-foot a:hover {
+    text-decoration: underline;
+  }
+
+  @media (max-width: 960px) {
+    .contrast-grid,
+    .cards--three,
+    .compare-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .contrast-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 640px) {
+    .cards--three,
+    .compare-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .preview-tab {
+      transition: none;
+    }
+  }
+</style>

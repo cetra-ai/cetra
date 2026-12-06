@@ -2,7 +2,7 @@
   "slug": "opik",
   "name": "Opik",
   "url": "https://www.comet.com/site/products/opik/",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source LLM observability, evaluation and optimization platform from Comet, with hosted cloud and self-hosting.",
   "facts": {
     "selfHostStack": {

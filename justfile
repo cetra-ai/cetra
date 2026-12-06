@@ -613,11 +613,11 @@ docs-deploy branch: js-install
     esac
     echo "$out"
     if [ "{{branch}}" = main ]; then
-      url="$(grep -oE 'https://cetra-site\.[a-z0-9-]+\.workers\.dev' <<<"$out" | head -n1)"
+      url="https://cetra.sh"
     else
       url="$(grep -oE 'https://{{branch}}-cetra-site\.[a-z0-9-]+\.workers\.dev' <<<"$out" | head -n1)"
+      test -n "$url" || { echo "no workers.dev URL in the wrangler output" >&2; exit 1; }
     fi
-    test -n "$url" || { echo "no workers.dev URL in the wrangler output" >&2; exit 1; }
     echo "url=$url/"
 
 # Post or update the PR comment that carries a Preview's URL: one comment per `key`, edited on

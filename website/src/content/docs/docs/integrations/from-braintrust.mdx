@@ -1,0 +1,108 @@
+---
+title: Migrating from Braintrust
+description: "Migrate from Braintrust to cetra by repointing OTLP export or swapping wrap_openai and init_logger for the cetra Python and TypeScript SDKs."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Move traces from Braintrust to cetra either by redirecting an existing OpenTelemetry exporter or by replacing `init_logger` / `wrap_openai` with the cetra SDK.
+
+## Option A: Redirect existing OpenTelemetry spans
+
+If you already export OpenTelemetry spans to Braintrust's `/otel/v1/traces` endpoint, point your exporter at cetra's base URL and replace Braintrust headers (`Authorization`, `x-bt-parent`) with your cetra project key:
+
+```bash
+# cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+```
+
+OTLP/HTTP SDKs append `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT` automatically. When configuring `OTLPSpanExporter` directly in code, pass `endpoint="<CETRA_URL>/v1/traces"`.
+
+## Option B: Switch from the Braintrust SDK
+
+Replace `init_logger`, `wrap_openai`, and `@traced` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` and `CETRA_BASE_URL`.
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+```bash
+pip install "cetra-sdk[openai]" openai
+```
+
+{/* untested: needs cetra-sdk[openai] and an OpenAI API key */}
+```python
+import cetra
+from openai import OpenAI
+
+cetra.init(instrument=["openai"])
+client = OpenAI()
+
+
+@cetra.observe(kind="agent", name="answer_question")
+def answer_question(question: str) -> str:
+    response = client.chat.completions.create(
+        model="gpt-4o-mini",
+        messages=[{"role": "user", "content": question}],
+    )
+    return response.choices[0].message.content or ""
+
+
+answer_question("How do I export Parquet?")
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```bash
+npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
+```
+
+{/* untested: needs @arizeai/openinference-instrumentation-openai and an OpenAI API key */}
+```ts
+import { flush, init, observe, withSpan } from "@cetra-ai/sdk";
+import { openai } from "@cetra-ai/sdk/openai";
+import OpenAI from "openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [openai(OpenAI)] });
+const client = new OpenAI();
+
+const answerQuestion = observe(
+  async (question: string) => {
+    const response = await client.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [{ role: "user", content: question }],
+    });
+    return response.choices[0].message.content ?? "";
+  },
+  { kind: "agent", name: "answer_question" },
+);
+
+await withSpan("request", { input: "How do I export Parquet?" }, async (span) => {
+  span.setMetadata({ route: "/ask" });
+  return answerQuestion("How do I export Parquet?");
+});
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+## What carries over
+
+- OpenTelemetry GenAI (`gen_ai.*`) and OpenInference spans sent over OTLP normalize automatically with messages, tool calls, models, token counts, and USD cost ([Span attributes](/docs/reference/attributes/)).
+- Nested span trees, metadata, tags, sessions, and user attribution carry over via `cetra.context` (Python) or `withContext` (TypeScript).
+
+## What changes
+
+- **Full self-hosting:** Self-hosted cetra runs as a single binary on your own infrastructure with no vendor-hosted control plane.
+- **Queries (BTQL to SQL):** Replace BTQL queries with standard read-only SQL across `traces`, `spans`, `sessions`, `scores`, `dataset_items`, and `experiment_items` in the UI, CLI, REST API, and `/mcp` server ([SQL analytics](/docs/tracing/sql-analytics/)).
+- **Datasets, scorers, and experiments:** Move datasets and `Eval(...)` runs to [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) (`cetra.evaluate()` / `evaluate()`), and configure online deterministic checks or LLM judges with USD spend caps under [Online rules](/docs/evaluation/online-evaluation-and-issues/).
+- **Prompts:** Replace Braintrust prompt environments with versioned prompts and protected deployment labels (`production`, `staging`) via [Prompts & Playground](/docs/evaluation/prompts-and-playground/).
+
+## Next
+
+- [Compare cetra vs Braintrust](/compare/braintrust/): architecture, pricing and feature comparison.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score production traces automatically with spend caps.

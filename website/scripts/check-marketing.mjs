@@ -103,6 +103,11 @@ export function elements(html, name) {
   );
 }
 
+/** Removes `<code>...</code>` blocks before prose scanning so code identifiers are not flagged. */
+export function stripCodeTags(html) {
+  return html.replace(/<code\b[^>]*>[\s\S]*?<\/code>/gi, " ");
+}
+
 /** The visible text: tags become spaces, entities are decoded, whitespace is collapsed. */
 export function textOf(inner) {
   return decode(inner.replace(/<[^>]*>/g, " "))
@@ -142,6 +147,20 @@ function isNamed(element, html) {
 }
 
 /**
+ * The findings for the og:image meta tag and its built asset on one page (marketing or docs).
+ * `distFiles` holds the built paths, e.g. "/og/benchmarks.png".
+ */
+export function checkOgImage(html, distFiles) {
+  const metas = tags(stripBlocks(html), "meta");
+  const ogMeta = metas.find(
+    (m) => m.get("property") === "og:image" && (m.get("content") ?? "").startsWith(`${SITE_URL}/`),
+  );
+  if (!ogMeta) return ["og:image missing"];
+  const ogPath = new URL(ogMeta.get("content")).pathname;
+  return distFiles.has(ogPath) ? [] : [`og image ${ogPath} not built`];
+}
+
+/**
  * The findings for the dark-mode opt-out of one built page (marketing or docs): the site has its own dark
  * theme, so Dark Reader must be locked off and the page must declare a dark colour scheme, which keeps the
  * browsers' automatic dark mode away.
@@ -161,7 +180,11 @@ export function checkDarkModeOptOut(html) {
  * The findings for one built page, as messages (without the route).
  * `distFiles` holds the built paths, e.g. "/docs/index.html".
  */
-export function checkPage(route, html, { noindex, distFiles = new Set(), launched = LAUNCHED }) {
+export function checkPage(
+  route,
+  html,
+  { noindex, distFiles = new Set(), launched = LAUNCHED, checkCanonical = true },
+) {
   const findings = [];
   const stripped = stripBlocks(html);
 
@@ -180,12 +203,16 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
     );
   }
 
-  const expectedCanonical = `${SITE_URL}${route}`;
   const canonical = tags(stripped, "link").find((l) =>
     (l.get("rel") ?? "").split(/\s+/).includes("canonical"),
   );
-  if (canonical?.get("href") !== expectedCanonical) {
-    findings.push(`canonical must be ${expectedCanonical}`);
+  if (checkCanonical) {
+    const expectedCanonical = `${SITE_URL}${route}`;
+    if (canonical?.get("href") !== expectedCanonical) {
+      findings.push(`canonical must be ${expectedCanonical}`);
+    }
+  } else if (canonical) {
+    findings.push("canonical not allowed");
   }
 
   const robots = metas.some(
@@ -254,7 +281,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
   // every alt and every aria-label.
   const bodyHtml = elements(stripped, "body")[0]?.inner ?? stripped;
   const scanned = [
-    textOf(bodyHtml),
+    textOf(stripCodeTags(bodyHtml)),
     title ? textOf(title.inner) : "",
     description,
     ...tags(stripped, "img").map((img) => img.get("alt") ?? ""),
@@ -263,12 +290,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
   for (const m of scanned.matchAll(BANNED_WORD)) findings.push(`banned word: ${m[0]}`);
   findings.push(...Array.from(scanned.matchAll(CETRA_CAPS), () => "write cetra in lower case"));
 
-  const hasOgImage = metas.some(
-    (m) => m.get("property") === "og:image" && (m.get("content") ?? "").startsWith(`${SITE_URL}/`),
-  );
-  if (!hasOgImage) findings.push("og:image missing");
-  if (!distFiles.has("/og.png")) findings.push("og image /og.png not built");
-
+  findings.push(...checkOgImage(html, distFiles));
   findings.push(...checkDarkModeOptOut(html));
 
   return findings;
@@ -281,7 +303,7 @@ export function checkPage(route, html, { noindex, distFiles = new Set(), launche
 export function checkSitemap(xml, launched) {
   const findings = [];
   const listed = (route) => xml.includes(`<loc>https://cetra.sh${route}</loc>`);
-  for (const route of ALWAYS_NOINDEX) {
+  for (const route of new Set([...ALWAYS_NOINDEX, "/404/", "/404.html"])) {
     if (listed(route)) findings.push(`sitemap lists noindex page ${route}`);
   }
   if (launched) {
@@ -372,10 +394,28 @@ function run() {
     }
   }
 
+  if (!distFiles.has("/404.html")) {
+    findings.push("/404.html: page not built");
+  } else {
+    const html404 = readFileSync(join(DIST, "404.html"), "utf8");
+    for (const message of checkPage("/404/", html404, {
+      noindex: true,
+      distFiles,
+      checkCanonical: false,
+    })) {
+      findings.push(`/404.html: ${message}`);
+    }
+    const weight404 = pageWeight(html404, readAsset);
+    if (weight404 > MAX_PAGE_BYTES) {
+      findings.push(`/404.html: page weighs ${weight404} bytes, the cap is ${MAX_PAGE_BYTES}`);
+    }
+  }
+
   for (const file of distFiles) {
     if (!file.startsWith("/docs/") || !file.endsWith(".html")) continue;
     const html = readFileSync(join(DIST, file), "utf8");
     for (const message of checkDarkModeOptOut(html)) findings.push(`${file}: ${message}`);
+    for (const message of checkOgImage(html, distFiles)) findings.push(`${file}: ${message}`);
   }
 
   if (findings.length > 0) {

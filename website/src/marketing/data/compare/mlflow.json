@@ -2,7 +2,7 @@
   "slug": "mlflow",
   "name": "MLflow",
   "url": "https://mlflow.org",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source platform for tracing, evaluating and managing LLM applications, agents and ML models; Linux Foundation project.",
   "facts": {
     "selfHostStack": {

@@ -1,4 +1,5 @@
 ---
+import costPoster from "../../assets/screenshots/embed-cost-by-feature.png";
 import Button from "../components/Button.astro";
 import CopyCommand from "../components/CopyCommand.astro";
 import LiveEmbed from "../components/LiveEmbed.astro";
@@ -15,7 +16,7 @@ const COST_DIMENSIONS = [
 ] as const;
 
 const COST_HIGHLIGHTS = [
-  { value: "300+", label: "Model prices built in" },
+  { value: "3,200+", label: "Model prices built in" },
   { value: "Exact", label: "Cache & reasoning tokens" },
   { value: "Custom", label: "Override any rate" },
 ] as const;
@@ -60,10 +61,10 @@ const MCP_PRESETS = [
       { kind: "tool", text: "cetra · query_sql" },
       {
         kind: "out",
-        text: "SELECT name, round(sum(total_cost), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
+        text: "SELECT name, round(sum(cost_total), 2) AS usd, count(*) AS calls FROM spans WHERE start_time > now() - INTERVAL '4 hours' GROUP BY name ORDER BY usd DESC LIMIT 3",
       },
       { kind: "out", text: "extract-invoice $84.20 (14,120) · classify $6.10 · summarize $3.40" },
-      { kind: "tool", text: "cetra · get_issue" },
+      { kind: "tool", text: "cetra · list_issues" },
       {
         kind: "out",
         text: "Issue #42 · Schema check failed twice · 612 occurrences since release v1.8.2",
@@ -83,7 +84,7 @@ const MCP_PRESETS = [
       { kind: "tool", text: "cetra · query_sql" },
       {
         kind: "out",
-        text: "SELECT name, quantile(0.95)(duration_ms) AS p95_ms FROM spans WHERE kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
+        text: "SELECT name, round(approx_percentile_cont(duration_ms, 0.95), 0) AS p95_ms FROM spans WHERE span_kind = 'tool' AND start_time > now() - INTERVAL '6 hours' GROUP BY name ORDER BY p95_ms DESC LIMIT 3",
       },
       { kind: "out", text: "check_availability 1840 ms · lookup_caller 120 ms · book_slot 95 ms" },
       { kind: "tool", text: "cetra · get_trace" },
@@ -121,7 +122,7 @@ const PREFIX: Record<string, string> = {
         <p class="eyebrow">Cost & spend</p>
         <h3>See what every feature costs.</h3>
         <p class="muted desc">
-          Automatic token, cache and cost tracking across every feature, model and user—priced for 300+ models out of the box, or set custom rates.
+          Automatic token, cache and cost tracking across every feature, model and user—priced for 3,200+ models out of the box, or set custom rates.
         </p>
       </div>
 
@@ -135,6 +136,9 @@ const PREFIX: Record<string, string> = {
           iframeTitle="LLM cost by feature"
           label="Cost by feature"
           height={296}
+          poster={costPoster}
+          posterAlt="cetra custom dashboard showing LLM cost by feature over the last 7 days."
+          ref="cost-embed"
         />
       </div>
 
@@ -238,6 +242,7 @@ const PREFIX: Record<string, string> = {
         </p>
 
         <div class="card-links">
+          <Button href="/mcp-server/" variant="ghost">Explore MCP server →</Button>
           <Button href="/docs/platform/ai-and-mcp/" variant="ghost">Read the MCP docs →</Button>
           <Button href="/docs/get-started/quickstart/" variant="ghost">Onboard with AI →</Button>
         </div>

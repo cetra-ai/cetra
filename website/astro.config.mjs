@@ -5,7 +5,7 @@ import starlightLinksValidator from "starlight-links-validator";
 import starlightLlmsTxt from "starlight-llms-txt";
 import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
 import starlightSidebarTopics from "starlight-sidebar-topics";
-import { ALWAYS_NOINDEX } from "./src/marketing/routes.mjs";
+import { ALWAYS_NOINDEX, MARKETING_ROUTES } from "./src/marketing/routes.mjs";
 
 // The site is cetra.sh: the landing page at `/` (src/pages/index.astro) and the
 // documentation under `/docs/` (src/content/docs/docs/), D-W-2.
@@ -22,27 +22,45 @@ export default defineConfig({
       description:
         "Open-source LLM observability and evaluation that runs as one binary on one machine.",
       favicon: "/favicon.svg",
+      disable404Route: true,
       // The docs have their own light and dark themes: Dark Reader turns itself off, and browsers'
       // automatic dark mode skips the pages before Starlight's theme script sets `color-scheme`.
       head: [
         { tag: "meta", attrs: { name: "darkreader-lock" } },
         { tag: "meta", attrs: { name: "color-scheme", content: "light dark" } },
+        {
+          tag: "link",
+          attrs: { rel: "icon", href: "/favicon-48x48.png", type: "image/png", sizes: "48x48" },
+        },
+        {
+          tag: "link",
+          attrs: { rel: "apple-touch-icon", href: "/apple-touch-icon.png", sizes: "180x180" },
+        },
       ],
       customCss: ["./src/styles/custom.css"],
       components: {
+        // Docs SEO titles, default OG image, and JSON-LD structured data.
+        Head: "./src/components/Head.astro",
         // "On this page" as wide as the left sidebar (Starlight's grows with the window).
         TwoColumnContent: "./src/components/TwoColumnContent.astro",
         // Title actions: copy or view the page as Markdown (D-AO-12).
         PageTitle: "./src/components/PageTitle.astro",
         // The site's header bar, with the docs' search and theme switch.
         Header: "./src/components/Header.astro",
+        // Contextual conversion bar on integration docs pages.
+        Footer: "./src/components/Footer.astro",
       },
       social: [{ icon: "github", label: "GitHub", href: "https://github.com/cetra-ai/cetra" }],
       editLink: { baseUrl: "https://github.com/cetra-ai/cetra/edit/main/website/" },
       // CI checks out one commit; git dates would all be the same.
       lastUpdated: false,
       plugins: [
-        starlightLinksValidator(),
+        starlightLinksValidator({
+          exclude: ({ link }) => {
+            const pathname = link.split(/[?#]/, 1)[0];
+            return pathname === "/rss.xml" || MARKETING_ROUTES.includes(pathname);
+          },
+        }),
         starlightLlmsTxt({
           projectName: "cetra",
           description:
@@ -383,8 +401,13 @@ export default defineConfig({
                 {
                   label: "Migrating",
                   items: [
-                    { label: "From Langfuse", link: "/docs/integrations/from-langfuse/" },
+                    { label: "From Arize Phoenix", link: "/docs/integrations/from-phoenix/" },
+                    { label: "From Braintrust", link: "/docs/integrations/from-braintrust/" },
+                    { label: "From Helicone", link: "/docs/integrations/from-helicone/" },
                     { label: "From Laminar", link: "/docs/integrations/from-laminar/" },
+                    { label: "From Langfuse", link: "/docs/integrations/from-langfuse/" },
+                    { label: "From LangSmith", link: "/docs/integrations/from-langsmith/" },
+                    { label: "From Opik", link: "/docs/integrations/from-opik/" },
                   ],
                 },
               ],

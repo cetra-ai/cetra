@@ -12,6 +12,7 @@ import {
 import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
 import { LANGUAGE_FILTERS } from "../marketing/lib/integrations-filter.mjs";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
 
 const allItems = loadIntegrations();
 const items = allItems.filter((item) => item.group !== MIGRATING_GROUP);
@@ -139,8 +140,6 @@ const groupedSections = [
   }))
   .filter((section) => section.entries.length > 0);
 
-const anyLanguageItems = indexedItems.filter(({ item }) => item.languages.length === 0);
-
 // The directory's data for the page script. "<" is escaped so no docs text can close the tag.
 const filterData = JSON.stringify(
   items.map(({ group, title, description, languages }) => ({
@@ -159,12 +158,24 @@ const migrationFilterData = JSON.stringify(
     languages,
   })),
 ).replaceAll("<", "\\u003c");
+const description =
+  "The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry.";
+const jsonLd = [
+  webPageSchema({ name: "Integrations · cetra", description, path: "/integrations/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Integrations", path: "/integrations/" },
+  ]),
+];
 ---
 
 <MarketingLayout
   title="Integrations"
-  description="The frameworks, providers and instrumentation libraries cetra works with, over OpenTelemetry."
+  description={description}
   route="/integrations/"
+  ogImage="/og/integrations.png"
+  ogAlt="cetra integrations: OpenTelemetry tracing across LLM providers, frameworks and coding agents."
+  jsonLd={jsonLd}
 >
   <div class="integrations-hero">
     <Section tone="ink" pad="md" labelledby="integrations-title">
@@ -372,7 +383,9 @@ const migrationFilterData = JSON.stringify(
           <h3>Migration guides</h3>
           <span class="group-count" data-migration-count>{migrationItems.length}</span>
         </div>
-        <p class="group-blurb">Keep your existing SDK and forward its spans to cetra.</p>
+        <p class="group-blurb">
+          Move traces from another observability tool to cetra over OpenTelemetry or the cetra SDK.
+        </p>
       </div>
       <ul class="tiles" role="list">
         {migrationItems.map((item, index) => (
@@ -399,26 +412,11 @@ const migrationFilterData = JSON.stringify(
       <div class="group-head">
         <div class="group-title-row">
           <h3 id="any-language-title">Works with any language</h3>
-          <span class="group-count" data-any-count>{anyLanguageItems.length}</span>
+          <span class="group-count" data-any-count>0</span>
         </div>
         <p class="group-blurb">Tools you configure rather than import.</p>
       </div>
-      <ul class="tiles" role="list" aria-labelledby="any-language-title">
-        {anyLanguageItems.map(({ item, index }) => (
-          <li class="tile" data-index={index}>
-            <a href={item.href} title={item.description}>
-              <span class="tile-top">
-                <span class="name">{item.title}</span>
-                <span class="arrow" aria-hidden="true">→</span>
-              </span>
-              <span class="desc">{item.description}</span>
-              <span class="langs">
-                <span class="lang lang--any">any language</span>
-              </span>
-            </a>
-          </li>
-        ))}
-      </ul>
+      <ul class="tiles" role="list" aria-labelledby="any-language-title" data-any-language-list></ul>
     </div>
 
     <p class="empty" data-directory-empty hidden>
@@ -436,9 +434,9 @@ const migrationFilterData = JSON.stringify(
   <Section tone="ink" pad="md" hairline labelledby="migrating-title">
     <SectionHeading
       eyebrow="Migrating"
-      title="Switching from Langfuse or Laminar?"
+      title="Switching from another observability tool?"
       id="migrating-title"
-      lede="Keep your existing SDK instrumentation and point its OTLP export at cetra. No rewrite needed."
+      lede="Point your OpenTelemetry exporter at cetra or swap in the cetra SDK. Each guide covers what carries over and what changes."
     />
     <div class="migration-grid">
       {migrationItems.map((item) => (
@@ -477,13 +475,13 @@ const migrationFilterData = JSON.stringify(
     </div>
   </Section>
 
-  <ClosingCta />
+  <ClosingCta ref="integrations-bottom" />
 </MarketingLayout>
 
 <style>
   .integrations-hero :global(.section) {
     background:
-      radial-gradient(55% 85% at 78% 12%, rgb(45 212 191 / 0.08), transparent 72%),
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
       var(--band-bg);
   }
   .hero {
@@ -1121,7 +1119,13 @@ const migrationFilterData = JSON.stringify(
     const migrationTiles = Array.from(
       migrationBlock?.querySelectorAll<HTMLElement>("li[data-migration-index]") ?? [],
     );
-    const stripTiles = Array.from(strip.querySelectorAll<HTMLElement>("li[data-index]"));
+    const anyList = strip.querySelector<HTMLElement>("[data-any-language-list]");
+    const tileByIndex = new Map<number, HTMLElement>();
+    for (const entry of groupBlocks) {
+      for (const tile of entry.tiles) {
+        tileByIndex.set(Number(tile.dataset.index), tile);
+      }
+    }
     let group: string | null = null;
     let language = "any";
 
@@ -1133,7 +1137,6 @@ const migrationFilterData = JSON.stringify(
 
       const { matched, anyLanguage } = filterIntegrations(items, { group, language, query });
       const shown = new Set(matched);
-      const shownAny = new Set(anyLanguage);
 
       for (const entry of groupBlocks) {
         let visible = 0;
@@ -1162,7 +1165,14 @@ const migrationFilterData = JSON.stringify(
         migrationBlock.hidden = true;
       }
 
-      for (const tile of stripTiles) tile.hidden = !shownAny.has(Number(tile.dataset.index));
+      anyList?.replaceChildren();
+      for (const idx of anyLanguage) {
+        const src = tileByIndex.get(idx);
+        if (!src) continue;
+        const clone = src.cloneNode(true) as HTMLElement;
+        clone.hidden = false;
+        anyList?.append(clone);
+      }
       strip.hidden = anyLanguage.length === 0;
       if (anyCount) anyCount.textContent = String(anyLanguage.length);
 

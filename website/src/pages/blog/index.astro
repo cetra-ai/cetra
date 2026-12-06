@@ -1,0 +1,180 @@
+---
+import Section from "../../marketing/components/Section.astro";
+import SectionHeading from "../../marketing/components/SectionHeading.astro";
+import { loadBlogPosts } from "../../marketing/data/blog.mjs";
+import { formatDate } from "../../marketing/data/compare.mjs";
+import ClosingCta from "../../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+
+const posts = loadBlogPosts();
+
+const description =
+  "Engineering deep-dives, reproducible LLM observability benchmarks, OpenTelemetry guides and coding-agent cost tracking from the cetra team.";
+
+const jsonLd = [
+  webPageSchema({ name: "Blog · cetra", description, path: "/blog/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Blog", path: "/blog/" },
+  ]),
+];
+---
+
+<MarketingLayout
+  title="Blog"
+  description={description}
+  route="/blog/"
+  ogImage="/og/blog.png"
+  ogAlt="Engineering notes from cetra: reproducible benchmarks, Rust columnar storage, coding-agent spend and OpenTelemetry."
+  jsonLd={jsonLd}
+>
+  <Section tone="ink" pad="md" labelledby="blog-title">
+    <SectionHeading
+      level={1}
+      eyebrow="Engineering blog"
+      title="Engineering blog."
+      id="blog-title"
+      lede="Reproducible benchmarks, Rust columnar storage internals, coding-agent cost tracking and OpenTelemetry guides from the cetra team."
+    />
+    <div class="hero-meta">
+      <a class="rss-link" href="/rss.xml">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M4 11a9 9 0 0 1 9 9" />
+          <path d="M4 4a16 16 0 0 1 16 16" />
+          <circle cx="5" cy="19" r="1" />
+        </svg>
+        RSS feed
+      </a>
+    </div>
+  </Section>
+
+  <Section tone="raised" divider labelledby="blog-list-title">
+    <h2 id="blog-list-title" class="visually-hidden">All articles</h2>
+    <div class="blog-grid">
+      {
+        posts.map((post) => (
+          <article class="post-card">
+            <div class="post-meta">
+              <span class="category-pill">{post.category}</span>
+              <time datetime={post.date}>{formatDate(post.date)}</time>
+              <span aria-hidden="true">·</span>
+              <span>{post.readingMinutes} min read</span>
+            </div>
+            <h3>
+              <a href={`/blog/${post.slug}/`}>{post.title}</a>
+            </h3>
+            <p class="post-desc">{post.description}</p>
+            <span class="post-read" aria-hidden="true">
+              Read article →
+            </span>
+          </article>
+        ))
+      }
+    </div>
+  </Section>
+
+  <ClosingCta ref="blog-index-bottom" />
+</MarketingLayout>
+
+<style>
+  .hero-meta {
+    margin-top: var(--space-5);
+  }
+  .rss-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    text-decoration: none;
+    padding: 0.35rem 0.75rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 10%, transparent);
+    transition: border-color 0.15s ease, background-color 0.15s ease;
+  }
+  .rss-link:hover {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+  }
+  .blog-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+  }
+  @media (max-width: 780px) {
+    .blog-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .post-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    transition: border-color 0.15s ease;
+  }
+  .post-card:hover {
+    border-color: var(--line-strong);
+  }
+  .post-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .category-pill {
+    color: var(--accent);
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+  }
+  .post-card h3 {
+    font-size: var(--text-xl);
+    line-height: var(--leading-snug);
+    margin-top: var(--space-4);
+  }
+  .post-card h3 a {
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .post-card:hover h3 a {
+    color: var(--accent);
+  }
+  .post-card h3 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .post-card:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+  .post-card h3 a:focus-visible {
+    outline: none;
+  }
+  .post-desc {
+    color: var(--fg-muted);
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
+    line-height: var(--leading-body);
+  }
+  .post-read {
+    margin-top: auto;
+    padding-top: var(--space-4);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+  }
+</style>
