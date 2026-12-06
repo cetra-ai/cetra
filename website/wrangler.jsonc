@@ -1,5 +1,5 @@
-// The docs site as a Worker with static assets (D-W-3). Its script answers only /mcp, the docs
-// MCP server (D-AO-13); every other path is a static asset from `dist/`.
+// The docs site as a Worker with static assets (D-W-3). Its script answers only /mcp and
+// /api/contact (D-AO-13, Design D3); every other path is a static asset from `dist/`.
 // `just docs-deploy main` deploys production; `just docs-deploy pr-<number>` deploys a Preview.
 {
   "$schema": "./node_modules/wrangler/config-schema.json",
@@ -9,12 +9,31 @@
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",
-    // Only /mcp reaches the script; the rest is served from `dist/` without it.
-    "run_worker_first": ["/mcp"],
+    // Only /mcp and /api/contact reach the script; the rest is served from `dist/` without it.
+    "run_worker_first": ["/mcp", "/api/contact"],
     // Astro writes `dist/404.html`; Starlight's pages end in a slash (trailingSlash: "always").
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
+  "vars": {
+    "TURNSTILE_HOSTNAMES": "cetra.sh"
+  },
+  "send_email": [
+    {
+      "name": "CONTACT_MAIL",
+      "destination_address": "hello@cetra.sh"
+    }
+  ],
+  "ratelimits": [
+    {
+      "name": "CONTACT_RATE_LIMIT",
+      "namespace_id": "1001",
+      "simple": {
+        "limit": 5,
+        "period": 60
+      }
+    }
+  ],
   // Nothing is logged (D-AO-13), whatever the dashboard's default is.
   "observability": { "enabled": false },
   // Production is served on the attached cetra.sh custom domain only (workers_dev disabled to avoid duplicate-host indexing); PR previews keep preview_urls.
