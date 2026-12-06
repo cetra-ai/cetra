@@ -1,0 +1,18 @@
+{
+  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",
+  "featuredProducts": ["cetra", "langfuse", "opik", "phoenix"],
+  "products": [
+    { "id": "cetra", "name": "cetra", "defaultVersion": "main (release build)", "setup": "1 process, no containers", "color": "#2dd4bf" },
+    { "id": "langfuse", "name": "Langfuse", "defaultVersion": "4.86", "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO", "color": "#f59e0b" },
+    { "id": "opik", "name": "Opik", "defaultVersion": "2.4.7", "setup": "8 containers: Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO, ZooKeeper", "color": "#38bdf8" },
+    { "id": "phoenix", "name": "Phoenix", "defaultVersion": "22.0.1", "setup": "2 containers: Phoenix, Postgres 17", "color": "#fb7185" },
+    { "id": "laminar", "name": "Laminar", "defaultVersion": "latest images of 2026-11-28 (app server sha256:d2457055)", "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey", "color": "#a78bfa" },
+    { "id": "langwatch", "name": "LangWatch", "defaultVersion": "latest images of 2026-12-06 (app sha256:b1663395)", "setup": "7 containers: app, workers, Go NLP, LangEvals, ClickHouse, Postgres 16, Redis", "color": "#fde047" },
+    { "id": "mlflow", "name": "MLflow", "defaultVersion": "3.18.0", "setup": "2 containers: MLflow (4 workers), Postgres 17", "color": "#fb923c" },
+    { "id": "helicone", "name": "Helicone", "defaultVersion": "latest images of 2026-12-06 (jawn sha256:0becc2ff)", "setup": "7 containers: Jawn API, web, ClickHouse, Postgres 17, MinIO, Redis, Mailhog", "color": "#f472b6" }
+  ],
+  "exclusions": [
+    { "name": "Braintrust", "reason": "Closed-source SaaS with proprietary Brainstore and a vendor-hosted control plane." },
+    { "name": "LangSmith", "reason": "Closed-source SaaS; self-hosted deployment requires an enterprise license key." }
+  ]
+}
