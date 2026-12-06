@@ -27,7 +27,7 @@ const PREVIEW_TABS = [
     tab: "Experiment diff",
     label: "invoice-pipeline · Compare experiments (changed rows only)",
     caption:
-      "Diff baseline vs. candidate runs side by side across accuracy, latency and cost—filtering to regressions in one click.",
+      "Diff baseline vs. candidate runs side by side across accuracy, latency and cost, filtering to regressions in one click.",
     path: SHOWCASE_EMBED_ROUTES.evaluate.path,
     alt: "cetra experiment comparison showing side-by-side score diffs and changed rows between two invoice extraction runs.",
   },
@@ -36,7 +36,7 @@ const PREVIEW_TABS = [
     tab: "Issue clustering",
     label: "support-bot · Issue: Answer contradicts its sources",
     caption:
-      "Cluster failing spans, bad judge scores and negative feedback into triaged issues—and export up to 100 examples straight into a dataset.",
+      "Cluster failing spans, bad judge scores and negative feedback into triaged issues, and export up to 100 examples straight into a dataset.",
     path: SHOWCASE_EMBED_ROUTES.issues.path,
     alt: "cetra issue detail clustering traces where the support bot answer contradicts its retrieved sources.",
   },
@@ -58,7 +58,7 @@ const previewPosterMap: Record<string, { src: string; alt: string }> = {
 };
 
 const PAIN_POINTS = [
-  "Prompt and model upgrades ship on gut feel—silent regressions only surface when customers complain.",
+  "Prompt and model upgrades ship on gut feel. Silent regressions only surface when customers complain.",
   "Uncapped LLM-as-a-judge loops burn through model budgets during traffic spikes with zero circuit breaker.",
   "Production failures sit trapped in logs while teams copy-paste test cases into spreadsheets by hand.",
   "Online rules, clustering and alerts are locked behind commercial enterprise licences on other self-hosted tools.",
@@ -68,7 +68,7 @@ const CETRA_OUTCOMES = [
   "Online rules score live traffic with deterministic sampling and hard daily or monthly budget_usd caps.",
   "Six in-process checks (json_schema, regex, levenshtein, contains, exact_match, json_valid) run at zero LLM cost.",
   "Export up to 100 occurrence traces from any triaged Issue straight into an immutable dataset version.",
-  "Fail CI builds automatically with result.assert_min() in Python or result.assertMin() in TypeScript—100% MIT self-hosted.",
+  "Fail CI builds automatically with result.assert_min() in Python or result.assertMin() in TypeScript, 100% MIT self-hosted.",
 ] as const;
 
 const CI_TABS = [
@@ -118,7 +118,7 @@ const FAQS = [
   {
     question: "How do online rules prevent runaway LLM judge spend?",
     answerText:
-      "Every online rule supports deterministic trace/span sampling (0–100%), Filter DSL targeting and an optional daily or monthly budget_usd cap. When spend reaches the cap, the rule pauses automatically and resumes on the next UTC day or month rollover—and internal cetra-eval, cetra-playground and cetra-assistant traces are always excluded.",
+      "Every online rule supports deterministic trace/span sampling (0–100%), Filter DSL targeting and an optional daily or monthly budget_usd cap. When spend reaches the cap, the rule pauses automatically and resumes on the next UTC day or month rollover. Internal cetra-eval, cetra-playground and cetra-assistant traces are always excluded.",
   },
   {
     question: "Can we run automated checks without calling an LLM judge?",
@@ -166,7 +166,7 @@ const jsonLd = [
         </h1>
         <p class="hero-lede">
           Connect budgeted online judges, automatic issue clustering and human annotation queues
-          directly to versioned prompts and SDK <code>evaluate()</code> CI gates—in one MIT Rust
+          directly to versioned prompts and SDK <code>evaluate()</code> CI gates in one MIT Rust
           binary or cetra Cloud.
         </p>
         <div class="actions hero-actions">
@@ -346,7 +346,7 @@ const jsonLd = [
       <Card title="Arize Phoenix" href="/compare/phoenix/">
         <p>
           Dataset evaluators run in Phoenix, while continuous online evaluation and monitors are
-          documented under Arize AX—a separate commercial product—and self-hosted Phoenix uses
+          documented under Arize AX (a separate commercial product), and self-hosted Phoenix uses
           Elastic License 2.0.
         </p>
       </Card>

@@ -7,7 +7,7 @@ import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import mediaAudio from "../../../../assets/screenshots/media-audio.png";
 
-cetra automatically extracts base64 images, audio clips, PDFs, and binary values at ingest, deduplicates each blob per project by SHA-256, replaces the inline data with a `media://<sha256>` reference, and renders it in the trace view — no extra SDK calls required.
+cetra automatically extracts base64 images, audio clips, PDFs, and binary values at ingest, deduplicates each blob per project by SHA-256, replaces the inline data with a `media://<sha256>` reference, and renders it in the trace view with no extra SDK calls required.
 
 Media extraction runs **before** attribute truncation, so large images, audio clips, and PDFs do not trigger the 8 MiB text truncation limit.
 
@@ -42,5 +42,5 @@ External `http://` and `https://` image/file URLs are kept verbatim and **never 
 
 ## Next steps
 
-- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/) — disable content capture or redact payloads before export.
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — inspect multimodal spans in the Chat and Input / Output tabs.
+- [Privacy, masking & sampling](/docs/tracing/privacy-and-sampling/): disable content capture or redact payloads before export.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): inspect multimodal spans in the Chat and Input / Output tabs.

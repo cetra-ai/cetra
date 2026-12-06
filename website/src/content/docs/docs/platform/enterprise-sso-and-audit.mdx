@@ -50,7 +50,7 @@ Configure SCIM as an org **Owner** at **Org Settings → Provisioning** (require
 
 ## Audit log and SIEM streaming
 
-cetra records all security, config, deletion, SQL, export, and MCP events. Audit records store IDs, IP, and User-Agent only — **never** prompts, completions, emails, secrets, or raw SQL (SQL/MCP queries log only a SHA-256 hash).
+cetra records all security, config, deletion, SQL, export, and MCP events. Audit records store IDs, IP, and User-Agent only, **never** prompts, completions, emails, secrets, or raw SQL (SQL/MCP queries log only a SHA-256 hash).
 
 <Screenshot
   src={platformAuditLog}
@@ -62,10 +62,10 @@ cetra records all security, config, deletion, SQL, export, and MCP events. Audit
 - **SIEM streaming:** org Owners can configure an **HTTPS** webhook destination receiving `application/x-ndjson` batches every 10 s (up to 500 records / 1 MiB) signed with `X-Cetra-Signature: t=<unix_seconds>,v1=<hex_hmac_sha256>` and `X-Cetra-Delivery`.
 
 <Aside>
-  If an enterprise licence expires past its grace period, security never weakens — existing SSO enforcement, role overrides, and SCIM deactivations keep working while new enterprise writes and audit reads lock until renewed.
+  If an enterprise licence expires past its grace period, security never weakens: existing SSO enforcement, role overrides, and SCIM deactivations keep working while new enterprise writes and audit reads lock until renewed.
 </Aside>
 
 ## Next steps
 
-- [Plans & licence](/docs/platform/plans-and-licence/) — Cloud plans and self-hosted licence features.
-- [Organizations, roles & credentials](/docs/platform/organizations-and-access/) — RBAC matrix and credentials.
+- [Plans & licence](/docs/platform/plans-and-licence/): Cloud plans and self-hosted licence features.
+- [Organizations, roles & credentials](/docs/platform/organizations-and-access/): RBAC matrix and credentials.

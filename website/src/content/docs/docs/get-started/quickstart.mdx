@@ -7,7 +7,7 @@ import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 import quickstartTrace from "../../../../assets/screenshots/quickstart-trace.png";
 
-Send your first traced LLM call to cetra — either automatically with your coding agent or manually with the Python or TypeScript SDK.
+Send your first traced LLM call to cetra, either automatically with your coding agent or manually with the Python or TypeScript SDK.
 
 ## Set up cetra
 
@@ -89,7 +89,7 @@ You approve the sign-in in your browser; the agent does the rest. The prompt hol
 </details>
 
 <Aside>
-  **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, backups — see the [CLI reference](/docs/reference/cli/)).
+  **Two CLIs, two jobs:** `npx @cetra-ai/cli` is the Node.js helper for repo setup (`init`), authentication (`login`), and SQL checks (`query`). The `cetra` binary is the Rust server itself (`cetra serve`, admin commands, and backups; see the [CLI reference](/docs/reference/cli/)).
 </Aside>
 
   </TabItem>
@@ -214,7 +214,7 @@ await flush();
   </TabItem>
   <TabItem label="No LLM API key">
 
-Want to test the pipeline without calling an external model provider? Record a nested tool span and a manual LLM span locally — cetra still renders the span tree, chat messages, token counts, and computed cost:
+Want to test the pipeline without calling an external model provider? Record a nested tool span and a manual LLM span locally, and cetra still renders the span tree, chat messages, token counts, and computed cost:
 
 **Python** (`pip install cetra-sdk`):
 
@@ -308,11 +308,11 @@ The four most common causes in a first run:
 - **Short-lived script exited early:** SDKs batch spans in the background. Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before a CLI script or serverless handler terminates.
 - **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL` is set to your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
 - **Key mismatch or disabled flag:** Verify `CETRA_API_KEY` starts with `sk-cetra-`, belongs to the project open in the UI, and `CETRA_ENABLED` is not `false`.
-- **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`) — cetra logs the reason whenever it refuses an OTLP request.
+- **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`). cetra logs the reason whenever it refuses an OTLP request.
 
 ## Next steps
 
-- [Instrument your app](/docs/get-started/instrument/) — choose between auto-instrumentation, decorators, manual spans, streaming, and plain OpenTelemetry.
-- [Navigating the UI](/docs/get-started/ui/) — orient yourself in the workspace, command palette, and keyboard shortcuts.
-- [Data model](/docs/concepts/data-model/) — learn how spans, traces, sessions, users, and scores fit together.
-- [Integrations](/docs/integrations/) — connect Anthropic, Vercel AI SDK, LangChain, CrewAI, Pydantic AI, and more.
+- [Instrument your app](/docs/get-started/instrument/): choose between auto-instrumentation, decorators, manual spans, streaming, and plain OpenTelemetry.
+- [Navigating the UI](/docs/get-started/ui/): orient yourself in the workspace, command palette, and keyboard shortcuts.
+- [Data model](/docs/concepts/data-model/): learn how spans, traces, sessions, users, and scores fit together.
+- [Integrations](/docs/integrations/): connect Anthropic, Vercel AI SDK, LangChain, CrewAI, Pydantic AI, and more.

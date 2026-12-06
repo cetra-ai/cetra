@@ -6,7 +6,7 @@ description: How a span travels from OTLP ingestion through the WAL, live memory
 import architecture from "../../../../assets/diagrams/architecture.svg?raw";
 import Diagram from "../../../../components/Diagram.astro";
 
-cetra runs as **one binary on one data directory** — OTLP ingestion, WAL, columnar storage, SQL query engine, online evaluation, alerts, UI, and MCP all live inside a single Rust process with no external ClickHouse, Postgres, or Redis.
+cetra runs as **one binary on one data directory**. OTLP ingestion, WAL, columnar storage, SQL query engine, online evaluation, alerts, UI, and MCP all live inside a single Rust process with no external ClickHouse, Postgres, or Redis.
 
 <Diagram
   svg={architecture}
@@ -17,7 +17,7 @@ cetra runs as **one binary on one data directory** — OTLP ingestion, WAL, colu
 ## Path of a span
 
 1. **Ingest & normalize:** OTLP/HTTP (`:8080` / `:4318`) or OTLP/gRPC (`:4317`) authenticates the key, normalizes LLM semantic conventions, extracts inline binary media to `media://<sha256>` (written before the WAL), truncates oversized strings, and computes USD cost.
-2. **WAL & live memory:** accepted batches `fdatasync` to the write-ahead log (under default `storage.wal.sync = "always"`) and enter the in-memory memtable **before** returning `200 OK` — so spans are durable and queryable immediately with zero indexing lag.
+2. **WAL & live memory:** accepted batches `fdatasync` to the write-ahead log (under default `storage.wal.sync = "always"`) and enter the in-memory memtable **before** returning `200 OK`, so spans are durable and queryable immediately with zero indexing lag.
 3. **Flush & compaction:** background tasks flush memtables into compact columnar files on local disk (`<data_dir>/objects/`) or S3, register them in `catalog.db`, compact small files, and reclaim old WAL segments.
 4. **Unified queries:** `cetra-query` scans live memory and flushed columnar files together for every UI filter, dashboard, SQL query, CLI query, alert, and MCP call. Application metadata (orgs, users, keys, prompts, datasets, rules, audit logs) lives in `meta.db` (SQLite).
 

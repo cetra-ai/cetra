@@ -32,14 +32,14 @@ await flush();
 ```
 
 - **Kind:** Defaults to `"chain"`. Valid values are `llm`, `embedding`, `tool`, `agent`, `chain`, `retriever`, `reranker`, `guardrail`, `evaluator`, and `span`. An invalid kind throws `TypeError` at wrap time.
-- **Input:** Zero arguments record no input; one argument records that value; multiple arguments record a JSON array. Destructured defaults are invisible to `observe` — pass fields explicitly if you want them recorded. Set `captureInput: false` to omit input.
+- **Input:** Zero arguments record no input; one argument records that value; multiple arguments record a JSON array. Destructured defaults are invisible to `observe`, so pass fields explicitly if you want them recorded. Set `captureInput: false` to omit input.
 - **Output:** Records the return value (or resolved Promise value). Returning `undefined` records no output; return `null` to record JSON `null`. Set `captureOutput: false` to omit output.
 - **Generators:** Detected at wrap time. The span starts on the first `next()`. Output is the concatenation of yielded items if every item is a string, otherwise the JSON array (or `reduceOutput(items)` when provided). An early `return()` ends the span with status `ok`. A normal function that *returns* a generator object is traced as a plain call without consuming the generator.
 - **Errors:** Thrown errors record an `exception` event, set span status to `error`, and re-throw unchanged.
 
 ## Manual spans and `withLlmSpan`
 
-`withSpan(name, options?, fn)` runs `fn(span)` inside a span without capturing its return value — call `span.setInput`, `span.setOutput`, and `span.setMetadata` on the `SpanHandle` instead.
+`withSpan(name, options?, fn)` runs `fn(span)` inside a span without capturing its return value. Call `span.setInput`, `span.setOutput`, and `span.setMetadata` on the `SpanHandle` instead.
 
 ```ts
 import { withSpan } from "@cetra-ai/sdk";

@@ -36,7 +36,7 @@ Sent once every 24 hours to `https://telemetry.cetra.sh/v1/heartbeat` (fails sil
 
 ### Opt-in crash reports
 
-Enable sanitized crash reports with `CETRA_TELEMETRY__CRASH_REPORTS=true` to send panics and internal `ERROR` events to `https://telemetry.cetra.sh/v1/crash` (max 20/hour). Sends only `instance_id`, version/target, sanitized source locations, field names (never messages or values), and demangled backtrace symbols — never log/panic messages, paths, env vars, or config.
+Enable sanitized crash reports with `CETRA_TELEMETRY__CRASH_REPORTS=true` to send panics and internal `ERROR` events to `https://telemetry.cetra.sh/v1/crash` (max 20/hour). Sends only `instance_id`, version/target, sanitized source locations, field names (never messages or values), and demangled backtrace symbols, never log/panic messages, paths, env vars, or config.
 
 <Aside>
   **Operator PostHog analytics:** optionally send UI analytics to your *own* PostHog instance via `CETRA_ANALYTICS__POSTHOG_HOST` and `CETRA_ANALYTICS__POSTHOG_KEY` (off by default, respects `DNT`/`Sec-GPC`, never sends data to `cetra.sh`).
@@ -44,5 +44,5 @@ Enable sanitized crash reports with `CETRA_TELEMETRY__CRASH_REPORTS=true` to sen
 
 ## Next steps
 
-- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/) — vulnerability disclosure (`security@cetra.sh`) and `cetra debug-bundle`.
-- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/) — OIDC/SAML SSO and SIEM streaming.
+- [Troubleshooting & support](/docs/platform/troubleshooting-and-support/): vulnerability disclosure (`security@cetra.sh`) and `cetra debug-bundle`.
+- [Enterprise SSO, SCIM & audit log](/docs/platform/enterprise-sso-and-audit/): OIDC/SAML SSO and SIEM streaming.

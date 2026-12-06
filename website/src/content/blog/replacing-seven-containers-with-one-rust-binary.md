@@ -9,7 +9,7 @@ ogTagline: "WAL to memtable to .cetra + .ctpk content-addressed packs, indexed f
 
 Self-hosting a modern LLM observability platform usually means running a miniature distributed system. In our [1M-span benchmark](/blog/1m-span-llm-observability-benchmark/) ([methodology and raw results](/benchmarks/)), Langfuse requires **7 containers** (web, worker, AI gateway, ClickHouse, PostgreSQL, Redis, MinIO), consuming `2.9 GiB` of RAM at idle and `10.7 GiB` on disk for 1 million spans. Laminar also requires **7 containers** (frontend, app server, ClickHouse, PostgreSQL, Quickwit, RabbitMQ, Valkey), settling at `24.0 GiB` on disk and `49.5 s` to restart with 1 million spans loaded.
 
-`cetra` runs the entire platform—OTLP ingestion, normalization, write-ahead log, columnar storage, vectorized SQL engine, online evaluators, alert workers, web UI, and MCP server—inside **one Rust process on one data directory**. At cold start it uses `86.7 MiB` of RAM, settles 1 million spans into `870 MiB` on disk, and restarts in `0.5 s`.
+`cetra` runs the entire platform (OTLP ingestion, normalization, write-ahead log, columnar storage, vectorized SQL engine, online evaluators, alert workers, web UI, and MCP server) inside **one Rust process on one data directory**. At cold start it uses `86.7 MiB` of RAM, settles 1 million spans into `870 MiB` on disk, and restarts in `0.5 s`.
 
 Here is how the storage and query engine works, why getting there meant building a custom columnar layout instead of wrapping SQLite or Parquet, how we test it against power loss and S3 faults, and where the single-binary model draws the line.
 
@@ -21,7 +21,7 @@ An observability store has to serve three conflicting access patterns at once:
 2. **Narrow analytical scans.** Dashboards and SQL aggregations (`sum(cost_total)`, `approx_percentile_cont(duration_ms, 0.95)`, group by `model`) touch a handful of numeric and dictionary-encoded columns across millions of spans.
 3. **Full-text search over huge, repetitive JSON payloads.** A single agentic trace often repeats the same `10 KiB` system prompt, `20` tool definitions, and growing conversation prefix across `30` turns, bloating both disk footprint and inverted indexes unless payloads are deduplicated.
 
-Row stores like PostgreSQL choke on full-text search without specialized indexes and bloat rapidly on multi-kilobyte JSON columns. Conversely, gluing ClickHouse, Quickwit, RabbitMQ, Redis, and MinIO together solves each piece with a separate daemon—adding serialization hops, eventual-consistency visibility lag, and gigabytes of baseline memory.
+Row stores like PostgreSQL choke on full-text search without specialized indexes and bloat rapidly on multi-kilobyte JSON columns. Conversely, gluing ClickHouse, Quickwit, RabbitMQ, Redis, and MinIO together solves each piece with a separate daemon, adding serialization hops, eventual-consistency visibility lag, and gigabytes of baseline memory.
 
 ## Ingest, WAL, and zero-lag live memory
 
@@ -57,8 +57,8 @@ The native `.cetra` + `.ctpk` split solves the conflicting demands of LLM traces
 - **PAX row groups and mini-block zone maps (`.cetra`):** Columns are grouped into contiguous hot (`Core`) and wide (`WideRow`) locality groups inside row groups (target `131,072` rows or `64 MiB`), subdivided into `8,192`-row mini-blocks with per-mini-block min/max zone maps and CRC-32C checksums on every frame.
 - **Hot Tail + 1-GET cold opens:** Schema metadata, row-group directories, shredded-map metadata, file-level dictionaries (`status`, `model`, `span_kind`, `provider`), and 8-lane SIMD Split-Block Bloom Filters (on `trace_id`, `session_id`, and `user_id`) live in one LZ4-compressed tail. On S3, a cold file opens in a single ranged GET (`192 KiB` default tail hint) without an extra `HEAD` round-trip.
 - **Map shredding:** Frequent keys (up to `64` keys per map) in `metadata`, `attributes`, and `resource_attributes` are shredded during L1 compaction into typed sub-columns with presence bitmaps, so filtering on `metadata['repository']` or `metadata['customer']` avoids scanning cold JSON maps.
-- **BLAKE3-128 content-addressed payload packs (`.ctpk`):** Standard row-group compression struggles with agentic traces because the same `10 KiB` system prompt and tool definitions repeat across non-adjacent spans and separate row groups. During L1 compaction, external payloads are split via structural JSON and FastCDC chunking, deduplicated by **BLAKE3-128** hash, and packed into `16 KiB`-capped Zstd frames with auto-trained Zstd dictionaries. Repeated instructions, tool schemas, and multi-turn prefixes are stored once per pack instead of once per span—the primary reason 1M spans settle into `864.3 MiB` of columnar objects versus `10.7 GiB` on Langfuse and `24.0 GiB` on Laminar.
-- **Lazy bucketed UTF-8 byte-trigram indexes with chunk-edge postings (`.ctpk`):** Rather than running an external Quickwit cluster or tokenizing only whitespace-delimited English words, each `.ctpk` pack builds a lazy bucketed UTF-8 byte-trigram posting index over deduplicated chunks—plus explicit chunk-boundary edge postings so a search term split across two adjacent FastCDC chunks is never missed. Queries fetch only the trigram buckets matching the search string, enabling exact ASCII and unspaced CJK `ILIKE` substring search (`13.5 ms` for `"machine learning"`, `52.0 ms` for `"人工智能"`, and `6.4 ms` to prove a miss across 1M spans).
+- **BLAKE3-128 content-addressed payload packs (`.ctpk`):** Standard row-group compression struggles with agentic traces because the same `10 KiB` system prompt and tool definitions repeat across non-adjacent spans and separate row groups. During L1 compaction, external payloads are split via structural JSON and FastCDC chunking, deduplicated by **BLAKE3-128** hash, and packed into `16 KiB`-capped Zstd frames with auto-trained Zstd dictionaries. Repeated instructions, tool schemas, and multi-turn prefixes are stored once per pack instead of once per span, which is the primary reason 1M spans settle into `864.3 MiB` of columnar objects versus `10.7 GiB` on Langfuse and `24.0 GiB` on Laminar.
+- **Lazy bucketed UTF-8 byte-trigram indexes with chunk-edge postings (`.ctpk`):** Rather than running an external Quickwit cluster or tokenizing only whitespace-delimited English words, each `.ctpk` pack builds a lazy bucketed UTF-8 byte-trigram posting index over deduplicated chunks, plus explicit chunk-boundary edge postings so a search term split across two adjacent FastCDC chunks is never missed. Queries fetch only the trigram buckets matching the search string, enabling exact ASCII and unspaced CJK `ILIKE` substring search (`13.5 ms` for `"machine learning"`, `52.0 ms` for `"人工智能"`, and `6.4 ms` to prove a miss across 1M spans).
 
 ## Two sort orders, derived `traces`, and GDPR rewrites
 
@@ -81,7 +81,7 @@ Everything in `<data_dir>` stays self-contained:
 | `catalog.db` | Storage catalog (`synchronous=FULL`, SQLite WAL): `data_files`, `file_sources`, `staged_objects`, `table_state` (`flushed_seq`), `deletions`, `retention_watermarks` |
 | `meta.db` | Server metadata (SQLite): organizations, users, API keys, prompt versions, datasets, evaluators, alert rules |
 
-On top of this sits `cetra-query`, a pure-Rust vectorized SQL and Filter DSL engine. Every read clones one atomic read snapshot and scans live memtables and flushed `.cetra`/`.ctpk` files together—so rows are never read twice or missed during a flush. Memory per query is bounded by a two-level admission controller (`storage.query.max_memory`, default `2 GiB`), spilling `CBM1` frames to `tmp/query/` if a sort or hash aggregation exceeds RAM.
+On top of this sits `cetra-query`, a pure-Rust vectorized SQL and Filter DSL engine. Every read clones one atomic read snapshot and scans live memtables and flushed `.cetra`/`.ctpk` files together, so rows are never read twice or missed during a flush. Memory per query is bounded by a two-level admission controller (`storage.query.max_memory`, default `2 GiB`), spilling `CBM1` frames to `tmp/query/` if a sort or hash aggregation exceeds RAM.
 
 ## Testing a custom storage engine for crashes and S3 faults
 
@@ -89,19 +89,19 @@ Writing a custom WAL and columnar format carries an obvious skepticism tax: how 
 
 Rather than relying only on happy-path unit tests, `crates/storage` and `crates/format` run four adversarial harnesses:
 
-- **LazyFS crash-consistency tests:** Runs real ingest and crash-recovery children on a FUSE-backed LazyFS mount that drops unsynced page-cache writes on simulated crashes—catching missing `fsync`/`fdatasync` calls on both data files and parent directories.
+- **LazyFS crash-consistency tests:** Runs real ingest and crash-recovery children on a FUSE-backed LazyFS mount that drops unsynced page-cache writes on simulated crashes, catching missing `fsync`/`fdatasync` calls on both data files and parent directories.
 - **Property-based model tests (local and S3):** Executes randomized sequences of ingest, flush, compaction, deletion, restart, and concurrent queries against both the real storage engine and a simple in-memory reference model, asserting identical query results after every operation and crash point.
 - **S3 fault injection and Toxiproxy chaos tests:** Injects timeouts, mid-stream TCP resets, and partial-upload failures in front of an S3-compatible server to verify atomic catalog registration, orphan staging cleanup, and read-cache integrity.
 - **Continuous fuzzing (`cargo-fuzz`):** Fuzzes WAL framing, `.cetra`/`.ctpk` decoders, OTLP normalization, and SQL/Filter DSL parsing; every regression input is committed and replayed on stable in CI.
 
 ## Trade-offs and where one binary stops
 
-A single-writer binary is not magic—it makes deliberate trade-offs that you should weigh honestly:
+A single-writer binary is not magic. It makes deliberate trade-offs that you should weigh honestly:
 
-- **Single writer per data directory:** The `LOCK` file enforces one writer process per `cetra` instance. High availability means fast crash recovery (`0.5 s` restart on 1M spans) and S3-backed object storage—not multi-master active-active writes across nodes.
+- **Single writer per data directory:** The `LOCK` file enforces one writer process per `cetra` instance. High availability means fast crash recovery (`0.5 s` restart on 1M spans) and S3-backed object storage, not multi-master active-active writes across nodes.
 - **Vertical scaling first:** One 6-core machine sustains `40,281 spans/s` (~3.4 billion spans/day) with `16.7 ms` live visibility, and pointing `storage.object_store` at S3 decouples cold retention from local SSD size. That covers the overwhelming majority of teams without distributed-systems ops overhead.
 - **When you actually need a cluster:** If you require cross-region active-active write ingestion, multi-node horizontal write sharding above single-host CPU/network limits, or petabyte-scale multi-tenant warehouse federation, a distributed columnar cluster is the right architecture.
 
-> **The design bet:** 95% of teams shipping AI products do not have a petabyte distributed-systems problem—they have a 10–10,000 spans/s observability problem that shouldn't require babysitting ClickHouse, ZooKeeper, Redis, RabbitMQ, and Quickwit.
+> **The design bet:** 95% of teams shipping AI products do not have a petabyte distributed-systems problem. They have a 10–10,000 spans/s observability problem that shouldn't require babysitting ClickHouse, ZooKeeper, Redis, RabbitMQ, and Quickwit.
 
 You can deploy the binary on a single Linux or macOS host, or point `storage.object_store` at an S3-compatible bucket when you want durable object storage off-box. Explore the [self-hosting guide](/self-hosting/) or run the [SQL analytics](/docs/tracing/sql-analytics/) engine on your own traces to see the layout in action.

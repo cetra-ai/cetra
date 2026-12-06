@@ -46,7 +46,7 @@ cetra.init(api_key="sk-cetra-test", mask=redact)
 
 At export time, JSON object/array strings under payload keys (see [Span attributes](https://cetra.sh/docs/reference/attributes/)) are decoded, passed to `mask`, and re-serialized; non-string values under payload keys are removed. Masking fails closed: if `mask` raises, the value becomes `[cetra: mask failed]`, and a batch that cannot be rewritten is dropped rather than exported unmasked.
 
-`capture_content=False` omits all payloads on `cetra` spans, strips payload keys from instrumentor spans, and configures OpenInference instrumentors with their hide-inputs/hide-outputs options — while keeping models, parameters, token counts, and costs.
+`capture_content=False` omits all payloads on `cetra` spans, strips payload keys from instrumentor spans, and configures OpenInference instrumentors with their hide-inputs/hide-outputs options, while keeping models, parameters, token counts, and costs.
 
 ## Serverless
 

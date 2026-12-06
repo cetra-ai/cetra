@@ -8,7 +8,7 @@ Attach `session_id` and `user_id` to group multi-turn conversations into **Sessi
 
 ## Attaching session and user IDs
 
-Wrap each request or turn in `cetra.context()` (Python) or `withContext()` (TypeScript) to stamp `cetra.session.id` and `cetra.user.id` onto every span inside the block — including auto-instrumented LLM calls:
+Wrap each request or turn in `cetra.context()` (Python) or `withContext()` (TypeScript) to stamp `cetra.session.id` and `cetra.user.id` onto every span inside the block, including auto-instrumented LLM calls:
 
 **Python**
 
@@ -92,11 +92,11 @@ Any metadata key prefixed with `user.` is promoted onto the user profile (read f
 
 Open any session to replay its turns chronologically alongside the selected turn's full trace, filter turns by **Failed** / **Scored** / **Uses tools**, or annotate the entire session from the header:
 
-**Users** (`g` then `u`) rolls up traces with a non-null `user_id` into per-user cost, latency, error rate, and scores. `user_id` is also cetra's erasure key — project admins can delete all traces, spans, and scores for a user from the user detail page (**Delete user data…**) or **Settings → Data**.
+**Users** (`g` then `u`) rolls up traces with a non-null `user_id` into per-user cost, latency, error rate, and scores. `user_id` is also cetra's erasure key: project admins can delete all traces, spans, and scores for a user from the user detail page (**Delete user data…**) or **Settings → Data**.
 
 **Note:** Use a stable, opaque account ID (like your database user ID) for `user_id` rather than a mutable email address. Attach display fields via `user.name` / `user.plan`, or omit PII entirely with [Privacy, masking & sampling](https://cetra.sh/docs/tracing/privacy-and-sampling/).
 
 ## Next steps
 
-- [Metadata, tags & releases](https://cetra.sh/docs/tracing/metadata-tags-releases/) — slice traffic by tenant, environment, and release.
-- [SQL analytics](https://cetra.sh/docs/tracing/sql-analytics/) — query the `sessions` and `traces` views for cohort analysis.
+- [Metadata, tags & releases](https://cetra.sh/docs/tracing/metadata-tags-releases/): slice traffic by tenant, environment, and release.
+- [SQL analytics](https://cetra.sh/docs/tracing/sql-analytics/): query the `sessions` and `traces` views for cohort analysis.

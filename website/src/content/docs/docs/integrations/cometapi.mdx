@@ -80,7 +80,7 @@ await client.chat.completions.create({
 
 ## Notes
 
-- CometAPI resells models across providers without built-in pricing — add a [custom model price](/docs/tracing/cost-and-tokens/#custom-model-prices) in **Settings → Models**.
+- CometAPI resells models across providers without built-in pricing. Add a [custom model price](/docs/tracing/cost-and-tokens/#custom-model-prices) in **Settings → Models**.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
 
 ## Next

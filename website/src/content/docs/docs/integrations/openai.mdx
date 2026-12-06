@@ -5,7 +5,7 @@ description: "Trace OpenAI calls with cetra: chat completions, the Responses API
 
 import { Tabs, TabItem } from "@astrojs/starlight/components";
 
-cetra traces OpenAI chat completions, Responses API calls, and embeddings — including messages, tool calls, streaming `TTFT`, cached tokens, and USD cost.
+cetra traces OpenAI chat completions, Responses API calls, and embeddings, including messages, tool calls, streaming `TTFT`, cached tokens, and USD cost.
 
 ## Install
 
@@ -28,7 +28,7 @@ npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
 
 ## Set up
 
-Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then initialize cetra once at startup — all OpenAI calls are traced automatically:
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then initialize cetra once at startup. All OpenAI calls are traced automatically:
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
@@ -84,6 +84,6 @@ Spans nest automatically under your own `@observe` / `span` blocks and inherit t
 
 ## Next
 
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Cost & tokens](/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
-- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Cost & tokens](/docs/tracing/cost-and-tokens/): built-in model prices and custom overrides.
+- [Online evaluation & issues](/docs/evaluation/online-evaluation-and-issues/): score production traces automatically.

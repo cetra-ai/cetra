@@ -31,7 +31,7 @@ const MCP_PRESETS = [
       },
       {
         kind: "agent",
-        text: "refund-agent fails whenever the requested refund exceeds the tier cap—issue_refund returns 422 and the loop retries the exact same payload. I can add a pre-check before the tool call and open a fix.",
+        text: "refund-agent fails whenever the requested refund exceeds the tier cap: issue_refund returns 422 and the loop retries the exact same payload. I can add a pre-check before the tool call and open a fix.",
       },
     ],
   },
@@ -100,7 +100,7 @@ const PAIN_POINTS = [
 const CETRA_OUTCOMES = [
   "Claude Code, Cursor and Codex query live production traces, spans and SQL directly from your IDE terminal.",
   "Strictly read-only Streamable HTTP MCP: 10 read tools, zero write or mutation endpoints.",
-  "PAT-only authentication (pat-cetra-…) scoped to readable projects—API keys and session cookies return 403.",
+  "PAT-only authentication (pat-cetra-…) scoped to readable projects; API keys and session cookies return 403.",
   "60 req/min rate limit plus full audit logging with SHA-256 SQL hashes so raw query literals never leak into audit exports.",
 ] as const;
 
@@ -181,7 +181,7 @@ const FAQS = [
   {
     question: "How are MCP requests authenticated, rate-limited and audited?",
     answerText:
-      "The endpoint accepts Personal Access Tokens (pat-cetra-…) only—project API keys and session cookies return 403. Every call is scoped to projects the user can read, rate-limited to 60 req/min per PAT, and audit-logged (query_sql records only the SHA-256 hash of the SQL query).",
+      "The endpoint accepts Personal Access Tokens (pat-cetra-…) only; project API keys and session cookies return 403. Every call is scoped to projects the user can read, rate-limited to 60 req/min per PAT, and audit-logged (query_sql records only the SHA-256 hash of the SQL query).",
   },
   {
     question: "What is the difference between cetra.sh/mcp and my server's /mcp endpoint?",
@@ -223,7 +223,7 @@ const jsonLd = [
           <span class="hero-accent">debug production traces.</span>
         </h1>
         <p class="hero-lede">
-          Ask your coding agent why production spend spiked or which tool failed—cetra runs
+          Ask your coding agent why production spend spiked or which tool failed. cetra runs
           read-only SQL, pulls the exact failing span and hands your IDE the root cause over
           Streamable HTTP MCP.
         </p>
@@ -305,7 +305,7 @@ const jsonLd = [
   <Section tone="raised" pad="md" divider labelledby="mcp-connect-title">
     <SectionHeading
       eyebrow="Connect in 30 seconds"
-      title="Production telemetry inside your IDE—without write risk."
+      title="Production telemetry inside your IDE, without write risk."
       id="mcp-connect-title"
       lede="Stop pasting truncated JSON logs into chat. Connect Claude Code, Cursor or Codex to your Cloud cell or self-hosted cetra binary with one PAT."
     />
@@ -371,7 +371,7 @@ const jsonLd = [
       eyebrow="10 read-only tools"
       title="Streamable HTTP MCP with PAT auth and SHA-256 SQL auditing."
       id="mcp-tools-title"
-      lede="POST <base_url>/mcp exposes three read-only capabilities scoped strictly to projects your PAT user can view—never mutating prompts, rules or data."
+      lede="POST <base_url>/mcp exposes three read-only capabilities scoped strictly to projects your PAT user can view, never mutating prompts, rules or data."
     />
 
     <div class="group-grid">
@@ -423,7 +423,7 @@ const jsonLd = [
       <Card title="In-app AI Assistant (⌘I)" href="/docs/platform/ai-and-mcp/#in-app-ai-assistant">
         <p>
           Off by default. Org Admins enable it with a BYO organization LLM connection to investigate
-          traces, run SQL and draft filters, dashboards, evaluators and online rules—every change
+          traces, run SQL and draft filters, dashboards, evaluators and online rules. Every change
           requires explicit <strong>Apply</strong> approval.
         </p>
       </Card>

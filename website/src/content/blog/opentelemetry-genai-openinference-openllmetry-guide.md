@@ -7,9 +7,9 @@ author: "cetra team"
 ogTagline: "Attribute mapping, normalizer precedence and zero-rewrite OTLP migration from Langfuse or Laminar."
 ---
 
-Every major LLM framework and observability SDK emits OpenTelemetry spans now, yet almost none of them agree on what goes inside those spans. Unlike HTTP tracing—where `http.request.method` and `http.response.status_code` settled years ago—LLM spans carry nested message arrays, tool schemas, cache token buckets, reasoning counts, and provider cost math.
+Every major LLM framework and observability SDK emits OpenTelemetry spans now, yet almost none of them agree on what goes inside those spans. Unlike HTTP tracing (where `http.request.method` and `http.response.status_code` settled years ago), LLM spans carry nested message arrays, tool schemas, cache token buckets, reasoning counts, and provider cost math.
 
-Leave those conventions unnormalized and a single polyglot trace splits in half: your Python OpenTelemetry GenAI service writes `gen_ai.usage.input_tokens`, your LangChain worker using OpenInference writes `llm.token_count.prompt`, and an older OpenLLMetry workflow writes `gen_ai.prompt.0.content` alongside `traceloop.association.properties.session_id`. Every dashboard and SQL query turns into a pile of `COALESCE` branches—and still gets token totals and costs wrong on edge cases.
+Leave those conventions unnormalized and a single polyglot trace splits in half: your Python OpenTelemetry GenAI service writes `gen_ai.usage.input_tokens`, your LangChain worker using OpenInference writes `llm.token_count.prompt`, and an older OpenLLMetry workflow writes `gen_ai.prompt.0.content` alongside `traceloop.association.properties.session_id`. Every dashboard and SQL query turns into a pile of `COALESCE` branches, and still gets token totals and costs wrong on edge cases.
 
 We built `cetra`'s ingest normalizer (`crates/otel`) against real captured OTLP payloads from more than 80 frameworks and SDKs in `fixtures/otlp/`. Here is what the three major conventions actually put on the wire for the exact same LLM call, which convention to pick for a new service, four normalization traps we hit in real captures, and how to migrate from Langfuse or Laminar over OTLP without rewriting decorators.
 
@@ -47,11 +47,11 @@ OpenTelemetry Python Contrib's GenAI instrumentor encodes messages and tool call
 }
 ```
 
-Compact, self-describing, and cheap on attribute count—about a dozen attributes total. Note that the JSON arrays are serialized as JSON strings on the wire in OTLP.
+Compact, self-describing, and cheap on attribute count: about a dozen attributes total. Note that the JSON arrays are serialized as JSON strings on the wire in OTLP.
 
 ### 2. OpenInference (`openinference-instrumentation-openai`)
 
-Arize's OpenInference convention takes the opposite approach: it flattens every message, content part, tool schema, and tool call into dot-indexed scalar attributes—and also copies the full raw request and response JSON into `input.value` and `output.value`:
+Arize's OpenInference convention takes the opposite approach: it flattens every message, content part, tool schema, and tool call into dot-indexed scalar attributes, and also copies the full raw request and response JSON into `input.value` and `output.value`:
 
 ```json
 {
@@ -126,11 +126,11 @@ Look closely at the subtle differences even in the newer capture: `finish_reason
 
 ## Which convention should you choose today?
 
-If you are choosing instrumentation for a team—not writing a normalizer—here is the honest trade-off:
+If you are choosing instrumentation for a team (not writing a normalizer), here is the honest trade-off:
 
 - **Starting a new service (especially polyglot Python / TypeScript / Java / .NET / Go): choose OpenTelemetry GenAI (`gen_ai.*`).** It is the upstream standard that Pydantic AI, Spring AI, LangChain4j, Microsoft Agent Framework, Strands Agents, and Google's Gen AI SDK are converging on. Its payloads are compact and vendor-neutral. The trade-off is that the spec is still marked `experimental`: minor attribute names are still settling, and you must explicitly opt into span-level message capture (see Trap 3 below).
 - **Heavy Python RAG pipelines (LangChain, LlamaIndex, DSPy, Agno, AWS Bedrock): OpenInference is often more complete today.** Its instrumentors cover retrievers, rerankers, guardrails, and Anthropic cache/thinking tokens cleanly right out of the box, with built-in content redaction controls. The trade-off is attribute bloat (`25–100+` keys per span plus duplicated `input.value`/`output.value` JSON) and tighter coupling to Arize's schema.
-- **Drop-in workflow decorators plus vector database tracing: OpenLLMetry.** If you want `@workflow` / `@task` decorators alongside auto-instrumentation for Qdrant, Pinecone, Chroma, Milvus, or Weaviate, OpenLLMetry gets you running fast—and its LLM spans are steadily moving toward `gen_ai.*`. The trade-off is version drift between legacy `gen_ai.prompt.<N>.*` and current `gen_ai.input.messages` packages.
+- **Drop-in workflow decorators plus vector database tracing: OpenLLMetry.** If you want `@workflow` / `@task` decorators alongside auto-instrumentation for Qdrant, Pinecone, Chroma, Milvus, or Weaviate, OpenLLMetry gets you running fast, and its LLM spans are steadily moving toward `gen_ai.*`. The trade-off is version drift between legacy `gen_ai.prompt.<N>.*` and current `gen_ai.input.messages` packages.
 
 > **The practical takeaway:** you rarely get to standardize a growing engineering org on a single convention. A TypeScript frontend on Vercel AI SDK, a Python RAG worker on OpenInference, and a Java Spring AI service on OTel GenAI will end up in the same trace. Pick the best instrumentor for each framework, and normalize at ingest.
 
@@ -138,7 +138,7 @@ If you are choosing instrumentation for a team—not writing a normalizer—here
 
 The spec tables look tidy until you run real SDK captures through a normalizer. These four edge cases broke token counts, provider attribution, or prompt capture in real traces from `fixtures/otlp/`.
 
-### 1. `gen_ai.provider.name` often names a framework—or says `"openai"` for DeepSeek
+### 1. `gen_ai.provider.name` often names a framework, or says `"openai"` for DeepSeek
 
 Seven frameworks we captured (`autogen`, `browser_use`, `gcp.vertex.agent`, `koog`, `microsoft.agent_framework`, `spring_ai`, and `strands-agents`) write their **framework name** into `gen_ai.provider.name` or `gen_ai.system` instead of the model provider.
 
@@ -153,13 +153,13 @@ Anthropic's Messages API returns `input_tokens` *excluding* `cache_read_input_to
 - OTel GenAI and OpenInference define `input_tokens` / `llm.token_count.prompt` as **inclusive** of cached tokens.
 - Langfuse `usage_details.input` and older Vercel AI SDK v5 spans on Anthropic emit **exclusive** `input_tokens` (uncached tokens only).
 
-If your backend mixes both without normalizing semantics, half your traces under-report total input tokens—and worse, subtracting `cache_read_tokens` from an already-exclusive `input_tokens` produces negative uncached tokens during cost calculation.
+If your backend mixes both without normalizing semantics, half your traces under-report total input tokens. Worse, subtracting `cache_read_tokens` from an already-exclusive `input_tokens` produces negative uncached tokens during cost calculation.
 
 `cetra` normalizes `input_tokens` to **always include** `cache_read_tokens` and `cache_write_tokens` (and `output_tokens` to always include `reasoning_tokens`), with an invariant safety net: even on `gen_ai.usage.input_tokens`, if a span arrives with `input_tokens < cache_read + cache_write`, the normalizer knows the source emitted an exclusive count and adds the cache buckets back before pricing each bucket at its own rate ([Cost and tokens](/docs/tracing/cost-and-tokens/)).
 
 ### 3. OTel GenAI log events silently dropping your prompts
 
-By default, several OpenTelemetry GenAI instrumentors emit prompt and completion bodies as **OTLP log records** (`gen_ai.user.message`, `gen_ai.choice`) on `/v1/logs` rather than as span attributes on `/v1/traces`. If your trace backend only indexes spans, your traces arrive with timings and token counts—and empty inputs and outputs.
+By default, several OpenTelemetry GenAI instrumentors emit prompt and completion bodies as **OTLP log records** (`gen_ai.user.message`, `gen_ai.choice`) on `/v1/logs` rather than as span attributes on `/v1/traces`. If your trace backend only indexes spans, your traces arrive with timings and token counts, but empty inputs and outputs.
 
 For `opentelemetry-instrumentation-openai-v2` and `opentelemetry-instrumentation-google-genai`, opt into span-level content capture explicitly:
 
@@ -175,13 +175,13 @@ Because silent drops are miserable to debug, `cetra`'s `/v1/logs` endpoint does 
 Real instrumentations emit sentinel values that naive normalizers treat as real data:
 
 - **OpenInference `"__REDACTED__"`:** When privacy redaction is enabled, OpenInference writes the literal string `"__REDACTED__"` into message attributes. Treat it as uncaptured content, not a prompt containing the word `__REDACTED__`.
-- **Agent Spec literal `"null"` strings:** Oracle Agent Spec's `LlmGenerationSpan` writes the string `"null"` into `llm.token_count.*` attributes when a count is unavailable—parsing must treat `"null"` as absent rather than a malformed integer error.
+- **Agent Spec literal `"null"` strings:** Oracle Agent Spec's `LlmGenerationSpan` writes the string `"null"` into `llm.token_count.*` attributes when a count is unavailable; parsing must treat `"null"` as absent rather than a malformed integer error.
 - **Raw embedding float vectors:** OpenInference embedding spans can attach 1,536-element float arrays per chunk. Drop raw embedding vectors at ingest while keeping the input texts so trace storage does not blow up.
 - **Authoritative `$0.00` costs:** Some proxies and Langfuse spans emit `gen_ai.usage.cost = 0` or `cost_details.total = 0` when a model is missing from their local price list. If a span has non-zero tokens and reported cost is exactly `0`, fall back to the server's price catalog instead of recording `$0.00`.
 
 ## How `cetra` normalizes mixed spans into one SQL schema
 
-A single span often carries attributes from more than one convention—for example, Vercel AI SDK emitting both `ai.*` and `gen_ai.*`, or an OpenInference Google ADK span carrying both `gcp.vertex.agent.*` and `llm.*`. Rather than classifying the whole span into one convention and ignoring the rest, `cetra` resolves **each field independently** in strict precedence order (first non-empty value wins):
+A single span often carries attributes from more than one convention, such as Vercel AI SDK emitting both `ai.*` and `gen_ai.*`, or an OpenInference Google ADK span carrying both `gcp.vertex.agent.*` and `llm.*`. Rather than classifying the whole span into one convention and ignoring the rest, `cetra` resolves **each field independently** in strict precedence order (first non-empty value wins):
 
 1. **cetra** (`cetra.*`)
 2. **OpenTelemetry GenAI** (`gen_ai.*`, excluding legacy numbered `gen_ai.prompt.<N>.*` / `gen_ai.completion.<N>.*`)
@@ -193,7 +193,7 @@ A single span often carries attributes from more than one convention—for examp
 8. **Laminar** (`lmnr.*`)
 9. **Google ADK** (`gcp.vertex.agent.*`)
 
-Framework-specific scopes (`langflow`, `n8n-workflow`, `livekit-agents`, `pipecat`, `openlit.instrumentation.*`, `promptflow`, `promptfoo.providers`) are normalized when their instrumentation scope matches. Promoted payload attributes are stripped from the raw `attributes` map so they are never stored twice, while custom application attributes remain queryable under `attributes['your.key']`. If a payload fails to parse, `cetra` never drops the span—it stores the raw span with a `cetra.normalize_error` attribute so you can inspect it ([conventions](/docs/concepts/conventions/), [span attributes reference](/docs/reference/attributes/)).
+Framework-specific scopes (`langflow`, `n8n-workflow`, `livekit-agents`, `pipecat`, `openlit.instrumentation.*`, `promptflow`, `promptfoo.providers`) are normalized when their instrumentation scope matches. Promoted payload attributes are stripped from the raw `attributes` map so they are never stored twice, while custom application attributes remain queryable under `attributes['your.key']`. If a payload fails to parse, `cetra` never drops the span: it stores the raw span with a `cetra.normalize_error` attribute so you can inspect it ([conventions](/docs/concepts/conventions/), [span attributes reference](/docs/reference/attributes/)).
 
 The payoff is that one SQL query works unchanged across Python OTel GenAI, LangChain OpenInference, OpenLLMetry, and TypeScript Vercel AI SDK services:
 
@@ -217,7 +217,7 @@ You can inspect a live normalized trace and run SQL over mixed-convention spans 
 
 ## Sending OTLP to `cetra`
 
-`cetra` speaks standard OTLP/HTTP (`POST /v1/traces` on port `8080` or `4318`, protobuf or strict `lowerCamelCase` JSON with `gzip`, `zstd`, or `deflate`) and OTLP/gRPC (port `4317`). One bearer key identifies the project—no extra project header required:
+`cetra` speaks standard OTLP/HTTP (`POST /v1/traces` on port `8080` or `4318`, protobuf or strict `lowerCamelCase` JSON with `gzip`, `zstd`, or `deflate`) and OTLP/gRPC (port `4317`). One bearer key identifies the project, with no extra project header required:
 
 ```python
 import os

@@ -42,7 +42,7 @@ const {
   omitCanonical = false,
 } = Astro.props;
 const fullTitle =
-  title === "cetra" ? "cetra — open-source LLM and AI agent observability" : `${title} · cetra`;
+  title === "cetra" ? "cetra: open-source LLM and AI agent observability" : `${title} · cetra`;
 const canonical = new URL(route, SITE_URL).href;
 const ogImageUrl = new URL(ogImage, SITE_URL).href;
 const serializedJsonLd =

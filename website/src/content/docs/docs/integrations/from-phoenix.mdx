@@ -12,7 +12,7 @@ Arize Phoenix uses OpenInference over OTLP, which cetra normalizes natively. Kee
 If you configure OpenTelemetry via environment variables, point `OTEL_EXPORTER_OTLP_ENDPOINT` at cetra's base URL and pass your project key as a bearer token:
 
 ```bash
-# HTTP (default) — OTLP/HTTP SDKs append /v1/traces automatically
+# HTTP (default): OTLP/HTTP SDKs append /v1/traces automatically
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```

@@ -4,7 +4,7 @@
 
 Trace the Vercel AI SDK with cetra: generateText, streamText, generateObject, tool calls and embeddings, versions 4 to 7.
 
-cetra traces Vercel AI SDK `generateText`, `streamText`, `generateObject`, tool calls, and embeddings — including sessions, users, metadata, base64 images, and Anthropic cache tokens.
+cetra traces Vercel AI SDK `generateText`, `streamText`, `generateObject`, tool calls, and embeddings, including sessions, users, metadata, base64 images, and Anthropic cache tokens.
 
 ## Install
 
@@ -64,6 +64,6 @@ await generateText({
 
 ## Next
 
-- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
-- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score production traces automatically.

@@ -28,10 +28,10 @@ cetra connects **online evaluation** (scoring live traffic, clustering recurring
 
 ## Recommended order
 
-1. **Collect signals** — capture user thumbs up/down with `@cetra-ai/sdk/browser`, log domain checks with `cetra.score()`, or review a batch of traces in an annotation queue.
-2. **Automate online checks** — attach deterministic checks or budgeted LLM judges to **Online rules**, and turn on an **Errors** or **Bad scores** issue source.
-3. **Turn failures into datasets** — export failing traces or issues straight into a versioned **Dataset**.
-4. **Gate releases** — iterate in the **Playground**, run `evaluate()` in CI against your baseline, and move the `production` prompt label once scores improve.
+1. **Collect signals:** capture user thumbs up/down with `@cetra-ai/sdk/browser`, log domain checks with `cetra.score()`, or review a batch of traces in an annotation queue.
+2. **Automate online checks:** attach deterministic checks or budgeted LLM judges to **Online rules**, and turn on an **Errors** or **Bad scores** issue source.
+3. **Turn failures into datasets:** export failing traces or issues straight into a versioned **Dataset**.
+4. **Gate releases:** iterate in the **Playground**, run `evaluate()` in CI against your baseline, and move the `production` prompt label once scores improve.
 
 <CardGrid>
   <LinkCard

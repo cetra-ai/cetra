@@ -64,7 +64,7 @@ await flush();
 - **With `@observe` / `observe()`:** wrap the function call in `cetra.context()` / `withContext()` to attach tags or metadata.
 - **Masking:** metadata values pass through your `mask` callback and are still kept when `capture_content=False`. Keys must match `^[A-Za-z0-9_.-]+$`.
 
-**Caution:** Avoid naming your environments `cetra-eval`, `cetra-playground`, or `cetra-assistant` — those are reserved for internal runs (SDKs reject them; raw OTLP rewrites them to `*-external`).
+**Caution:** Avoid naming your environments `cetra-eval`, `cetra-playground`, or `cetra-assistant`. Those names are reserved for internal runs (SDKs reject them; raw OTLP rewrites them to `*-external`).
 
 ## Filtering and querying
 
@@ -91,6 +91,6 @@ When sending spans without a cetra SDK, cetra recognizes these attributes in pre
 
 ## Next steps
 
-- [Search, filters & saved views](https://cetra.sh/docs/tracing/search-and-filters/) — combine these fields into shareable saved views.
-- [Dashboards](https://cetra.sh/docs/tracing/dashboards/) — slice error rate, latency, and spend by `environment`, `release`, or `metadata['key']`.
-- [Sessions & users](https://cetra.sh/docs/tracing/sessions-and-users/) — use `user.*` metadata keys to enrich end-user profiles.
+- [Search, filters & saved views](https://cetra.sh/docs/tracing/search-and-filters/): combine these fields into shareable saved views.
+- [Dashboards](https://cetra.sh/docs/tracing/dashboards/): slice error rate, latency, and spend by `environment`, `release`, or `metadata['key']`.
+- [Sessions & users](https://cetra.sh/docs/tracing/sessions-and-users/): use `user.*` metadata keys to enrich end-user profiles.

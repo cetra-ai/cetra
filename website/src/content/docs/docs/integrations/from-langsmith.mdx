@@ -62,7 +62,7 @@ For custom functions outside LangChain, replace `@traceable` / `traceable(...)` 
 If you already enabled `LANGSMITH_OTEL_ENABLED=true` or emit standard OpenTelemetry (`gen_ai.*`, OpenInference, or OpenLLMetry) spans, point your OTLP exporter at cetra's base URL and pass your project API key as a bearer token:
 
 ```bash
-# cetra Cloud: https://eu1.cetra.sh — self-hosted: http://localhost:8080
+# cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
 ```
@@ -78,9 +78,9 @@ Replace `<CETRA_URL>` with your cetra server base URL (OTLP/HTTP SDKs append `/v
 ## What changes
 
 - **Proprietary LangSmith tracing protocol:** `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` exports to LangSmith's proprietary endpoint, not OTLP. Use the cetra SDK (`instrument=["langchain"]` or `langchain(callbacksManager)`) or standard OpenTelemetry export instead.
-- **Datasets and experiments:** LangSmith datasets and evaluations do not move over span export. Recreate datasets from CSV/JSONL, production traces, or the SDK and run `cetra.evaluate()` / `evaluate()` — see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/).
+- **Datasets and experiments:** LangSmith datasets and evaluations do not move over span export. Recreate datasets from CSV/JSONL, production traces, or the SDK and run `cetra.evaluate()` / `evaluate()` (see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/)).
 - **Feedback scores and online evaluators:** Replace `client.create_feedback` with `cetra.score()` / `score()` ([Scores & human annotation](/docs/evaluation/scores-and-annotation/)) and configure server-side deterministic checks or LLM judges under [Online rules](/docs/evaluation/online-evaluation-and-issues/).
-- **Prompts:** Store versioned prompts in cetra and fetch them with `cetra.get_prompt()` / `getPrompt()` — see [Prompts & Playground](/docs/evaluation/prompts-and-playground/).
+- **Prompts:** Store versioned prompts in cetra and fetch them with `cetra.get_prompt()` / `getPrompt()` (see [Prompts & Playground](/docs/evaluation/prompts-and-playground/)).
 - **Queries:** Query traces and scores with Filter DSL or full read-only SQL in the UI, CLI, REST API, and `/mcp` server ([SQL analytics](/docs/tracing/sql-analytics/)).
 
 ## Next

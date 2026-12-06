@@ -43,9 +43,9 @@ const NEEDS = [
 
 const CLOUD_POINTS = [
   "EU (eu1) or US (us1) data residency with regional backups",
-  `${freeUnits} free spans & scores/month — Starter from ${starterMonthly}/mo`,
+  `${freeUnits} free spans & scores/month, with Starter from ${starterMonthly}/mo`,
   "Unlimited seats on paid plans and hard monthly spend caps",
-  "Identical OTLP protocol and SQL schema—move to self-hosted anytime",
+  "Identical OTLP protocol and SQL schema: move to self-hosted anytime",
 ] as const;
 
 const FAQS = [
@@ -57,7 +57,7 @@ const FAQS = [
   {
     question: "What is included in the MIT core vs. a commercial self-hosted licence?",
     answerText:
-      "The MIT core includes full OTLP ingestion, columnar storage, SQL analytics, online evaluation rules with USD caps, deterministic checks, LLM judges, issue clustering, annotation queues, versioned prompts, alerts and the read-only MCP server—with zero volume, seat or retention limits. A commercial licence adds SAML/OIDC SSO with verified domains, project-level roles, SCIM 2.0 provisioning, audit logs with SIEM streaming and email support within 2 business days.",
+      "The MIT core includes full OTLP ingestion, columnar storage, SQL analytics, online evaluation rules with USD caps, deterministic checks, LLM judges, issue clustering, annotation queues, versioned prompts, alerts and the read-only MCP server, with zero volume, seat or retention limits. A commercial licence adds SAML/OIDC SSO with verified domains, project-level roles, SCIM 2.0 provisioning, audit logs with SIEM streaming and email support within 2 business days.",
   },
   {
     question: "Can we start on cetra Cloud and move to self-hosted later (or vice versa)?",
@@ -68,7 +68,7 @@ const FAQS = [
 
 const title = "Self-hosted LLM observability";
 const description =
-  "Self-host LLM observability in one MIT Rust binary on one machine—no ClickHouse or 7-container stack. Offline-verified Enterprise licences or EU/US Cloud.";
+  "Self-host LLM observability in one MIT Rust binary: no ClickHouse or 7-container stack. Offline-verified Enterprise licences or EU/US Cloud.";
 const jsonLd = [
   webPageSchema({ name: `${title} · cetra`, description, path: "/self-hosting/" }),
   breadcrumbSchema([
@@ -100,7 +100,7 @@ const jsonLd = [
         </h1>
         <p class="hero-lede">
           Run OTLP ingestion, columnar storage, SQL, online judges, alerts and the UI in a single
-          process with one data folder—no ClickHouse, PostgreSQL, Redis or Kafka to operate.
+          process with one data folder: no ClickHouse, PostgreSQL, Redis or Kafka to operate.
         </p>
         <div class="actions hero-actions">
           <Button href={signupUrl("self-hosting-hero")} size="lg" external>
@@ -211,10 +211,10 @@ const jsonLd = [
         <span class="comm-pill comm-pill--ours">
           Managed cetra Cloud · {starterMonthly}/mo Starter
         </span>
-        <h3>Skip ops — start on cetra Cloud in 30s</h3>
+        <h3>Skip ops: start on cetra Cloud in 30s</h3>
         <p>
           Don't want to manage disks, TLS or upgrades? Run on our managed EU or US cells with hard
-          monthly spend caps and unlimited seats on paid plans—and switch to self-hosted anytime
+          monthly spend caps and unlimited seats on paid plans, and switch to self-hosted anytime
           with zero code changes.
         </p>
         <ul class="comm-list">
@@ -270,7 +270,7 @@ const jsonLd = [
       eyebrow="Deploy & Day two"
       title="Runs anywhere Linux or Apple silicon runs."
       id="sh-ways-title"
-      lede="Start with a single binary on a VM or deploy on Kubernetes—with zero external datastore dependencies."
+      lede="Start with a single binary on a VM or deploy on Kubernetes, with zero external datastore dependencies."
     />
 
     <div class="cards cards--four">

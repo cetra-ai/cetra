@@ -276,6 +276,6 @@ Use this page to find how to connect your framework, provider or instrumentation
 - [From LangSmith](https://cetra.sh/docs/integrations/from-langsmith/): Move LangChain and LangGraph traces via the cetra SDK or OTLP.
 - [From Opik](https://cetra.sh/docs/integrations/from-opik/): Redirect OTLP export or replace track_openai with the cetra SDK.
 
-A ✓ for TypeScript means a helper in `@cetra-ai/sdk` or native OpenTelemetry support. A — means no SDK helper exists for that language: you can still use the library's own OpenTelemetry instrumentation with [Instrument your app](https://cetra.sh/docs/get-started/instrument/#sending-plain-opentelemetry). A dash in both language columns means the page is for another language, named in the How column (Java, Kotlin, .NET, Go, Ruby, Rust).
+A ✓ for TypeScript means a helper in `@cetra-ai/sdk` or native OpenTelemetry support. A dash means no SDK helper exists for that language: you can still use the library's own OpenTelemetry instrumentation with [Instrument your app](https://cetra.sh/docs/get-started/instrument/#sending-plain-opentelemetry). A dash in both language columns means the page is for another language, named in the How column (Java, Kotlin, .NET, Go, Ruby, Rust).
 
 Anything else that speaks OpenTelemetry works through [Instrument your app](https://cetra.sh/docs/get-started/instrument/#sending-plain-opentelemetry).

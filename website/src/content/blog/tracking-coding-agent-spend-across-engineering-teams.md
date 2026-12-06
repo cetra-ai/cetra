@@ -15,11 +15,11 @@ Pointing those agents' raw OpenTelemetry exporters at a generic trace collector 
 
 ## Why raw coding-agent OTLP breaks naive dashboards
 
-When we built `crates/otel/src/agents/` and `crates/cli/src/agents/` against real captures from all 10 agents, four problems showed up immediately—none of which show up in vendor quickstarts:
+When we built `crates/otel/src/agents/` and `crates/cli/src/agents/` against real captures from all 10 agents, four problems showed up immediately, none of which show up in vendor quickstarts:
 
 ### 1. Coding agents do not attach your Git repo, branch, or engineer to OTLP spans
 
-Claude Code, Codex CLI, Gemini CLI, and Qwen Code emit OTLP spans from the agent binary without knowing which Git repository or branch you are editing—and engineers routinely switch branches or `cd` into another worktree mid-session.
+Claude Code, Codex CLI, Gemini CLI, and Qwen Code emit OTLP spans from the agent binary without knowing which Git repository or branch you are editing, and engineers routinely switch branches or `cd` into another worktree mid-session.
 
 To attribute spend to `metadata['repository']`, `metadata['branch']`, and `user_id`, `cetra agents setup` installs lightweight session hooks (`SessionStart`, `UserPromptSubmit`, `CwdChanged`, or `BeforeAgent`) that invoke `cetra agents hook <agent>`. The hook reads the agent's JSON payload (`session_id`, `cwd`) from stdin, resolves Git repo, branch, and `git user.email`, and posts the mapping to `POST /v1/agent-context` so the ingest normalizer joins it onto incoming spans by `session_id`.
 
@@ -98,7 +98,7 @@ See the [Claude Code](/docs/integrations/claude-code/), [Codex CLI](/docs/integr
 
 Be deliberate about what `cost_total` represents. When an engineer runs Claude Code on a Max seat, Codex under a ChatGPT plan, or GitHub Copilot with premium-request multipliers, the vendor does not bill your card per token at public API rates.
 
-`cetra` prices every `llm` span using its [built-in catalog of 3,200+ models](/docs/tracing/cost-and-tokens/)—or custom organization/project price overrides for negotiated enterprise discounts and self-hosted vLLM/Ollama models. Treating `cost_total` as **API-equivalent spend** still gives engineering leaders the signal they need:
+`cetra` prices every `llm` span using its [built-in catalog of 3,200+ models](/docs/tracing/cost-and-tokens/), or custom organization/project price overrides for negotiated enterprise discounts and self-hosted vLLM/Ollama models. Treating `cost_total` as **API-equivalent spend** still gives engineering leaders the signal they need:
 
 - **Comparing model mixes:** Measure how much work runs on frontier reasoning models versus faster coding models across teams and repositories.
 - **Monitoring prompt-cache efficiency:** Spot workflows where frequent context resets or noisy system prompts drop `cache_read_tokens` and multiply effective input burn.
@@ -204,5 +204,5 @@ Rules require two consecutive clear readings before resolving, preventing alert 
 
 Sending coding-agent telemetry outside your network raises an obvious security question: what happens to proprietary source code, file diffs, and prompts?
 
-1. **Metadata-only telemetry (`--no-content`):** Passing `--no-content` to `cetra agents setup` disables prompt, response, and tool input/output capture on every agent that exposes content flags (`claude-code`, `gemini-cli`, `copilot`, `qwen-code`, `pi`, `openclaw`, `opencode`, `goose`, `oh-my-pi`; Codex omits prompt text on spans by default). You still get model names, inclusive token counts, cache hit breakdowns, tool names, durations, `cost_total`, and `repository`/`branch`/`user_id` attribution—with zero source code leaving developer laptops.
+1. **Metadata-only telemetry (`--no-content`):** Passing `--no-content` to `cetra agents setup` disables prompt, response, and tool input/output capture on every agent that exposes content flags (`claude-code`, `gemini-cli`, `copilot`, `qwen-code`, `pi`, `openclaw`, `opencode`, `goose`, `oh-my-pi`; Codex omits prompt text on spans by default). You still get model names, inclusive token counts, cache hit breakdowns, tool names, durations, `cost_total`, and `repository`/`branch`/`user_id` attribution, with zero source code leaving developer laptops.
 2. **Self-hosted single binary:** If you want full tool transcripts and prompt inspection without sending code to an external SaaS, run one `cetra` binary inside your own VPC or on a single team server ([self-hosting](/self-hosting/)). Everything stays in your data directory or S3 bucket under an MIT-licensed core with zero limits on volume, seats, or retention.

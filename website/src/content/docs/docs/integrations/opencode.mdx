@@ -28,7 +28,7 @@ cetra agents remove opencode
 
 ## What you get
 
-- Each turn is one trace (`agent` root span, `llm` spans with model, tokens, and API-equivalent cost, and `tool` spans — `shell` in v2, `bash` in 1.x), grouped by OpenCode's session ID with `metadata.coding_agent = "opencode"`.
+- Each turn is one trace (`agent` root span, `llm` spans with model, tokens, and API-equivalent cost, and `tool` spans: `shell` in v2, `bash` in 1.x), grouped by OpenCode's session ID with `metadata.coding_agent = "opencode"`.
 - Open the **Coding agents** [dashboard template](/docs/tracing/dashboards/) for API-equivalent spend and tool usage per session.
 
 ## Notes
@@ -39,6 +39,6 @@ cetra agents remove opencode
 
 ## Next
 
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Sessions & users](/docs/tracing/sessions-and-users/) — browse turns by OpenCode session.
-- [Dashboards](/docs/tracing/dashboards/) — use the Coding agents template.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Sessions & users](/docs/tracing/sessions-and-users/): browse turns by OpenCode session.
+- [Dashboards](/docs/tracing/dashboards/): use the Coding agents template.

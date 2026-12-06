@@ -40,7 +40,7 @@ const PREVIEW_TABS = [
     tab: "Support fallback",
     label: "support-bot · 429 rate-limit fallback (+2.2 s silent latency)",
     caption:
-      "Spot a silent Anthropic 429 rate-limit fallback to GPT-4.1 inside a multi-step support agent trace—with full tool arguments, tokens and cost.",
+      "Spot a silent Anthropic 429 rate-limit fallback to GPT-4.1 inside a multi-step support agent trace, with full tool arguments, tokens and cost.",
     path: HERO_EMBED_ROUTES.support.path,
     alt: "cetra timeline waterfall for a support-bot trace showing an Anthropic 429 rate-limit error triggering a GPT-4.1 fallback.",
   },
@@ -82,7 +82,7 @@ const previewPosterMap: Record<string, { src: string; alt: string }> = {
 
 const PAIN_POINTS = [
   "Traditional APMs report HTTP 200 while your agent hallucinates a refund policy, retries a tool 5× or falls back silently.",
-  "No per-feature or per-tenant cost attribution—you find out a retry loop burned thousands only when the model invoice arrives.",
+  "No per-feature or per-tenant cost attribution: you find out a retry loop burned thousands only when the model invoice arrives.",
   "Debugging multi-turn sessions across LangGraph, Pydantic AI, Vercel AI SDK or CrewAI means grepping raw JSON logs.",
   "Self-hosting competing LLM observability platforms takes 7–8 containers (ClickHouse, Postgres, Redis, S3) before your first trace lands.",
 ] as const;
@@ -91,7 +91,7 @@ const CETRA_OUTCOMES = [
   "Full nested agent, LLM, tool, retriever and guardrail timelines with TTFT, cache tokens and exact USD cost on every span.",
   "Per-feature, per-model and per-user SQL analytics with built-in trigram full-text search across 1M spans in milliseconds.",
   "Budgeted online judges, automatic error/issue clustering and rolling 1m–24h Slack, email and HMAC webhook alerts.",
-  `One MIT Rust binary (${idleRam} idle RAM, ${ingestRate} ingest) or EU/US cetra Cloud—plus read-only MCP so Claude Code can debug prod.`,
+  `One MIT Rust binary (${idleRam} idle RAM, ${ingestRate} ingest) or EU/US cetra Cloud, plus read-only MCP so Claude Code can debug prod.`,
 ] as const;
 
 const SQL_SNIPPET = `SELECT
@@ -110,12 +110,12 @@ const FAQS = [
   {
     question: "Which AI agent frameworks and languages does cetra support?",
     answerText:
-      "cetra ships native Python and TypeScript SDKs plus 80+ integration guides—including LangGraph, LangChain, CrewAI, Pydantic AI, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Google ADK, Mastra, VoltAgent, Strands, LiveKit and Pipecat—and ingests any OpenTelemetry OTLP/HTTP or OTLP/gRPC exporter across Go, Java, Rust and .NET.",
+      "cetra ships native Python and TypeScript SDKs plus 80+ integration guides (including LangGraph, LangChain, CrewAI, Pydantic AI, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Google ADK, Mastra, VoltAgent, Strands, LiveKit and Pipecat), and ingests any OpenTelemetry OTLP/HTTP or OTLP/gRPC exporter across Go, Java, Rust and .NET.",
   },
   {
     question: "How does cetra track cost per customer, feature or multi-turn session?",
     answerText:
-      "Attach user_id, session_id and custom metadata keys (such as metadata['feature'] or metadata['tenant']) to your traces. cetra prices every llm span from its 3,200+ model catalog—including cache read/write and reasoning tokens—so you can slice cost in dashboards or SQL.",
+      "Attach user_id, session_id and custom metadata keys (such as metadata['feature'] or metadata['tenant']) to your traces. cetra prices every llm span from its 3,200+ model catalog, including cache read/write and reasoning tokens, so you can slice cost in dashboards or SQL.",
   },
   {
     question: "How is this different from the Coding agents page?",
@@ -153,12 +153,12 @@ const jsonLd = [
           Solution · Production AI agents
         </p>
         <h1 id="aa-hero-title" class="hero-title">
-          See why your AI agents fail—<br />
+          See why your AI agents fail<br />
           <span class="hero-accent">and what every turn costs.</span>
         </h1>
         <p class="hero-lede">
           Trace multi-step tool calls, silent provider fallbacks, multi-turn sessions and
-          per-feature LLM spend across support bots, voice agents and extraction pipelines—in one
+          per-feature LLM spend across support bots, voice agents and extraction pipelines in one
           MIT Rust binary or cetra Cloud.
         </p>
         <div class="actions hero-actions">
@@ -277,14 +277,14 @@ const jsonLd = [
       eyebrow="End-to-end agent lifecycle"
       title="From live trace debugging to CI regression gates."
       id="aa-pillars-title"
-      lede="One connected workspace replaces separate tracing, prompt, evaluation and SQL tools—without locking you into a proprietary SDK."
+      lede="One connected workspace replaces separate tracing, prompt, evaluation and SQL tools without locking you into a proprietary SDK."
     />
 
     <div class="cards cards--three">
       <Card title="Traces, timelines & multi-turn sessions" href="/docs/tracing/inspecting-traces/">
         <p>
           Step through agent, LLM, tool, retriever and guardrail spans as a tree, Gantt timeline or
-          conversation transcript—with exact TTFT, cache tokens and media previews.
+          conversation transcript, with exact TTFT, cache tokens and media previews.
         </p>
       </Card>
       <Card title="Online evals, issues & CI gates" href="/llm-evaluation/">
@@ -296,7 +296,7 @@ const jsonLd = [
       <Card title="Zero-lock-in OTLP & MCP debugging" href="/opentelemetry/">
         <p>
           Ingest OpenTelemetry GenAI, OpenInference, OpenLLMetry, Vercel AI SDK, Langfuse or Laminar
-          spans directly—and let Claude Code or Cursor query prod over read-only MCP.
+          spans directly, and let Claude Code or Cursor query prod over read-only MCP.
         </p>
       </Card>
     </div>
@@ -305,9 +305,9 @@ const jsonLd = [
   <Section tone="teal" pad="md" divider labelledby="aa-deploy-title">
     <SectionHeading
       eyebrow="Cloud or self-hosted"
-      title="Start on cetra Cloud in 30 seconds—or self-host in one binary."
+      title="Start on cetra Cloud in 30 seconds, or self-host in one binary."
       id="aa-deploy-title"
-      lede="Get managed EU or US observability with unlimited seats on paid plans and hard monthly spend caps—or run the exact same MIT Rust binary inside your own VPC."
+      lede="Get managed EU or US observability with unlimited seats on paid plans and hard monthly spend caps, or run the exact same MIT Rust binary inside your own VPC."
     />
 
     <div class="deploy-grid">
@@ -331,7 +331,7 @@ const jsonLd = [
         <span class="deploy-pill">MIT · {idleRam} idle RAM</span>
         <h3>Self-host in one binary</h3>
         <p>
-          Need full VPC residency? Run one static MIT Rust binary with one data directory—no
+          Need full VPC residency? Run one static MIT Rust binary with one data directory. No
           ClickHouse, Postgres, Kafka or Redis to operate. Scales to {ingestRate} on a single host,
           with optional offline-verified SSO, SCIM and audit licences.
         </p>
