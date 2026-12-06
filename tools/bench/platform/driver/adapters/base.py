@@ -20,6 +20,7 @@ from target import Target
 class IngestConfig:
     endpoint: str
     headers: list[str]
+    otlp_dialect: str = "genai"
 
 
 @dataclass(frozen=True)

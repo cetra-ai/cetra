@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import subprocess
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
@@ -21,6 +22,7 @@ from adapters import (
     BENCHMARK_TOOLS,
     TOOL_REGISTRY,
     DockerComposeAdapter,
+    IngestConfig,
     MlflowAdapter,
     OpikAdapter,
     ToolAdapter,
@@ -31,6 +33,7 @@ from adapters import (
 )
 from adapters.mlflow import escape_mlflow_like, mlflow_trace_id, strip_mlflow_trace_prefix
 from adapters.opik import filter_opik_model_rows, otel_trace_id_uuidv7_suffix
+from metrics import GenRunner
 from target import LocalTarget
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -353,6 +356,92 @@ class AdaptersTest(unittest.TestCase):
         self.assertEqual(fp["services"], 8)
         self.assertEqual(fp["containers"], 8)
         self.assertEqual(fp["image_bytes"], 650_000_000)
+
+    def test_ingest_config_otlp_dialect_propagates_to_gen_runner(self) -> None:
+        default_cfg = IngestConfig(endpoint="http://127.0.0.1:4318/v1/traces", headers=[])
+        self.assertEqual(default_cfg.otlp_dialect, "genai")
+
+        openllmetry_cfg = IngestConfig(
+            endpoint="http://127.0.0.1:8585/v1/trace/log-python",
+            headers=["Authorization: Bearer test"],
+            otlp_dialect="openllmetry",
+        )
+        fake_adapter = mock.create_autospec(ToolAdapter, instance=True)
+        fake_adapter.ingest_config.return_value = openllmetry_cfg
+        fake_adapter.memory_bytes.return_value = 0
+        fake_adapter.disk_bytes.return_value = 0
+
+        runner = GenRunner(
+            binary=Path("/bin/cetra-bench-gen"),
+            corpus=Path("/tmp/corpus.gz"),
+            seed=42,
+        )
+        cmd = runner.load_cmd(fake_adapter, offset=0, rate=100.0, duration_secs=10)
+        load_idx = cmd.index("load")
+        self.assertEqual(cmd[load_idx - 2 : load_idx], ["--otlp-dialect", "openllmetry"])
+
+        seen_cmds: list[list[str]] = []
+
+        def _fake_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_cmds.append(argv)
+            return subprocess.CompletedProcess(
+                argv,
+                0,
+                stdout='{"trace_id": "abc", "http_status": 200}',
+                stderr="",
+            )
+
+        with mock.patch("metrics.subprocess.run", side_effect=_fake_run):
+            runner.probe(fake_adapter, index=7)
+        self.assertEqual(len(seen_cmds), 1)
+        probe_idx = seen_cmds[0].index("probe")
+        self.assertEqual(
+            seen_cmds[0][probe_idx - 2 : probe_idx],
+            ["--otlp-dialect", "openllmetry"],
+        )
+
+        def _fake_fail_run(argv: list[str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
+            seen_cmds.append(argv)
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr="stopped")
+
+        seen_cmds.clear()
+        with mock.patch("run_equal_truemax_600s.subprocess.run", side_effect=_fake_fail_run):
+            run_equal_truemax_600s.run_hold_trial(
+                fake_adapter,
+                Path("/bin/cetra-bench-gen"),
+                Path("/tmp/corpus.gz"),
+                rate=100,
+                hold_secs=10,
+                seed=42,
+                offset=0,
+            )
+        self.assertEqual(len(seen_cmds), 1)
+        hold_idx = seen_cmds[0].index("load")
+        self.assertEqual(
+            seen_cmds[0][hold_idx - 2 : hold_idx],
+            ["--otlp-dialect", "openllmetry"],
+        )
+
+        seen_cmds.clear()
+        with mock.patch("run_visibility_sweep.subprocess.run", side_effect=_fake_fail_run):
+            run_visibility_sweep.run_burst_point(
+                fake_adapter,
+                Path("/bin/cetra-bench-gen"),
+                runner,
+                Path("/tmp/corpus.gz"),
+                rate=100,
+                hold_secs=10,
+                seed=42,
+                offset=0,
+                pool_batches=512,
+                timeout_secs=10.0,
+            )
+        self.assertEqual(len(seen_cmds), 1)
+        sweep_idx = seen_cmds[0].index("load")
+        self.assertEqual(
+            seen_cmds[0][sweep_idx - 2 : sweep_idx],
+            ["--otlp-dialect", "openllmetry"],
+        )
 
 
 if __name__ == "__main__":

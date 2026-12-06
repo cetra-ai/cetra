@@ -66,6 +66,8 @@ def run_burst_point(
         str(seed),
         "--threads",
         "2",
+        "--otlp-dialect",
+        cfg.otlp_dialect,
         "load",
         "--endpoint",
         cfg.endpoint,
