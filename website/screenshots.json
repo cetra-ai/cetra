@@ -679,5 +679,16 @@
       "width": 512,
       "height": 296
     }
+  },
+  {
+    "name": "embed-coding-dashboard",
+    "path": "/acme/code-agent/dashboard/01900000-0000-7000-8000-000000570405?range=7d&embed=1",
+    "waitFor": "Cost by repository",
+    "waitAfter": "github.com/sebastiencs/chromium",
+    "theme": "dark",
+    "viewport": {
+      "width": 1152,
+      "height": 540
+    }
   }
 ]
