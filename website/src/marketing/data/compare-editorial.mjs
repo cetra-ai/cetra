@@ -218,7 +218,7 @@ function buildEditorials() {
           "Issue detection (instant error fingerprinting + topic clustering) and email alerts ship in the MIT core.",
         ],
         themPoints: [
-          "Requires 7 containers in its measured setup: web, worker, AI gateway, PostgreSQL, ClickHouse, Redis/Valkey and MinIO/S3.",
+          "Requires 7 containers in its default self-hosted setup: web, worker, AI gateway, PostgreSQL, ClickHouse, Redis/Valkey and MinIO/S3.",
           `Cold restart on 1M stored spans took ${lf.restoreThem}, with ${lf.idleThem} idle RAM and ${lf.diskThem} settled disk.`,
           "OTLP endpoint (/api/public/otel) accepts HTTP only with no gRPC; queries go through a JSON Metrics API rather than SQL.",
           "ee/ features (org creators, instance management API, UI customization) sit under a commercial licence; email alerts are not listed.",
@@ -325,7 +325,7 @@ function buildEditorials() {
           "Includes prompt versioning with labels and a playground, plus online LLM judges, error fingerprints and alerts without a licence key.",
         ],
         themPoints: [
-          `Runs ${lm.servicesThem} in its measured setup: app server, frontend, PostgreSQL, ClickHouse, Quickwit, RabbitMQ and Valkey.`,
+          `Runs ${lm.servicesThem} in its full self-hosted setup: app server, frontend, PostgreSQL, ClickHouse, Quickwit, RabbitMQ and Valkey.`,
           `During the 1,000 spans/s load test on 1M spans, visibility stretched to ${lm.loadVisThem} (${lm.loadVisThemNote}).`,
           `Quickwit indexes plus Valkey and ClickHouse expand 1M spans (~7.4 GB raw) to ${lm.diskThem} on disk.`,
           "Self-hosted Signals, clusters, email and Slack alerts require an enterprise licence key.",
