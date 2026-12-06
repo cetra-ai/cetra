@@ -1,73 +1,75 @@
 ---
+import { type loadBenchmarks } from "../data/benchmarks.mjs";
 import {
-  barPercent,
+  computeCardModel,
   formatEntry,
-  formatRatio,
-  formatValue,
-  lead,
-  leadWords,
-  type loadBenchmarks,
-} from "../data/benchmarks.mjs";
+  type PageResult,
+  type ProductMeta,
+  productColor,
+} from "../lib/bench-focus.mjs";
 
 type Benchmarks = ReturnType<typeof loadBenchmarks>;
 type Result = Benchmarks["results"][number];
 interface Props {
   result: Result;
   products: Benchmarks["products"];
+  interactive?: boolean;
 }
-const { result, products } = Astro.props;
+const { result, products, interactive = false } = Astro.props;
 
 const cetra = result.values.cetra;
-const best = lead(result);
-const numericValues = Object.values(result.values).flatMap((v) =>
-  v.value !== undefined ? [v.value] : [],
+const productsById: Record<string, ProductMeta> = Object.fromEntries(
+  products.map((p) => [p.id, { id: p.id, name: p.name, color: productColor(p) }]),
 );
-const max = numericValues.length > 0 ? Math.max(...numericValues) : 1;
-const rows = products.flatMap((product) => {
-  const v = result.values[product.id];
-  return v ? [{ product, v }] : [];
-});
+const visibleIds = products.map((p) => p.id);
+const model = computeCardModel(result as PageResult, productsById, visibleIds);
 ---
 
-<article class="bench-card">
+<article
+  class="bench-card"
+  data-result-id={result.id}
+  data-card-interactive={interactive ? "true" : undefined}
+>
   <div class="card-top">
     <h3 class="label">{result.label}</h3>
-    {best && <span class="ratio-pill">{formatRatio(best.ratio)}</span>}
+    <span
+      class:list={[
+        "ratio-pill",
+        model.pillTone === "neutral" && "ratio-pill--neutral",
+        model.pillTone === "timeout" && "ratio-pill--timeout",
+      ]}
+      data-card-pill
+      hidden={model.pillText === null}
+    >
+      {model.pillText ?? ""}
+    </span>
   </div>
-  <p class="figure"><span class="visually-hidden">cetra: </span>{formatEntry(cetra, result.unit)}</p>
-  {
-    best && (
-      <p class="lead">
-        {formatRatio(best.ratio)} {leadWords(result.unit)}{" "}
-        {products.find((p) => p.id === best.id)?.name ?? best.id} (
-        {formatValue(best.value, result.unit)})
-      </p>
-    )
-  }
+  <p class="figure">
+    <span class="visually-hidden">cetra: </span>{formatEntry(cetra, result.unit)}
+  </p>
+  <p class="lead" data-card-lead hidden={model.leadText === null}>
+    {model.leadText ?? ""}
+  </p>
   <ul class="bars" role="list">
     {
-      rows.map(({ product, v }) => {
-        const sub = [v.context, v.note].filter(Boolean).join(" · ");
-        return (
-          <li
-            class:list={["bar-row", product.id === "cetra" && "bar-row--ours"]}
-            data-product={product.id}
-          >
-            <span class="name">{product.name}</span>
-            <span class="track" aria-hidden="true">
-              {v.value === undefined ? (
-                <span class="fill fill--timeout" style="width: 100%" />
-              ) : (
-                <span class="fill" style={`width: ${barPercent(v.value, max)}%`} />
-              )}
-            </span>
-            <span class:list={["value", v.timeoutSecs !== undefined && "value--timeout"]}>
-              {formatEntry(v, result.unit)}
-            </span>
-            {sub !== "" && <span class="note">{sub}</span>}
-          </li>
-        );
-      })
+      model.rows.map((row) => (
+        <li
+          class:list={["bar-row", row.ours && "bar-row--ours"]}
+          data-product={row.id}
+        >
+          <span class="name">{row.name}</span>
+          <span class="track" aria-hidden="true">
+            <span
+              class:list={["fill", row.isTimeout && "fill--timeout"]}
+              style={`width: ${row.isTimeout ? 100 : row.width}%`}
+            />
+          </span>
+          <span class:list={["value", row.isTimeout && "value--timeout"]}>
+            {row.valueText}
+          </span>
+          {row.sub !== "" && <span class="note">{row.sub}</span>}
+        </li>
+      ))
     }
   </ul>
   <p class="muted direction">
@@ -115,6 +117,20 @@ const rows = products.flatMap((product) => {
     background: color-mix(in srgb, var(--accent) 12%, transparent);
     font-variant-numeric: tabular-nums;
   }
+  .ratio-pill--neutral {
+    color: var(--fg-muted);
+    border-color: var(--line-strong);
+    background: var(--band-bg);
+  }
+  .ratio-pill--timeout {
+    color: #fca5a5;
+    border-color: rgb(251 113 133 / 0.45);
+    background: rgb(251 113 133 / 0.12);
+  }
+  .ratio-pill[hidden],
+  .lead[hidden] {
+    display: none;
+  }
   .figure {
     font-family: var(--font-display);
     font-size: var(--text-2xl);
@@ -135,7 +151,7 @@ const rows = products.flatMap((product) => {
     column-gap: var(--space-3);
     row-gap: var(--space-2);
   }
-  .bar-row {
+  .bars :global(.bar-row) {
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
@@ -143,19 +159,19 @@ const rows = products.flatMap((product) => {
     font-size: var(--text-sm);
     transition: opacity 0.2s ease;
   }
-  .track {
+  .bars :global(.track) {
     height: 0.5rem;
     background: var(--line);
     border-radius: 999px;
     overflow: hidden;
   }
-  .fill {
+  .bars :global(.fill) {
     display: block;
     height: 100%;
     border-radius: 999px;
     background: var(--fg-muted);
   }
-  .fill--timeout {
+  .bars :global(.fill--timeout) {
     background: repeating-linear-gradient(
       -45deg,
       rgb(251 113 133 / 0.45),
@@ -164,25 +180,25 @@ const rows = products.flatMap((product) => {
       rgb(251 113 133 / 0.15) 8px
     );
   }
-  .bar-row--ours .fill {
+  .bars :global(.bar-row--ours .fill) {
     background: var(--accent);
     box-shadow: 0 0 10px rgb(45 212 191 / 0.45);
   }
-  .bar-row--ours .name,
-  .bar-row--ours .value {
+  .bars :global(.bar-row--ours .name),
+  .bars :global(.bar-row--ours .value) {
     color: var(--accent);
     font-weight: 600;
   }
-  .value {
+  .bars :global(.value) {
     font-family: var(--font-mono);
     font-size: var(--text-xs);
     text-align: right;
     font-variant-numeric: tabular-nums;
   }
-  .value--timeout {
+  .bars :global(.value--timeout) {
     color: #fca5a5;
   }
-  .note {
+  .bars :global(.note) {
     grid-column: 2 / -1;
     color: var(--fg-muted);
     font-size: var(--text-xs);
@@ -196,10 +212,86 @@ const rows = products.flatMap((product) => {
     .bars {
       grid-template-columns: 5rem minmax(0, 1fr);
     }
-    .value,
-    .note {
+    .bars :global(.value),
+    .bars :global(.note) {
       grid-column: 1 / -1;
       text-align: left;
     }
   }
 </style>
+
+<script>
+  import {
+    activeProductIds,
+    computeCardModel,
+    escapeHtml,
+    type PageResult,
+    type ProductMeta,
+  } from "../lib/bench-focus.mjs";
+
+  interface PageData {
+    featuredIds: string[];
+    products: Record<string, ProductMeta>;
+    results: Record<string, PageResult>;
+  }
+
+  const page = document.querySelector<HTMLElement>("[data-bench-page]");
+  if (page) {
+    let cachedData: PageData | null = null;
+    const getPageData = (): PageData | null => {
+      if (cachedData) return cachedData;
+      const el = document.getElementById("bench-page-data");
+      if (!el?.textContent) return null;
+      cachedData = JSON.parse(el.textContent) as PageData;
+      return cachedData;
+    };
+
+    page.addEventListener("bench:focus", (event) => {
+      const data = getPageData();
+      if (!data) return;
+      const focused = (event as CustomEvent<{ product?: string }>).detail?.product ?? "all";
+      const visibleIds = activeProductIds(data.featuredIds, focused);
+
+      const cards = page.querySelectorAll<HTMLElement>(
+        '[data-card-interactive="true"][data-result-id]',
+      );
+      for (const card of cards) {
+        const resultId = card.dataset.resultId;
+        const result = resultId ? data.results[resultId] : undefined;
+        if (!result) continue;
+
+        const model = computeCardModel(result, data.products, visibleIds);
+        const bars = card.querySelector<HTMLElement>(".bars");
+        if (bars) {
+          bars.innerHTML = model.rows
+            .map(
+              (row) =>
+                `<li class="bar-row${row.ours ? " bar-row--ours" : ""}" data-product="${escapeHtml(row.id)}">
+                  <span class="name">${escapeHtml(row.name)}</span>
+                  <span class="track" aria-hidden="true">
+                    <span class="fill${row.isTimeout ? " fill--timeout" : ""}" style="width: ${row.isTimeout ? 100 : row.width}%"></span>
+                  </span>
+                  <span class="value${row.isTimeout ? " value--timeout" : ""}">${escapeHtml(row.valueText)}</span>
+                  ${row.sub !== "" ? `<span class="note">${escapeHtml(row.sub)}</span>` : ""}
+                </li>`,
+            )
+            .join("");
+        }
+
+        const pill = card.querySelector<HTMLElement>("[data-card-pill]");
+        if (pill) {
+          pill.hidden = model.pillText === null;
+          pill.textContent = model.pillText ?? "";
+          pill.classList.toggle("ratio-pill--neutral", model.pillTone === "neutral");
+          pill.classList.toggle("ratio-pill--timeout", model.pillTone === "timeout");
+        }
+
+        const leadEl = card.querySelector<HTMLElement>("[data-card-lead]");
+        if (leadEl) {
+          leadEl.hidden = model.leadText === null;
+          leadEl.textContent = model.leadText ?? "";
+        }
+      }
+    });
+  }
+</script>

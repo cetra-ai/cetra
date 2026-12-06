@@ -1,5 +1,6 @@
 ---
 import {
+  ahead,
   barPercent,
   behind,
   formatEntry,
@@ -18,7 +19,7 @@ const { group, results, products } = Astro.props;
 ---
 
 <div class="table-wrap" tabindex="0" role="region" aria-label={group.title} data-bench-table>
-  <table class="fact-table">
+  <table class="fact-table" data-wide={products.length > 4 ? "true" : undefined}>
     <thead>
       <tr>
         <th scope="col">Test</th>
@@ -53,6 +54,7 @@ const { group, results, products } = Astro.props;
                     ? formatRange(v.min, v.max, r.unit)
                     : null;
                 const trail = behind(r, p.id);
+                const leadAhead = ahead(r, p.id);
                 const isTimeout = v?.timeoutSecs !== undefined;
                 const missedHits =
                   !isOurs &&
@@ -60,7 +62,8 @@ const { group, results, products } = Astro.props;
                   cetraHits !== undefined &&
                   cetraHits > 0 &&
                   v?.hits !== undefined &&
-                  v.hits < cetraHits;
+                  v.hits < cetraHits &&
+                  (v.note === undefined || v.hits === 0);
                 const missingCount =
                   missedHits && cetraHits !== undefined && v?.hits !== undefined
                     ? cetraHits - v.hits
@@ -86,9 +89,12 @@ const { group, results, products } = Astro.props;
                   tipParts.push(`Timed out after ${v.timeoutSecs} s`);
                 } else if (trail) {
                   tipParts.push(`${p.name} is ${trail} than cetra`);
+                } else if (leadAhead) {
+                  tipParts.push(`${p.name} is ${leadAhead} than cetra`);
                 }
                 if (v?.p95 !== undefined) tipParts.push(`p95: ${formatValue(v.p95, r.unit)}`);
                 if (range) tipParts.push(`3-run range: ${range}`);
+                if (v?.note !== undefined && (v?.hits ?? 0) > 0) tipParts.push(v.note);
                 const tip = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
 
                 return (
@@ -116,6 +122,7 @@ const { group, results, products } = Astro.props;
                           </span>
                         )}
                         {trail !== null && <span class="behind-pill">{trail}</span>}
+                        {leadAhead !== null && <span class="ahead-pill">{leadAhead}</span>}
                         {missedPill !== null && <span class="warn-pill">{missedPill}</span>}
                         {v.hits !== undefined && (
                           <span class:list={["sub sub--hits muted", missedHits && "sub--warn"]}>
@@ -150,6 +157,19 @@ const { group, results, products } = Astro.props;
   }
   table {
     min-width: 680px;
+  }
+  table[data-wide="true"] {
+    min-width: 1080px;
+  }
+  .fact-table thead th:first-child,
+  .fact-table tbody th {
+    position: sticky;
+    left: 0;
+    background: var(--band-bg);
+    z-index: 2;
+  }
+  .fact-table thead th:first-child {
+    z-index: 3;
   }
   tbody tr {
     transition: background-color 0.16s ease;
@@ -242,6 +262,7 @@ const { group, results, products } = Astro.props;
     transition: transform 0.65s cubic-bezier(0.22, 1, 0.36, 1), background-color 0.16s ease, box-shadow 0.16s ease;
   }
   .behind-pill,
+  .ahead-pill,
   .warn-pill {
     display: inline-block;
     margin-top: 0.3rem;
@@ -256,6 +277,12 @@ const { group, results, products } = Astro.props;
     border: 1px solid var(--line-strong);
     background: var(--surface);
     color: var(--fg-muted);
+    transition: border-color 0.16s ease, color 0.16s ease;
+  }
+  .ahead-pill {
+    border: 1px solid var(--line-strong);
+    background: var(--band-bg);
+    color: var(--fg);
     transition: border-color 0.16s ease, color 0.16s ease;
   }
   .warn-pill {

@@ -1,25 +1,28 @@
 ---
+import { type Product, type VisibilitySweep } from "../data/benchmarks.mjs";
 import {
+  buildSweepFootnote,
+  computeLogScale,
   formatCompactCount,
+  formatLogTick,
   formatRateLabel,
   formatSweepDuration,
-  type Product,
-  type VisibilitySweep,
-} from "../data/benchmarks.mjs";
+  productColor,
+} from "../lib/bench-focus.mjs";
 
 interface Props {
   sweep: VisibilitySweep;
   products: Product[];
+  featuredIds?: string[];
 }
 
-const { sweep, products } = Astro.props;
+const { sweep, products, featuredIds } = Astro.props;
 
-const COLORS: Record<string, string> = {
-  cetra: "#2dd4bf",
-  langfuse: "#f59e0b",
-  laminar: "#a78bfa",
-  phoenix: "#fb7185",
-};
+const initialIds = featuredIds ?? products.map((p) => p.id);
+const productById = new Map(products.map((p) => [p.id, p]));
+const visibleProducts = initialIds
+  .map((id) => productById.get(id))
+  .filter((p): p is Product => p !== undefined);
 
 const W = 860;
 const H = 350;
@@ -31,8 +34,17 @@ const minLogX = Math.log10(sweep.rates[0]);
 const maxLogX = Math.log10(sweep.rates[sweep.rates.length - 1]);
 const xOf = (r: number) => PAD.left + ((Math.log10(r) - minLogX) / (maxLogX - minLogX)) * PW;
 
+const maxMeasuredMs = Math.max(
+  10,
+  ...visibleProducts.flatMap((p) =>
+    (sweep.series[p.id] ?? [])
+      .filter((pt) => !pt.rejected && pt.ms !== undefined)
+      .map((pt) => pt.ms as number),
+  ),
+);
+const logScale = computeLogScale(maxMeasuredMs);
 const LOG_MIN_Y = 5;
-const LOG_MAX_Y = 1_000_000;
+const LOG_MAX_Y = logScale.maxLog;
 const yLog = (ms: number) => {
   const clamped = Math.max(LOG_MIN_Y, Math.min(LOG_MAX_Y, ms));
   const t =
@@ -40,15 +52,11 @@ const yLog = (ms: number) => {
   return PAD.top + PH * (1 - t);
 };
 
-const LOG_TICKS = [
-  { ms: 10, label: "10 ms" },
-  { ms: 50, label: "50 ms", ref: true },
-  { ms: 100, label: "100 ms" },
-  { ms: 1000, label: "1 s" },
-  { ms: 10_000, label: "10 s" },
-  { ms: 60_000, label: "1m" },
-  { ms: 600_000, label: "10m" },
-];
+const LOG_TICKS = logScale.ticks.map((ms) => ({
+  ms,
+  label: formatLogTick(ms),
+  ref: ms === 50,
+}));
 
 const defaultRate = sweep.defaultRate;
 
@@ -57,8 +65,21 @@ const fmtTick = (r: number) => {
   return `${r}/s`;
 };
 
-const fmtAchieved = (n: number) =>
-  `${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n))}/s`;
+const fmtInt = (n: number) =>
+  new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
+const fmtAchieved = (n: number) => `${fmtInt(n)}/s`;
+
+const firstRateText = fmtInt(sweep.rates[0]);
+const lastRateText = fmtInt(sweep.rates[sweep.rates.length - 1]);
+const cetraMeasured = (sweep.series.cetra ?? [])
+  .filter((p) => !p.rejected && p.ms !== undefined)
+  .map((p) => p.ms as number);
+const cetraMaxMs = cetraMeasured.length > 0 ? Math.max(...cetraMeasured) : 0;
+const cetraCeiling = cetraMaxMs > 0 ? Math.ceil(cetraMaxMs) : 0;
+const sweepTitle =
+  cetraMaxMs >= 1000
+    ? `Under ${formatSweepDuration(cetraMaxMs)} from ${firstRateText} to ${lastRateText} spans/s`
+    : `Under ${cetraCeiling} ms from ${firstRateText} to ${lastRateText} spans/s`;
 
 const columns = sweep.rates.map((r, idx) => {
   const x = xOf(r);
@@ -68,9 +89,9 @@ const columns = sweep.rates.map((r, idx) => {
   return { rate: r, x, hitX: prevX, hitW: nextX - prevX, label: fmtTick(r) };
 });
 
-const seriesPaths = products.map((product) => {
+const seriesPaths = visibleProducts.map((product) => {
   const pts = sweep.series[product.id] ?? [];
-  const color = COLORS[product.id] ?? "#a8a29e";
+  const color = productColor(product);
   const ours = product.id === "cetra";
   const measured = pts
     .filter((p) => !p.rejected && p.ms !== undefined)
@@ -79,21 +100,20 @@ const seriesPaths = products.map((product) => {
   const d = measured
     .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
     .join(" ");
-  const cliff =
-    firstRejected && measured.length > 0
-      ? {
-          fromX: measured[measured.length - 1].x,
-          fromY: measured[measured.length - 1].y,
-          toX: xOf(firstRejected.rate),
-          toY: PAD.top + 8,
-        }
-      : null;
-  return { product, color, ours, measured, d, cliff };
+  const rejectionMark = firstRejected
+    ? {
+        x: xOf(firstRejected.rate),
+        y: PAD.top + 8,
+        fromX: measured.length > 0 ? measured[measured.length - 1].x : null,
+        fromY: measured.length > 0 ? measured[measured.length - 1].y : null,
+      }
+    : null;
+  return { product, color, ours, measured, d, rejectionMark };
 });
 
-const defaultCards = products.map((product) => {
+const defaultCards = visibleProducts.map((product) => {
   const pt = (sweep.series[product.id] ?? []).find((p) => p.rate === defaultRate);
-  const color = COLORS[product.id] ?? "#a8a29e";
+  const color = productColor(product);
   const ours = product.id === "cetra";
   const valueText = pt?.rejected
     ? "Rejected"
@@ -115,15 +135,18 @@ const defaultCards = products.map((product) => {
   };
 });
 
+const initialFootnote = buildSweepFootnote(sweep, visibleProducts);
+
 const payloadJson = JSON.stringify({
   holdSecs: sweep.holdSecs,
   runs: sweep.runs,
   defaultRate: sweep.defaultRate,
   rates: sweep.rates,
+  featuredIds: initialIds,
   products: products.map((p) => ({
     id: p.id,
     name: p.name,
-    color: COLORS[p.id] ?? "#a8a29e",
+    color: productColor(p),
     ours: p.id === "cetra",
   })),
   series: sweep.series,
@@ -133,10 +156,10 @@ const payloadJson = JSON.stringify({
 <div class="sweep-block" data-visibility-curve>
   <div class="sweep-head">
     <div>
-      <p class="eyebrow">Equal-rate 120-second burst sweep</p>
-      <h3 class="sweep-title">Under 29 ms from 100 to 40,000 spans/s</h3>
+      <p class="eyebrow">Equal-rate {sweep.holdSecs}-second burst sweep</p>
+      <h3 class="sweep-title">{sweepTitle}</h3>
       <p class="muted sweep-lede">
-        Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} run per rate, clean reset between points).
+        Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} {sweep.runs === 1 ? "run" : "runs"} per rate, clean reset between points).
         Move your cursor across the chart to inspect exact lag, achieved throughput, and errors at each rate.
       </p>
     </div>
@@ -149,11 +172,11 @@ const payloadJson = JSON.stringify({
     </div>
   </div>
 
-  <div class="sweep-legend" aria-label="Chart legend">
+  <div class="sweep-legend" aria-label="Chart legend" data-curve-legend>
     {
-      products.map((p) => (
+      visibleProducts.map((p) => (
         <span class="legend-item" data-series-id={p.id}>
-          <span class="legend-swatch" style={`background: ${COLORS[p.id] ?? "#a8a29e"}`} aria-hidden="true" />
+          <span class="legend-swatch" style={`background: ${productColor(p)}`} aria-hidden="true" />
           <span>{p.name}</span>
         </span>
       ))
@@ -169,7 +192,12 @@ const payloadJson = JSON.stringify({
   </div>
 
   <div class="svg-wrap" data-curve-svg>
-    <svg viewBox={`0 0 ${W} ${H}`} class="curve-svg" role="img" aria-label="Visibility lag versus ingest rate from 100 to 40,000 spans per second">
+    <svg
+      viewBox={`0 0 ${W} ${H}`}
+      class="curve-svg"
+      role="img"
+      aria-label={`Visibility lag versus ingest rate from ${firstRateText} to ${lastRateText} spans per second`}
+    >
       {
         LOG_TICKS.map((t) => {
           const y = yLog(t.ms);
@@ -242,13 +270,13 @@ const payloadJson = JSON.stringify({
       }
 
       <text x={PAD.left + PW / 2} y={H - 5} text-anchor="middle" fill="#a8a29e" font-size="12">
-        Offered ingest rate (spans/s, log scale · 120 s burst)
+        Offered ingest rate (spans/s, log scale · {sweep.holdSecs} s burst)
       </text>
 
       {
         seriesPaths.map((s) => (
           <g class="series-group" data-series-id={s.product.id} pointer-events="none">
-            {s.ours && (
+            {s.ours && s.measured.length > 0 && (
               <path
                 class="draw-path"
                 d={s.d}
@@ -259,34 +287,38 @@ const payloadJson = JSON.stringify({
                 stroke-linejoin="round"
               />
             )}
-            {s.cliff && (
+            {s.rejectionMark && (
               <g class="cliff-mark">
-                <line
-                  x1={s.cliff.fromX.toFixed(1)}
-                  y1={s.cliff.fromY.toFixed(1)}
-                  x2={s.cliff.toX.toFixed(1)}
-                  y2={s.cliff.toY.toFixed(1)}
-                  stroke={s.color}
-                  stroke-width="2"
-                  stroke-dasharray="4 4"
-                  opacity="0.75"
-                />
-                <g transform={`translate(${s.cliff.toX.toFixed(1)}, ${s.cliff.toY.toFixed(1)})`}>
+                {s.rejectionMark.fromX !== null && s.rejectionMark.fromY !== null && (
+                  <line
+                    x1={s.rejectionMark.fromX.toFixed(1)}
+                    y1={s.rejectionMark.fromY.toFixed(1)}
+                    x2={s.rejectionMark.x.toFixed(1)}
+                    y2={s.rejectionMark.y.toFixed(1)}
+                    stroke={s.color}
+                    stroke-width="2"
+                    stroke-dasharray="4 4"
+                    opacity="0.75"
+                  />
+                )}
+                <g transform={`translate(${s.rejectionMark.x.toFixed(1)}, ${s.rejectionMark.y.toFixed(1)})`}>
                   <circle r="7.5" fill="#1b1b1b" stroke="#fb7185" stroke-width="1.5" />
                   <line x1="-3.2" y1="-3.2" x2="3.2" y2="3.2" stroke="#fb7185" stroke-width="2" />
                   <line x1="3.2" y1="-3.2" x2="-3.2" y2="3.2" stroke="#fb7185" stroke-width="2" />
                 </g>
               </g>
             )}
-            <path
-              class="draw-path"
-              d={s.d}
-              fill="none"
-              stroke={s.color}
-              stroke-width={s.ours ? 3 : 2.2}
-              stroke-linecap="round"
-              stroke-linejoin="round"
-            />
+            {s.measured.length > 0 && (
+              <path
+                class="draw-path"
+                d={s.d}
+                fill="none"
+                stroke={s.color}
+                stroke-width={s.ours ? 3 : 2.2}
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            )}
             {s.measured.map((pt) => {
               const sel = pt.rate === defaultRate;
               return (
@@ -324,7 +356,7 @@ const payloadJson = JSON.stringify({
     }
   </div>
 
-  <div class="readouts" data-curve-readouts>
+  <div class="readouts" data-curve-readouts data-count={String(visibleProducts.length)}>
     {
       defaultCards.map((card) => (
         <div
@@ -342,9 +374,7 @@ const payloadJson = JSON.stringify({
     }
   </div>
 
-  <p class="muted sweep-footnote">
-    Above 5,000 spans/s, Langfuse and Laminar hit their HTTP intake ceilings (~3.6k/s and ~4.6k/s), so their backlog plateaus around 5 and 11–13 minutes while cetra ingests up to 38,341 spans/s with zero errors.
-  </p>
+  <p class="muted sweep-footnote" data-curve-footnote>{initialFootnote}</p>
 
   <script type="application/json" data-curve-payload set:html={payloadJson} />
 </div>
@@ -425,24 +455,24 @@ const payloadJson = JSON.stringify({
     margin-top: var(--space-4);
     font-size: var(--text-xs);
   }
-  .legend-item {
+  .sweep-legend :global(.legend-item) {
     display: inline-flex;
     align-items: center;
     gap: 0.45rem;
     transition: opacity 0.2s ease;
   }
-  .legend-item--muted {
+  .sweep-legend :global(.legend-item--muted) {
     color: var(--fg-muted);
   }
-  .legend-better {
+  .sweep-legend :global(.legend-better) {
     margin-left: auto;
   }
-  .legend-swatch {
+  .sweep-legend :global(.legend-swatch) {
     width: 0.8rem;
     height: 0.25rem;
     border-radius: 999px;
   }
-  .legend-x {
+  .sweep-legend :global(.legend-x) {
     color: #fb7185;
     font-family: var(--font-mono);
     font-weight: 700;
@@ -497,6 +527,9 @@ const payloadJson = JSON.stringify({
     grid-template-columns: repeat(4, minmax(0, 1fr));
     gap: var(--space-3);
     margin-top: var(--space-4);
+  }
+  .readouts[data-count="2"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
   .readouts :global(.readout) {
     padding: var(--space-3) var(--space-4);
@@ -553,20 +586,28 @@ const payloadJson = JSON.stringify({
     .sweep-block {
       padding: var(--space-4);
     }
-    .readouts {
+    .readouts,
+    .readouts[data-count="2"] {
       grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>
 
 <script>
-  interface SweepPoint {
-    rate: number;
-    achieved: number;
-    ms?: number;
-    rejected?: boolean;
-    errors: number;
-  }
+  import {
+    activeProductIds,
+    buildSweepFootnote,
+    computeLinearScale,
+    computeLogScale,
+    escapeHtml,
+    formatCompactCount,
+    formatLinearTick,
+    formatLogTick,
+    formatRateLabel,
+    formatSweepDuration,
+    type SweepPoint,
+  } from "../lib/bench-focus.mjs";
+
   interface CurveProduct {
     id: string;
     name: string;
@@ -577,6 +618,7 @@ const payloadJson = JSON.stringify({
     holdSecs: number;
     defaultRate: number;
     rates: number[];
+    featuredIds: string[];
     products: CurveProduct[];
     series: Record<string, SweepPoint[]>;
   }
@@ -587,7 +629,9 @@ const payloadJson = JSON.stringify({
   if (root && payloadEl?.textContent) {
     const data = JSON.parse(payloadEl.textContent) as CurvePayload;
     const svgHost = root.querySelector<HTMLElement>("[data-curve-svg]");
+    const legendHost = root.querySelector<HTMLElement>("[data-curve-legend]");
     const readoutsHost = root.querySelector<HTMLElement>("[data-curve-readouts]");
+    const footnoteEl = root.querySelector<HTMLElement>("[data-curve-footnote]");
     const scaleBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-scale]"));
     const rateBtns = Array.from(root.querySelectorAll<HTMLButtonElement>("[data-curve-pill]"));
     const replayBtn = root.querySelector<HTMLButtonElement>("[data-curve-replay]");
@@ -606,49 +650,33 @@ const payloadJson = JSON.stringify({
       new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(n));
     const fmtTick = (r: number) =>
       r >= 1000 ? `${(r / 1000).toFixed(r % 1000 === 0 ? 0 : 1)}k/s` : `${r}/s`;
-    const fmtRate = (r: number) =>
-      r >= 10_000 && r % 1000 === 0 ? `${r / 1000}k/s` : `${fmtNum(r)}/s`;
-    const fmtErr = (n: number) => {
-      if (n >= 100_000) return `${Math.round(n / 1000)}k`;
-      if (n >= 1000) return `${(n / 1000).toFixed(1).replace(/\.0$/, "")}k`;
-      return fmtNum(n);
-    };
-    const fmtDuration = (ms: number) => {
-      if (Math.round(ms * 10) / 10 < 1000) {
-        return ms >= 100 ? `${Math.round(ms)} ms` : `${(Math.round(ms * 10) / 10).toFixed(1)} ms`;
-      }
-      const secs = ms / 1000;
-      if (secs < 60) {
-        return `${secs >= 100 ? Math.round(secs) : (Math.round(secs * 10) / 10).toFixed(1)} s`;
-      }
-      const total = Math.round(secs);
-      const mins = Math.floor(total / 60);
-      const rem = total % 60;
-      return `${mins}m ${String(rem).padStart(2, "0")}s`;
-    };
 
+    const firstRateText = fmtNum(data.rates[0]);
+    const lastRateText = fmtNum(data.rates[data.rates.length - 1]);
+
+    const productById = new Map(data.products.map((p) => [p.id, p]));
     let scale: "log" | "linear" = "log";
     let selectedRate = data.defaultRate;
+    let focused = "all";
 
-    const LOG_MIN_Y = 5;
-    const LOG_MAX_Y = 1_000_000;
-    const LIN_MAX_Y = 840_000;
+    const getVisibleProducts = (): CurveProduct[] =>
+      activeProductIds(data.featuredIds, focused)
+        .map((id) => productById.get(id))
+        .filter((p): p is CurveProduct => p !== undefined);
 
-    const yOf = (ms: number) => {
-      if (scale === "log") {
-        const clamped = Math.max(LOG_MIN_Y, Math.min(LOG_MAX_Y, ms));
-        const t =
-          (Math.log10(clamped) - Math.log10(LOG_MIN_Y)) /
-          (Math.log10(LOG_MAX_Y) - Math.log10(LOG_MIN_Y));
-        return PAD.top + PH * (1 - t);
-      }
-      const clamped = Math.max(0, Math.min(LIN_MAX_Y, ms));
-      return PAD.top + PH * (1 - clamped / LIN_MAX_Y);
-    };
+    const getMaxMeasuredMs = (visibleProducts: readonly CurveProduct[]): number =>
+      Math.max(
+        10,
+        ...visibleProducts.flatMap((p) =>
+          (data.series[p.id] ?? [])
+            .filter((pt) => !pt.rejected && pt.ms !== undefined)
+            .map((pt) => pt.ms as number),
+        ),
+      );
 
     // Fast in-place highlight update (no SVG rebuild on cursor hover).
-    const updateActiveRate = (rate: number) => {
-      if (rate === selectedRate) return;
+    const updateActiveRate = (rate: number, options?: { force?: boolean }) => {
+      if (rate === selectedRate && !options?.force) return;
       selectedRate = rate;
 
       if (svgHost) {
@@ -684,29 +712,58 @@ const payloadJson = JSON.stringify({
         btn.setAttribute("aria-pressed", String(Number(btn.dataset.curvePill) === rate));
       }
 
+      const visibleProducts = getVisibleProducts();
       if (readoutsHost) {
-        readoutsHost.innerHTML = data.products
+        readoutsHost.dataset.count = String(visibleProducts.length);
+        readoutsHost.innerHTML = visibleProducts
           .map((prod) => {
             const pt = (data.series[prod.id] ?? []).find((p) => p.rate === rate);
             const valText = pt?.rejected
               ? "Rejected"
               : pt?.ms !== undefined
-                ? fmtDuration(pt.ms)
+                ? formatSweepDuration(pt.ms)
                 : "—";
             const detail = pt
-              ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${fmtErr(pt.errors)} errors` : "0 errors"}`
+              ? `${fmtNum(pt.achieved)}/s achieved · ${pt.errors > 0 ? `${formatCompactCount(pt.errors)} errors` : "0 errors"}`
               : "";
-            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${prod.id}">
+            return `<div class="readout${prod.ours ? " readout--ours" : ""}" data-product="${escapeHtml(prod.id)}">
               <div class="readout-top">
-                <span class="readout-name" style="color: ${prod.color}">${prod.name}</span>
-                <span class="readout-rate muted">${fmtRate(rate)}</span>
+                <span class="readout-name" style="color: ${escapeHtml(prod.color)}">${escapeHtml(prod.name)}</span>
+                <span class="readout-rate muted">${escapeHtml(formatRateLabel(rate))}</span>
               </div>
-              <p class="readout-val${pt?.rejected ? " readout-val--bad" : ""}">${valText}</p>
-              <p class="readout-sub muted">${detail}</p>
+              <p class="readout-val${pt?.rejected ? " readout-val--bad" : ""}">${escapeHtml(valText)}</p>
+              <p class="readout-sub muted">${escapeHtml(detail)}</p>
             </div>`;
           })
           .join("");
       }
+    };
+
+    const rebuildLegend = (visibleProducts: readonly CurveProduct[]) => {
+      if (!legendHost) return;
+      const seriesItems = visibleProducts
+        .map(
+          (p) =>
+            `<span class="legend-item" data-series-id="${escapeHtml(p.id)}">
+              <span class="legend-swatch" style="background: ${escapeHtml(p.color)}" aria-hidden="true"></span>
+              <span>${escapeHtml(p.name)}</span>
+            </span>`,
+        )
+        .join("");
+      legendHost.innerHTML = `${seriesItems}
+        <span class="legend-item legend-item--muted">
+          <span class="legend-x" aria-hidden="true">×</span>
+          <span>Endpoint rejected spans</span>
+        </span>
+        <span class="legend-item legend-item--muted legend-better">
+          <span aria-hidden="true">↓</span>
+          <span>Lower is better</span>
+        </span>`;
+    };
+
+    const rebuildFootnote = (visibleProducts: readonly CurveProduct[]) => {
+      if (!footnoteEl) return;
+      footnoteEl.textContent = buildSweepFootnote(data, visibleProducts);
     };
 
     const bindColumnListeners = () => {
@@ -736,36 +793,37 @@ const payloadJson = JSON.stringify({
       });
     };
 
-    // Full SVG rebuild only when changing Y-axis scale (Log Y <-> Linear Y).
+    // Full SVG rebuild when changing Y-axis scale or focused product set.
     const rebuildSvg = (shouldAnimate = false) => {
+      const visibleProducts = getVisibleProducts();
+      const maxMeasuredMs = getMaxMeasuredMs(visibleProducts);
+      const LOG_MIN_Y = 5;
+      const logScale = computeLogScale(maxMeasuredMs);
+      const linScale = computeLinearScale(maxMeasuredMs);
+
+      const yOf = (ms: number) => {
+        if (scale === "log") {
+          const clamped = Math.max(LOG_MIN_Y, Math.min(logScale.maxLog, ms));
+          const t =
+            (Math.log10(clamped) - Math.log10(LOG_MIN_Y)) /
+            (Math.log10(logScale.maxLog) - Math.log10(LOG_MIN_Y));
+          return PAD.top + PH * (1 - t);
+        }
+        const clamped = Math.max(0, Math.min(linScale.maxY, ms));
+        return PAD.top + PH * (1 - clamped / linScale.maxY);
+      };
+
       const ticks =
         scale === "log"
-          ? [
-              { ms: 10, label: "10 ms", ref: false },
-              { ms: 50, label: "50 ms", ref: true },
-              { ms: 100, label: "100 ms", ref: false },
-              { ms: 1000, label: "1 s", ref: false },
-              { ms: 10_000, label: "10 s", ref: false },
-              { ms: 60_000, label: "1m", ref: false },
-              { ms: 600_000, label: "10m", ref: false },
-            ]
-          : [
-              { ms: 0, label: "0 s", ref: false },
-              { ms: 120_000, label: "2m", ref: false },
-              { ms: 240_000, label: "4m", ref: false },
-              { ms: 360_000, label: "6m", ref: false },
-              { ms: 480_000, label: "8m", ref: false },
-              { ms: 600_000, label: "10m", ref: false },
-              { ms: 720_000, label: "12m", ref: false },
-              { ms: 840_000, label: "14m", ref: false },
-            ];
+          ? logScale.ticks.map((ms) => ({ ms, label: formatLogTick(ms), ref: ms === 50 }))
+          : linScale.ticks.map((ms) => ({ ms, label: formatLinearTick(ms), ref: false }));
 
-      let out = `<svg viewBox="0 0 ${W} ${H}" class="curve-svg" role="img" aria-label="Visibility lag versus ingest rate from 100 to 40,000 spans per second">`;
+      let out = `<svg viewBox="0 0 ${W} ${H}" class="curve-svg" role="img" aria-label="Visibility lag versus ingest rate from ${escapeHtml(firstRateText)} to ${escapeHtml(lastRateText)} spans per second">`;
 
       for (const t of ticks) {
-        const y = t.ms === 0 ? PAD.top + PH : yOf(t.ms);
+        const y = scale === "linear" && t.ms === 0 ? PAD.top + PH : yOf(t.ms);
         out += `<line x1="${PAD.left}" y1="${y.toFixed(1)}" x2="${PAD.left + PW}" y2="${y.toFixed(1)}" stroke="${t.ref ? "rgb(45 212 191 / 0.35)" : "rgb(255 255 255 / 0.08)"}" ${t.ref ? 'stroke-dasharray="4 4"' : ""} />`;
-        out += `<text x="${PAD.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${t.ref ? "#5eead4" : "#a8a29e"}" font-size="12" font-family="var(--font-mono)">${t.label}</text>`;
+        out += `<text x="${PAD.left - 10}" y="${(y + 4).toFixed(1)}" text-anchor="end" fill="${t.ref ? "#5eead4" : "#a8a29e"}" font-size="12" font-family="var(--font-mono)">${escapeHtml(t.label)}</text>`;
       }
 
       data.rates.forEach((r, idx) => {
@@ -776,12 +834,12 @@ const payloadJson = JSON.stringify({
         const active = r === selectedRate;
         out += `<rect class="col-hit" data-curve-rate="${r}" data-col-bg="${r}" x="${prevX.toFixed(1)}" y="${PAD.top}" width="${(nextX - prevX).toFixed(1)}" height="${PH}" fill="${active ? "rgb(45 212 191 / 0.1)" : "transparent"}" />`;
         out += `<line data-col-line="${r}" x1="${x.toFixed(1)}" y1="${PAD.top}" x2="${x.toFixed(1)}" y2="${PAD.top + PH}" stroke="${active ? "rgb(45 212 191 / 0.55)" : "rgb(255 255 255 / 0.05)"}" ${active ? 'stroke-dasharray="3 3"' : ""} pointer-events="none" />`;
-        out += `<text data-col-label="${r}" x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)" pointer-events="none">${fmtTick(r)}</text>`;
+        out += `<text data-col-label="${r}" x="${x.toFixed(1)}" y="${H - 24}" text-anchor="middle" fill="${active ? "#2dd4bf" : "#a8a29e"}" font-weight="${active ? "700" : "400"}" font-size="12" font-family="var(--font-mono)" pointer-events="none">${escapeHtml(fmtTick(r))}</text>`;
       });
 
       out += `<text x="${PAD.left + PW / 2}" y="${H - 5}" text-anchor="middle" fill="#a8a29e" font-size="12">Offered ingest rate (spans/s, log scale · ${data.holdSecs} s burst)</text>`;
 
-      for (const prod of data.products) {
+      for (const prod of visibleProducts) {
         const pts = data.series[prod.id] ?? [];
         const measured = pts
           .filter((p) => !p.rejected && p.ms !== undefined)
@@ -795,25 +853,29 @@ const payloadJson = JSON.stringify({
           .map((p, i) => `${i === 0 ? "M" : "L"} ${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
           .join(" ");
 
-        out += `<g class="series-group" data-series-id="${prod.id}" pointer-events="none">`;
-        if (prod.ours) {
+        out += `<g class="series-group" data-series-id="${escapeHtml(prod.id)}" pointer-events="none">`;
+        if (prod.ours && measured.length > 0) {
           out += `<path class="draw-path" d="${d}" fill="none" stroke="rgb(45 212 191 / 0.24)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" />`;
         }
 
         const firstRej = pts.find((p) => p.rejected);
-        if (firstRej && measured.length > 0) {
-          const last = measured[measured.length - 1];
+        if (firstRej) {
           const cx = xOf(firstRej.rate);
           const cy = PAD.top + 8;
-          out += `<line x1="${last.x.toFixed(1)}" y1="${last.y.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${prod.color}" stroke-width="2" stroke-dasharray="4 4" opacity="0.75" />`;
+          if (measured.length > 0) {
+            const last = measured[measured.length - 1];
+            out += `<line x1="${last.x.toFixed(1)}" y1="${last.y.toFixed(1)}" x2="${cx.toFixed(1)}" y2="${cy.toFixed(1)}" stroke="${escapeHtml(prod.color)}" stroke-width="2" stroke-dasharray="4 4" opacity="0.75" />`;
+          }
           out += `<g transform="translate(${cx.toFixed(1)}, ${cy.toFixed(1)})"><circle r="7.5" fill="#1b1b1b" stroke="#fb7185" stroke-width="1.5" /><line x1="-3.2" y1="-3.2" x2="3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /><line x1="3.2" y1="-3.2" x2="-3.2" y2="3.2" stroke="#fb7185" stroke-width="2" /></g>`;
         }
 
-        out += `<path class="draw-path" d="${d}" fill="none" stroke="${prod.color}" stroke-width="${prod.ours ? 3 : 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
+        if (measured.length > 0) {
+          out += `<path class="draw-path" d="${d}" fill="none" stroke="${escapeHtml(prod.color)}" stroke-width="${prod.ours ? 3 : 2.2}" stroke-linecap="round" stroke-linejoin="round" />`;
+        }
 
         for (const pt of measured) {
           const sel = pt.rate === selectedRate;
-          out += `<circle data-pt-rate="${pt.rate}" data-pt-ours="${prod.ours ? "1" : "0"}" data-pt-color="${prod.color}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : prod.color}" stroke="${prod.color}" stroke-width="${sel ? 2.2 : 1}" />`;
+          out += `<circle data-pt-rate="${pt.rate}" data-pt-ours="${prod.ours ? "1" : "0"}" data-pt-color="${escapeHtml(prod.color)}" cx="${pt.x.toFixed(1)}" cy="${pt.y.toFixed(1)}" r="${sel ? 5.5 : prod.ours ? 4.2 : 3.4}" fill="${sel ? "#f5f5f4" : escapeHtml(prod.color)}" stroke="${escapeHtml(prod.color)}" stroke-width="${sel ? 2.2 : 1}" />`;
         }
         out += "</g>";
       }
@@ -844,6 +906,16 @@ const payloadJson = JSON.stringify({
 
     replayBtn?.addEventListener("click", () => animatePaths());
     bindColumnListeners();
+
+    const page = document.querySelector<HTMLElement>("[data-bench-page]");
+    page?.addEventListener("bench:focus", (event) => {
+      focused = (event as CustomEvent<{ product?: string }>).detail?.product ?? "all";
+      const visibleProducts = getVisibleProducts();
+      rebuildLegend(visibleProducts);
+      rebuildSvg(true);
+      updateActiveRate(selectedRate, { force: true });
+      rebuildFootnote(visibleProducts);
+    });
 
     if (!reduced && "IntersectionObserver" in window) {
       let drawn = false;
