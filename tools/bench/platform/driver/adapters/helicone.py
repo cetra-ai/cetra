@@ -223,7 +223,7 @@ class HeliconeAdapter(DockerComposeAdapter):
 
     def _window_bounds(self) -> tuple[str, str]:
         from_ts, to_ts = utc_window_24h(self._window_end)
-        if self._window_end is not None and self._window_include_live_tail:
+        if self._window_end is None or self._window_include_live_tail:
             to_ts = (datetime.now(UTC) + timedelta(minutes=1)).isoformat().replace("+00:00", "Z")
         return from_ts, to_ts
 

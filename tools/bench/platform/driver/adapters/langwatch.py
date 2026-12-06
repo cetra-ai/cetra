@@ -50,7 +50,7 @@ def parse_langwatch_model_rows(data: object) -> list[dict[str, Any]]:
             continue
         count = 0.0
         for v in metrics.values():
-            if isinstance(v, (int, float)):
+            if isinstance(v, (int, float)) and not isinstance(v, bool):
                 count = float(v)
                 break
         rows.append({"model": name, "count": count})

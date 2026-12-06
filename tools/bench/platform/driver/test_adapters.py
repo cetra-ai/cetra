@@ -7,6 +7,7 @@ import hashlib
 import io
 import subprocess
 import tempfile
+import time
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -496,7 +497,7 @@ class AdaptersTest(unittest.TestCase):
                     "metadata.model": {
                         "unknown": {"metadata.trace_id": 500},
                         "": {"metadata.trace_id": 100},
-                        "gpt-4o-mini": {"metadata.trace_id": 120},
+                        "gpt-4o-mini": {"is_enabled": True, "metadata.trace_id": 120},
                         "claude-sonnet-4": {"metadata.trace_id": 340},
                     }
                 }
@@ -625,6 +626,26 @@ class AdaptersTest(unittest.TestCase):
         self.assertEqual(search_res.item_count, 2)
         self.assertEqual(search_res.trace_ids, ["a" * 32, "req-2"])
         self.assertEqual(search_res.meta, {"term": "photosynthesis", "limit": 50})
+
+    def test_helicone_live_window_ms_buffers_upper_bound(self) -> None:
+        hc = HeliconeAdapter(_make_target(), REPO_ROOT)
+        now_ms = int(time.time() * 1000)
+        from_ms, to_ms = hc._window_ms()
+        self.assertLess(from_ms, now_ms)
+        self.assertGreater(to_ms, now_ms)
+
+        anchor = datetime(2026, 6, 15, 12, 0, 0, tzinfo=UTC)
+        anchor_ms = int(anchor.timestamp() * 1000)
+        hc.set_query_window(anchor, include_live_tail=False)
+        anchored_from_ms, anchored_to_ms = hc._window_ms()
+        self.assertGreaterEqual(anchored_to_ms, anchor_ms)
+        self.assertLess(anchored_to_ms, anchor_ms + 1000)
+        self.assertLess(anchored_from_ms, anchored_to_ms)
+
+        hc.set_query_window(anchor, include_live_tail=True)
+        tail_from_ms, tail_to_ms = hc._window_ms()
+        self.assertLess(tail_from_ms, anchor_ms)
+        self.assertGreater(tail_to_ms, int(time.time() * 1000))
 
 
 if __name__ == "__main__":
