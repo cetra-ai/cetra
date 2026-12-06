@@ -22,8 +22,8 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 5. **Be cheap to keep right.** Static, in the main repo, deployed with the docs, checked in CI.
 
 **Non-goals**
-- A blog, newsletter, changelog page or customer stories. The docs already have a changelog (track W). Stories come after the first customers.
-- Sign-up, login or any form on cetra.sh. Those live on the cloud. The site only links to them.
+- A newsletter, comments, changelog page on marketing, or customer stories. *(Amended 2026-12-05 by `docs/website/01-seo-growth-design.md`, `D-W-34`: the engineering `/blog/` and `/rss.xml` supersede the initial no-blog non-goal; newsletters, comments, and customer stories remain non-goals. The docs already have a changelog.)*
+- Sign-up or login on cetra.sh — those still live on `app.cetra.sh`. *(Amended 2026-12-05 by `docs/website/01-seo-growth-design.md`, `D-W-33`: `/contact/` + `POST /api/contact` supersedes the initial no-forms non-goal for general contact, sales, and security inquiries.)*
 - Localisation: English only.
 - A public demo instance, and since §9.11 any link to a standalone demo. The previews embed the web demo on sample data (D-C-22); the real demo is the in-app Demo org (D-C-35), after sign-up.
 - Building the benchmark itself. The site shows its results once they exist (§8, §10 M6).
@@ -45,6 +45,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 | Licence and plans | Open core, MIT core plus `ee/` under ELv2. Plans Free / Starter $30 / Pro $150 / Teams add-on $300 / Enterprise. Units = spans + scores | D172–D178 |
 | Audiences | Developers are the way in; companies pay | User 2026-11-13, `positioning.md` §5 |
 | Product scope sold | **The whole MVP**, including what main added on 2026-11-20/21: prompts and playground (D191), annotation queues (D192), the in-app assistant (D193), issue clustering (D194), coding-agent tracing (D195), `cetra-cli` and the docs MCP (track AO). The site sells hard, and never past what the docs state | User 2026-11-22 (§9.7) |
+| SEO & growth extensions | Clean-slate comparisons (`/compare/` + 9 pages), `/blog/` + `/rss.xml`, `/contact/` + Worker `POST /api/contact`, 4 solution pages (`/coding-agents/`, `/opentelemetry/`, `/llm-evaluation/`, `/mcp-server/`), and a 6-link top-nav cap | `docs/website/01-seo-growth-design.md` (`D-W-31`–`D-W-36`) |
 
 ## 3. Architecture
 
@@ -64,6 +65,7 @@ website/                          (one Astro project, one Cloudflare Pages proje
 ```
 
 **Parts and contracts**
+*(For the SEO & growth extensions — clean-slate comparisons `/compare/` + 9 pages, `/blog/` + `/rss.xml`, `/contact/` + Worker `POST /api/contact`, 4 solution pages `/coding-agents/`, `/opentelemetry/`, `/llm-evaluation/`, `/mcp-server/`, and the 6-link top-nav cap — see `docs/website/01-seo-growth-design.md` §2 and `D-W-31`–`D-W-36`.)*
 - **Marketing layout:** its own header, footer and styles, separate from Starlight. The header links to the docs, the docs header links back to cetra.sh. Starlight's styles never load on marketing pages, and marketing styles never leak into the docs.
 - **Design tokens:** one CSS file of custom properties (colours, type scale, spacing, radii) used by every marketing component. The docs keep their own `custom.css`, aligned on the same brand colours.
 - **Content as data:** typed data files (Astro content collections or TypeScript modules with types) hold everything that repeats or must stay true:
