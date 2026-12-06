@@ -12,6 +12,8 @@ from adapters.base import ToolAdapter
 from adapters.cetra import CetraAdapter, CetraDockerAdapter
 from adapters.laminar import LaminarAdapter
 from adapters.langfuse import LangfuseAdapter
+from adapters.mlflow import MlflowAdapter
+from adapters.opik import OpikAdapter
 from adapters.phoenix import PhoenixAdapter
 
 
@@ -100,6 +102,29 @@ def _make_laminar(
     return LaminarAdapter(target, repo_root, profile)
 
 
+def _make_opik(
+    target: Target,
+    repo_root: Path,
+    profile: str = "default",
+    *,
+    cpus: float | None = None,
+    memory: str | None = None,
+) -> ToolAdapter:
+    del cpus, memory
+    return OpikAdapter(target, repo_root, profile)
+
+
+def _make_mlflow(
+    target: Target,
+    repo_root: Path,
+    profile: str = "default",
+    *,
+    cpus: float | None = None,
+    memory: str | None = None,
+) -> ToolAdapter:
+    return MlflowAdapter(target, repo_root, profile, cpus=cpus, memory=memory)
+
+
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "cetra": ToolSpec(
         name="cetra",
@@ -137,6 +162,32 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         extended_search_warm_iters=2,
         extended_search_budget_secs=130.0,
         default_top_model_override="claude-sonnet-4",
+    ),
+    "opik": ToolSpec(
+        name="opik",
+        factory=_make_opik,
+        in_default_suite=True,
+        truemax_candidate_rates=(2000, 1500, 1000, 750, 500, 250),
+        default_preload_rate=1000.0,
+        default_mixed_rates=(1000.0,),
+        wow_search_iters=10,
+        extended_search_timeout_secs=45.0,
+        extended_search_warm_iters=5,
+        extended_search_budget_secs=25.0,
+        default_top_model_override=None,
+    ),
+    "mlflow": ToolSpec(
+        name="mlflow",
+        factory=_make_mlflow,
+        in_default_suite=True,
+        truemax_candidate_rates=(500, 250, 150, 100, 50),
+        default_preload_rate=100.0,
+        default_mixed_rates=(50.0,),
+        wow_search_iters=3,
+        extended_search_timeout_secs=120.0,
+        extended_search_warm_iters=2,
+        extended_search_budget_secs=130.0,
+        default_top_model_override=None,
     ),
     "cetra-docker": ToolSpec(
         name="cetra-docker",

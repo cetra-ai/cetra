@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import io
 import tempfile
 import unittest
@@ -20,12 +21,16 @@ from adapters import (
     BENCHMARK_TOOLS,
     TOOL_REGISTRY,
     DockerComposeAdapter,
+    MlflowAdapter,
+    OpikAdapter,
     ToolAdapter,
     get_tool_spec,
     make_adapter,
     parse_docker_mem_bytes,
     utc_window_24h,
 )
+from adapters.mlflow import escape_mlflow_like, mlflow_trace_id, strip_mlflow_trace_prefix
+from adapters.opik import filter_opik_model_rows, otel_trace_id_uuidv7_suffix
 from target import LocalTarget
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -59,7 +64,9 @@ class AdaptersTest(unittest.TestCase):
         self.assertEqual(ALL_TOOLS, tuple(TOOL_REGISTRY.keys()))
         for key, spec in TOOL_REGISTRY.items():
             self.assertEqual(spec.name, key)
-        self.assertEqual(BENCHMARK_TOOLS, ("cetra", "langfuse", "laminar", "phoenix"))
+        self.assertEqual(
+            BENCHMARK_TOOLS, ("cetra", "langfuse", "laminar", "phoenix", "opik", "mlflow")
+        )
         self.assertNotIn("cetra-docker", BENCHMARK_TOOLS)
 
     def test_every_tool_spec_has_valid_positive_rates_and_budgets(self) -> None:
@@ -114,7 +121,7 @@ class AdaptersTest(unittest.TestCase):
                     self.assertTrue(ad.compose_dir.is_dir())
                     self.assertTrue(ad.compose_dir.is_relative_to(setups_root))
 
-        for docker_tool in ("cetra-docker", "phoenix"):
+        for docker_tool in ("cetra-docker", "phoenix", "mlflow"):
             limited = make_adapter(docker_tool, target, REPO_ROOT, cpus=2.0, memory="4g")
             self.assertIsInstance(limited, DockerComposeAdapter)
             if isinstance(limited, DockerComposeAdapter):
@@ -124,7 +131,7 @@ class AdaptersTest(unittest.TestCase):
     def test_extended_endpoint_runners_match_expected_contracts(self) -> None:
         target = _make_target()
         trace_ids = ["0" * 32]
-        for tool in ("cetra", "cetra-docker", "langfuse", "laminar"):
+        for tool in ("cetra", "cetra-docker", "langfuse", "laminar", "opik", "mlflow"):
             with self.subTest(tool=tool):
                 ad = make_adapter(tool, target, REPO_ROOT)
                 ep_fns, pag_fn = extended_suite.build_endpoint_runners(ad, "gpt-4o", trace_ids)
@@ -214,6 +221,138 @@ class AdaptersTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "^unknown tool: nonexistent$"):
                 extended_suite.main(["--tools", "nonexistent", "--out", str(es_out)])
             self.assertFalse(es_out.exists())
+
+    def test_opik_uuidv7_suffix_is_deterministic_and_rfc4122_v7(self) -> None:
+        otel_hex = "0123456789abcdef0123456789abcdef"
+        suffix = otel_trace_id_uuidv7_suffix(otel_hex)
+        self.assertEqual(len(suffix), 23)
+        self.assertRegex(suffix, r"^-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+        self.assertEqual(suffix[1], "7")
+        self.assertIn(suffix[6], {"8", "9", "a", "b"})
+
+        digest = bytearray(hashlib.sha256(bytes.fromhex(otel_hex)).digest()[:10])
+        digest[0] = (digest[0] & 0x0F) | 0x70
+        digest[2] = (digest[2] & 0x3F) | 0x80
+        expected = (
+            f"-{digest[0]:02x}{digest[1]:02x}-{digest[2]:02x}{digest[3]:02x}-{digest[4:10].hex()}"
+        )
+        self.assertEqual(suffix, expected)
+        self.assertEqual(otel_trace_id_uuidv7_suffix(f"  {otel_hex.upper()}  "), expected)
+
+        for bad in ("", "abcd", "0" * 30, "0" * 34):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                otel_trace_id_uuidv7_suffix(bad)
+
+    def test_opik_filter_model_rows_drops_sentinels(self) -> None:
+        raw_results = [
+            {"name": "Unknown", "data": []},
+            {"name": "__others__", "data": []},
+            {"name": "", "data": []},
+            {"name": "gpt-4o", "data": [{"value": 10}]},
+        ]
+        self.assertEqual(
+            filter_opik_model_rows(raw_results),
+            [{"model": "gpt-4o", "data": [{"value": 10}]}],
+        )
+
+    def test_opik_and_mlflow_ingest_configs(self) -> None:
+        target = _make_target()
+        opik = OpikAdapter(target, REPO_ROOT)
+        opik_cfg = opik.ingest_config()
+        self.assertEqual(
+            opik_cfg.endpoint,
+            f"http://{target.host}:8081/v1/private/otel/v1/traces",
+        )
+        self.assertEqual(
+            opik_cfg.headers,
+            ["Comet-Workspace: default", "projectName: Default Project"],
+        )
+
+        mlflow = MlflowAdapter(target, REPO_ROOT)
+        mlflow_cfg = mlflow.ingest_config()
+        self.assertEqual(mlflow_cfg.endpoint, f"http://{target.host}:5000/v1/traces")
+        self.assertEqual(mlflow_cfg.headers, ["x-mlflow-experiment-id: 0"])
+
+    def test_mlflow_trace_id_and_like_escaping(self) -> None:
+        raw = "0123456789abcdef0123456789abcdef"
+        prefixed = f"tr-{raw}"
+        self.assertEqual(mlflow_trace_id(raw), prefixed)
+        self.assertEqual(mlflow_trace_id(f"  {prefixed} "), prefixed)
+        self.assertEqual(strip_mlflow_trace_prefix(prefixed), raw)
+        self.assertEqual(strip_mlflow_trace_prefix(raw), raw)
+        self.assertEqual(
+            escape_mlflow_like(r"a\b%c_d'e"),
+            r"a\\b\%c\_d''e",
+        )
+
+    def test_opik_and_mlflow_specs_in_registry(self) -> None:
+        self.assertIn("opik", BENCHMARK_TOOLS)
+        self.assertIn("mlflow", BENCHMARK_TOOLS)
+
+        opik_spec = get_tool_spec("opik")
+        self.assertEqual(opik_spec.truemax_candidate_rates, (2000, 1500, 1000, 750, 500, 250))
+        self.assertEqual(opik_spec.default_preload_rate, 1000.0)
+        self.assertEqual(opik_spec.default_mixed_rates, (1000.0,))
+        self.assertEqual(opik_spec.wow_search_iters, 10)
+        self.assertEqual(opik_spec.extended_search_timeout_secs, 45.0)
+        self.assertEqual(opik_spec.extended_search_warm_iters, 5)
+        self.assertEqual(opik_spec.extended_search_budget_secs, 25.0)
+        self.assertIsNone(opik_spec.default_top_model_override)
+
+        mlflow_spec = get_tool_spec("mlflow")
+        self.assertEqual(mlflow_spec.truemax_candidate_rates, (500, 250, 150, 100, 50))
+        self.assertEqual(mlflow_spec.default_preload_rate, 100.0)
+        self.assertEqual(mlflow_spec.default_mixed_rates, (50.0,))
+        self.assertEqual(mlflow_spec.wow_search_iters, 3)
+        self.assertEqual(mlflow_spec.extended_search_timeout_secs, 120.0)
+        self.assertEqual(mlflow_spec.extended_search_warm_iters, 2)
+        self.assertEqual(mlflow_spec.extended_search_budget_secs, 130.0)
+        self.assertIsNone(mlflow_spec.default_top_model_override)
+
+    def test_opik_footprint_excludes_init_containers_and_deduplicates_images(self) -> None:
+        opik = OpikAdapter(_make_target(), REPO_ROOT)
+        mock_rows = [
+            {
+                "ContainerName": "cetra-bench-opik-clickhouse-init-1",
+                "ID": "sha256:alpine321",
+                "Repository": "docker.io/library/alpine",
+                "Tag": "3.21",
+                "Size": 8_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-opik-minio-init-1",
+                "ID": "sha256:minioimg",
+                "Repository": "docker.io/cloudpirates/image-minio",
+                "Tag": "RELEASE.2025-10-15T17-29-55Z-hardened",
+                "Size": 150_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-opik-mc-1",
+                "ID": "sha256:minioimg",
+                "Repository": "docker.io/cloudpirates/image-minio",
+                "Tag": "RELEASE.2025-10-15T17-29-55Z-hardened",
+                "Size": 150_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-opik-minio-1",
+                "ID": "sha256:minioimg",
+                "Repository": "docker.io/cloudpirates/image-minio",
+                "Tag": "RELEASE.2025-10-15T17-29-55Z-hardened",
+                "Size": 150_000_000,
+            },
+            {
+                "ContainerName": "cetra-bench-opik-backend-1",
+                "ID": "sha256:opikbackend",
+                "Repository": "ghcr.io/comet-ml/opik/opik-backend",
+                "Tag": "2.4.7",
+                "Size": 500_000_000,
+            },
+        ]
+        with mock.patch.object(OpikAdapter, "_compose_images", return_value=mock_rows):
+            fp = opik.footprint()
+        self.assertEqual(fp["services"], 8)
+        self.assertEqual(fp["containers"], 8)
+        self.assertEqual(fp["image_bytes"], 650_000_000)
 
 
 if __name__ == "__main__":

@@ -15,6 +15,8 @@ from adapters.base import (
 from adapters.cetra import CetraAdapter, CetraDockerAdapter
 from adapters.laminar import LaminarAdapter
 from adapters.langfuse import LangfuseAdapter
+from adapters.mlflow import MlflowAdapter
+from adapters.opik import OpikAdapter
 from adapters.phoenix import PhoenixAdapter
 from adapters.registry import (
     ALL_TOOLS,
@@ -39,6 +41,8 @@ __all__ = [
     "IngestConfig",
     "LaminarAdapter",
     "LangfuseAdapter",
+    "MlflowAdapter",
+    "OpikAdapter",
     "PhoenixAdapter",
     "ToolAdapter",
     "ToolSpec",
