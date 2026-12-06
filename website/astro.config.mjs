@@ -1,3 +1,7 @@
+import { createReadStream, existsSync, readFileSync, statSync } from "node:fs";
+import { extname, normalize, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { brotliCompressSync, gzipSync } from "node:zlib";
 import sitemap from "@astrojs/sitemap";
 import starlight from "@astrojs/starlight";
 import { defineConfig } from "astro/config";
@@ -7,11 +11,104 @@ import starlightOpenAPI, { openAPISidebarGroups } from "starlight-openapi";
 import starlightSidebarTopics from "starlight-sidebar-topics";
 import { ALWAYS_NOINDEX, MARKETING_ROUTES } from "./src/marketing/routes.mjs";
 
+const DEMO_DIST_DIR = resolve(fileURLToPath(new URL("../web/dist-demo", import.meta.url)));
+const DEMO_MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".png": "image/png",
+  ".webp": "image/webp",
+  ".woff2": "font/woff2",
+  ".json": "application/json; charset=utf-8",
+};
+const DEMO_COMPRESSIBLE = new Set([".html", ".js", ".css", ".svg", ".json"]);
+
+/** Serves `../web/dist-demo` at `/demo/*` with Brotli/gzip during `astro dev` (same-origin preview). */
+function serveDemoInDev() {
+  const cache = new Map();
+  return {
+    name: "cetra-serve-demo-dev",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const rawUrl = req.url ?? "";
+        const [pathname] = rawUrl.split("?");
+        if (!pathname.startsWith("/demo/")) {
+          next();
+          return;
+        }
+        let rel;
+        try {
+          rel = normalize(decodeURIComponent(pathname.slice("/demo/".length))).replace(
+            /^(\.\.[/\\])+/,
+            "",
+          );
+        } catch {
+          next();
+          return;
+        }
+        const filePath = resolve(DEMO_DIST_DIR, rel === "" ? "index.html" : rel);
+        if (
+          !filePath.startsWith(`${DEMO_DIST_DIR}/`) ||
+          !existsSync(filePath) ||
+          statSync(filePath).isDirectory()
+        ) {
+          next();
+          return;
+        }
+        const ext = extname(filePath);
+        const contentType = DEMO_MIME[ext] ?? "application/octet-stream";
+        const isHashed = /\/(assets|embed-assets|embed-trace-assets)\//.test(filePath);
+        const cacheControl = isHashed ? "public, max-age=31536000, immutable" : "no-cache";
+        const accept = String(req.headers["accept-encoding"] ?? "");
+        const enc = DEMO_COMPRESSIBLE.has(ext)
+          ? accept.includes("br")
+            ? "br"
+            : accept.includes("gzip")
+              ? "gzip"
+              : ""
+          : "";
+        if (enc) {
+          const stat = statSync(filePath);
+          const key = `${filePath}:${stat.mtimeMs}:${enc}`;
+          let body = cache.get(key);
+          if (!body) {
+            const raw = readFileSync(filePath);
+            body = enc === "br" ? brotliCompressSync(raw) : gzipSync(raw);
+            cache.set(key, body);
+          }
+          res.writeHead(200, {
+            "Content-Type": contentType,
+            "Content-Encoding": enc,
+            "Content-Length": body.length,
+            "Cache-Control": cacheControl,
+            Vary: "Accept-Encoding",
+          });
+          res.end(req.method === "HEAD" ? undefined : body);
+          return;
+        }
+        const stat = statSync(filePath);
+        res.writeHead(200, {
+          "Content-Type": contentType,
+          "Content-Length": stat.size,
+          "Cache-Control": cacheControl,
+        });
+        if (req.method === "HEAD") res.end();
+        else createReadStream(filePath).pipe(res);
+      });
+    },
+  };
+}
+
 // The site is cetra.sh: the landing page at `/` (src/pages/index.astro) and the
 // documentation under `/docs/` (src/content/docs/docs/), D-W-2.
 export default defineConfig({
   site: "https://cetra.sh",
   trailingSlash: "always",
+  vite: {
+    plugins: [serveDemoInDev()],
+  },
   integrations: [
     // Starlight adds its own sitemap unless one is present; this one leaves out noindex pages.
     sitemap({

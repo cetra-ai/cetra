@@ -58,6 +58,7 @@ export default defineConfig(({ mode }) => {
   const embedEntry = mode === "embed-trace" ? "./embed-trace.html" : "./embed.html";
   const embedAssetsDir = mode === "embed-trace" ? "embed-trace-assets" : "embed-assets";
   return {
+    base: isDemoOut ? (process.env.CETRA_DEMO_BASE ?? "/") : "/",
     plugins: [
       ...(isEmbedBuild
         ? []

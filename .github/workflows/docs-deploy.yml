@@ -34,7 +34,7 @@ jobs:
         run: |
           set -o pipefail
           files="$(gh api --paginate "repos/$REPO/pulls/$PR/files" --jq '.[].filename')"
-          if grep -qE '^(website/|\.github/actions/js/|CHANGELOG\.md$|crates/server/openapi\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|justfile$|\.github/workflows/docs-deploy\.yml$)' <<<"$files"; then
+          if grep -qE '^(website/|web/|fixtures/api/|\.github/actions/js/|CHANGELOG\.md$|crates/server/openapi\.json$|package\.json$|pnpm-lock\.yaml$|pnpm-workspace\.yaml$|\.node-version$|justfile$|\.github/workflows/docs-deploy\.yml$)' <<<"$files"; then
             echo "site=true" >> "$GITHUB_OUTPUT"
           else
             echo "site=false" >> "$GITHUB_OUTPUT"
