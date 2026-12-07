@@ -5,69 +5,100 @@
   <img alt="cetra" src="assets/brand/cetra-logo.svg" height="64">
 </picture>
 
-### Open-source LLM observability in one binary.<br>Traces, evals, prompts, issues and alerts, in our cloud or on your server.
+### Open-source LLM and AI agent observability in one Rust binary.<br>40,281 spans/s ingest, 13.5 ms 1M-span search, 86.7 MiB idle RAM, zero ClickHouse.
 
-**[Start free](https://app.cetra.sh/signup)** · [Self-host](https://cetra.sh/docs/self-hosting/deploy/) · [Docs](https://cetra.sh/docs/) · [Compare](https://cetra.sh/compare/)
+**[Start free](https://app.cetra.sh/signup?ref=github-readme)** · **[Live interactive demo](https://cetra.sh/)** · [Self-host](https://cetra.sh/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Benchmarks](https://cetra.sh/benchmarks/) · [Compare](https://cetra.sh/compare/)
 
-[![Release](https://img.shields.io/github/v/release/cetra-ai/cetra?include_prereleases&label=release)](https://github.com/cetra-ai/cetra/releases)
+[![Release](https://img.shields.io/github/v/release/cetra-ai/cetra?label=release)](https://github.com/cetra-ai/cetra/releases)
 [![PyPI](https://img.shields.io/pypi/v/cetra-sdk?label=pypi%20cetra-sdk)](https://pypi.org/project/cetra-sdk/)
-[![npm](https://img.shields.io/npm/v/@cetra-ai/sdk/next?label=npm%20%40cetra-ai%2Fsdk)](https://www.npmjs.com/package/@cetra-ai/sdk)
+[![npm](https://img.shields.io/npm/v/@cetra-ai/sdk?label=npm%20%40cetra-ai%2Fsdk)](https://www.npmjs.com/package/@cetra-ai/sdk)
 [![Licence: MIT core](https://img.shields.io/badge/licence-MIT%20core-blue)](LICENSE)
 
-<img src="website/src/assets/screenshots/marketing-trace-view.png" alt="The cetra trace view: a support bot's span tree with durations and costs, and the root span's input and output." width="900">
+<br>
 
+<a href="https://cetra.sh/">
+  <img src="assets/readme/hero-trace.png" alt="cetra timeline waterfall showing a support-agent trace with an Anthropic 429 rate-limit error, GPT-4.1 fallback, span costs, scores and message inspector." width="900">
+</a>
+
+<sub>Try the live interactive waterfall, SQL console and coding-agent dashboards directly on <a href="https://cetra.sh/">cetra.sh</a>, no signup required.</sub>
 
 </div>
 
 ## Why cetra
 
-- **One binary, nothing to babysit.** `cetra serve` is the whole product: OpenTelemetry ingestion,
-  its own storage engine, the API and the web UI. Others ask you to run ClickHouse, Postgres, Redis
-  and a queue. cetra keeps its data in one directory, or in any S3-compatible bucket.
-- **Fast at volume, on one machine.** A write-ahead log and columnar files queried by cetra's own
-  engine, built in Rust. See [Benchmarks](#benchmarks).
-- **Find what's broken before your users do.** Online evaluations score live traffic with LLM
-  judges and code checks, issues group failures by fingerprint and topic, and alerts reach Slack,
-  email or a signed webhook.
-- **Ask anything in SQL.** A read-only SQL console, the same SQL over the API, and an MCP server, so
-  you and your coding agent can query every span.
-- **No lock-in.** Standard OpenTelemetry in (OTLP over HTTP and gRPC), with the GenAI conventions,
-  OpenInference, OpenLLMetry and the Vercel AI SDK understood out of the box. An MIT core you can
-  host yourself.
+- **One Rust binary, zero ClickHouse sprawl.** `cetra serve` runs OTLP ingestion, normalization, write-ahead log, columnar storage (`.cetra` + `.ctpk` content-addressed packs), vectorized SQL engine, online evaluators, alerts, MCP server and the embedded web UI in one process. Keep data in one local directory or any S3-compatible bucket.
+- **Fast at volume on one machine.** Sustains `40,281 spans/s` with `16.7 ms` live visibility lag, searches 1 million spans (ASCII and unspaced CJK) in `13.5 ms`, and fits 1M spans into `870 MiB` on disk (`86.7 MiB` idle RAM, `0.5 s` restart).
+- **OpenTelemetry native, zero rewrite.** Speaks OTLP/HTTP (`:8080` / `:4318`) and OTLP/gRPC (`:4317`), normalizing `gen_ai.*`, OpenInference, OpenLLMetry, Vercel AI SDK, Langfuse, Laminar and 80+ integrations into one schema at ingest.
+- **Built for AI agents and coding agents.** Full nested agent, LLM, tool, retriever and guardrail timelines, plus one-command CLI telemetry (`cetra agents setup`) for Claude Code, Codex CLI, Gemini CLI, GitHub Copilot and 6 more coding agents with optional `--no-content` privacy.
+- **Evals, issues, SQL and MCP in the same box.** Run budgeted LLM judges and code checks on live traffic, cluster regressions into issues, query every span in SQL, alert via Slack/email/HMAC webhooks, and let Claude Code or Cursor query production via read-only MCP.
+
+## Benchmarks (1M spans)
+
+Reproducible head-to-head benchmark run on `2026-12-02` on the same 6-core Linux VM (`Intel Core i7-8700`, `94 GiB` RAM, virtio SSD) using 1 million realistic spans (`7.4 KiB`/span from OpenAssistant `oasst2`, medians of 3 runs). Harness and raw measurements live in [`tools/bench/platform`](tools/bench/platform).
+
+| Metric | **cetra** | Langfuse `4.86` | Laminar `2026-11-28` | Phoenix `22.0.1` |
+|---|---|---|---|---|
+| Self-hosted footprint | **1 process** | 7 containers | 7 containers | 2 containers |
+| Top sustained ingest (`600 s`) | **`40,281 spans/s`** | `1,000 spans/s` | `500 spans/s` | `150 spans/s` |
+| Live visibility lag (at half top rate) | **`16.7 ms`** (`21k/s`) | `1,111 ms` (`500/s`) | `522 ms` (`250/s`) | `326 ms` (`75/s`) |
+| 1M-span full-text search (`"machine learning"`) | **`13.5 ms`** | `541 ms` | `353 ms` | Timed out (`> 120 s`) |
+| 1M-span unspaced CJK search (`"人工智能"`) | **`52.0 ms`** (`299` hits) | `19.6 ms` (`0` hits) | `17.4 ms` (`0` hits) | Timed out (`> 120 s`) |
+| 4-user mixed concurrency | **`179 req/s`** | `10.9 req/s` | `11.1 req/s` | `1.03 req/s` |
+| Idle memory (cold start) | **`86.7 MiB`** | `2.9 GiB` | `835 MiB` | `525 MiB` |
+| Disk on 1M spans (settled) | **`870 MiB`** | `10.7 GiB` | `24.0 GiB` | `8.6 GiB` |
+| Restart with 1M spans | **`0.5 s`** | `47.3 s` | `49.5 s` | `31.9 s` |
+
+Full methodology, caveats and interactive charts: [cetra.sh/benchmarks](https://cetra.sh/benchmarks/) · [1M-span benchmark writeup](https://cetra.sh/blog/1m-span-llm-observability-benchmark/).
+
+## Inside cetra
+
+<table>
+  <tr>
+    <td width="50%"><b>Coding-agent spend by repo and model</b><br>Track Claude Code, Codex, Gemini CLI, Copilot and 6 more agents with one CLI command and optional <code>--no-content</code> privacy.<br><br><a href="https://cetra.sh/coding-agents/"><img src="assets/readme/coding-agents.png" alt="Coding agents dashboard showing 7-day cost per repository and cost by model donut chart."></a></td>
+    <td width="50%"><b>Vectorized SQL over every trace and span</b><br>Query normalized tokens, costs, scores and metadata across every SDK from the UI, REST API, CLI Parquet export or MCP.<br><br><a href="https://cetra.sh/opentelemetry/"><img src="assets/readme/sql-console.png" alt="cetra SQL console querying trace correctness and cost per answer across releases."></a></td>
+  </tr>
+  <tr>
+    <td><b>Side-by-side experiment comparison</b><br>Compare prompt and model runs against golden datasets with score deltas, improved/regressed counts and item-level diffs.<br><br><a href="https://cetra.sh/llm-evaluation/"><img src="assets/readme/experiments.png" alt="Experiment comparison showing improved score deltas and item-by-item pass/fail diffs."></a></td>
+    <td><b>Automatic issue clustering and regressions</b><br>Group production errors and low evaluator scores into triaged issues with affected user counts, examples and resolved/regressed markers.<br><br><a href="https://cetra.sh/ai-agents/"><img src="assets/readme/issues.png" alt="Issue detail view showing 14-day occurrences chart with Resolved and Regressed markers and failing examples."></a></td>
+  </tr>
+</table>
+
+Also built in: prompt versioning and a side-by-side playground, budgeted online LLM judges and code checks, annotation queues, rolling `1m`-`24h` Slack/email/HMAC alerts, in-app AI assistant, GDPR erasure that rewrites `.cetra`/`.ctpk` packs in O(1) memory, and Enterprise SSO/SCIM/audit logs.
 
 ## Get started
 
-### cetra Cloud: the fastest way
+### 1. cetra Cloud (fastest)
 
-[Sign up](https://app.cetra.sh/signup) and send your first trace in a minute. The **Free plan**
-includes 100k units a month, in the EU or the US region. Paid plans start at
-$30 a month ([pricing](https://cetra.sh/pricing/)).
+[Sign up free](https://app.cetra.sh/signup?ref=github-readme-start) in EU (`eu1`) or US (`us1`). The **Free plan** includes 100k spans + scores per month with no credit card required; paid plans start at $30/month with unlimited seats ([pricing](https://cetra.sh/pricing/)).
 
-### Let your coding agent do it
-
-```bash
-npx @cetra-ai/cli@latest init
-```
-
-It signs you in, writes your keys to `.env`, installs the cetra skill for your coding agent, and
-prints the prompt that instruments your app.
-
-### Self-host it
+### 2. Self-host in one command
 
 ```bash
 curl -fsSL https://cetra.sh/install.sh | sh
 cetra serve
 ```
 
-Open the setup link it logs, and create the first admin, organization and project. cetra listens
-on port 8080 for the UI, the API and OTLP/HTTP, and on 4317 for OTLP/gRPC. Docker, Kubernetes,
-S3 and backups: see the [self-hosting guide](https://cetra.sh/docs/self-hosting/deploy/).
+Or run with Docker:
 
-A release build sends one anonymous heartbeat a day: the version, the platform, bucketed counts
-and which features are in use. Set `CETRA_TELEMETRY=off` to turn it off; every field is listed
-in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports).
+```bash
+docker run -p 8080:8080 -p 4318:4318 -v cetra-data:/data \
+  -e CETRA_PUBLIC_URL=http://localhost:8080 \
+  ghcr.io/cetra-ai/cetra:latest
+```
 
-### Send a trace
+Open the setup link logged at startup to create your admin, organization and project. `cetra` listens on `:8080` (UI, API, OTLP/HTTP), `:4318` (OTLP/HTTP), and `:4317` (OTLP/gRPC). For Kubernetes, S3 object storage and backups, see the [self-hosting guide](https://cetra.sh/docs/self-hosting/deploy/).
+
+> Release builds send one anonymous daily heartbeat (version, platform, bucketed counts and feature flags). Set `CETRA_TELEMETRY=off` to disable it; every field is documented in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports).
+
+### 3. Instrument an app or coding agent
+
+**Guided setup with your coding agent:**
+
+```bash
+npx @cetra-ai/cli@latest init
+```
+
+**Python SDK** (TypeScript, OpenTelemetry, LangChain, Vercel AI SDK, LiteLLM and 80+ more in [integrations](https://cetra.sh/integrations/)):
 
 ```bash
 pip install cetra-sdk
@@ -84,81 +115,48 @@ def answer(question: str) -> str:
     return llm(question)
 ```
 
-Using TypeScript, LangChain, the OpenAI Agents SDK, LiteLLM or plain OpenTelemetry? See the
-[quick start](https://cetra.sh/docs/get-started/quickstart/) and the
-[integrations](https://cetra.sh/integrations/).
+**Trace your team's coding agents** (Claude Code, Codex CLI, Gemini CLI, Copilot, Qwen Code, Pi, OpenClaw, OpenCode, Goose, Oh My Pi):
 
-## What you get
-
-<table>
-  <tr>
-    <td width="50%"><b>Traces, sessions and users</b><br>Every span with its cost, tokens and latency, full-text search, and a filter language.<br><img src="website/src/assets/screenshots/trace-list.png" alt="The trace list with cost, tokens and duration columns."></td>
-    <td width="50%"><b>Evaluations on live traffic</b><br>LLM judges and code checks score new traces as they arrive, with a spend cap.<br><img src="website/src/assets/screenshots/marketing-evaluate.png" alt="An evaluator scoring traces."></td>
-  </tr>
-  <tr>
-    <td><b>Issues that find you</b><br>Failures grouped by fingerprint and topic, with their trend and the users they hit.<br><img src="website/src/assets/screenshots/marketing-issue.png" alt="An issue page with its occurrences chart."></td>
-    <td><b>Prompts and a playground</b><br>Versioned prompts, side-by-side comparison and a playground on your own LLM connections.<br><img src="website/src/assets/screenshots/marketing-playground.png" alt="The prompt playground."></td>
-  </tr>
-  <tr>
-    <td><b>Datasets and experiments</b><br>Versioned datasets, CSV and JSONL import, and runs you compare side by side.<br><img src="website/src/assets/screenshots/experiments.png" alt="Experiment runs compared."></td>
-    <td><b>SQL over every trace</b><br>A read-only SQL console, the same queries over the API and the MCP server.<br><img src="website/src/assets/screenshots/sql-console.png" alt="The SQL console."></td>
-  </tr>
-  <tr>
-    <td><b>Your coding agents, traced</b><br>Claude Code, Codex, Cursor and seven more: what each session cost, and what it did.<br><img src="website/src/assets/screenshots/marketing-coding-cost.png" alt="Coding-agent sessions with their cost."></td>
-    <td><b>Alerts and dashboards</b><br>Alerts on errors, latency, cost and scores, sent to Slack, email or a signed webhook.<br><img src="website/src/assets/screenshots/marketing-alerts.png" alt="Alert rules."></td>
-  </tr>
-</table>
-
-Also: annotation queues for reviewers, an in-app assistant on your own LLM connection, per-trace
-deletion that erases the data, retention limits, and SSO, SCIM and audit logs for teams that need
-them.
-
-## Benchmarks
-
-> [!NOTE]
-> **TODO:** benchmark results land here: ingest throughput, disk per million spans and query
-> latency, against Langfuse, Phoenix and a plain Parquet setup, with the commands to rerun them.
-
-| | cetra | Langfuse | Phoenix |
-|---|---|---|---|
-| Ingest, spans per second | TODO | TODO | TODO |
-| Disk per million spans | TODO | TODO | TODO |
-| Trace list query, p50 / p99 | TODO | TODO | TODO |
-| Machine | TODO | TODO | TODO |
+```bash
+export CETRA_INGEST_KEY="<SK_CETRA_KEY>"
+cetra agents setup claude-code          # pass --no-content for metadata-only telemetry
+```
 
 ## How cetra compares
 
-| | **cetra** | Langfuse | Phoenix | LangSmith | Opik |
-|---|---|---|---|---|---|
-| What you run to self-host | **One binary** | 6 services incl. ClickHouse | One container | Enterprise add-on | 8 services incl. ClickHouse |
-| Self-hosted licence | **MIT core** | MIT, `ee/` commercial | Elastic 2.0 | Proprietary | Apache-2.0 |
-| OpenTelemetry | **HTTP and gRPC** | HTTP only | HTTP and gRPC | HTTP only | HTTP only |
-| SQL over your data | **Yes** | No | No | No | No |
-| Automatic issue detection | **Yes** | Not documented | Not documented | Plus and up | Not documented |
-| Alerts | **Slack, email, webhook** | Slack, PagerDuty, webhook | Arize AX only | Slack, PagerDuty | Slack, PagerDuty, webhook |
-| Free cloud tier | **100k units/month** | 50k units/month | Free account | 5k traces/month | 25k spans/month |
+| | **cetra** | Langfuse | Laminar | Phoenix | LangSmith | Opik |
+|---|---|---|---|---|---|---|
+| Self-hosted stack | **1 Rust binary** | 7 containers | 7 containers | 2 containers | Enterprise add-on | 8 containers |
+| Self-hosted licence | **MIT core** | MIT (`ee/` commercial) | Apache-2.0 (Signals need licence) | Elastic 2.0 | Proprietary | Apache-2.0 |
+| OpenTelemetry | **HTTP & gRPC** | HTTP only | HTTP & gRPC | HTTP & gRPC | HTTP only | HTTP only |
+| Built-in SQL console | **Yes** | No | Yes | No | No | No |
+| Coding-agent CLI setup | **10 agents (`--no-content`)** | Manual | Manual | Manual | Manual | Manual |
+| Automatic issue clustering | **Yes (MIT)** | No | Signals (licence self-hosted) | No | Plus and up | No |
+| Alerts | **Slack, email, HMAC webhook** | Slack, PagerDuty, webhook | Email, Slack (Signals) | Arize AX only | Slack, PagerDuty | Slack, PagerDuty, webhook |
+| Free cloud tier | **100k units/mo** | 50k units/mo | 1 GB, 7-day retention | Free tier | 5k traces/mo | 25k spans/mo |
 
-<sub>From each product's public docs and pricing, checked on 2026-11-20. Sources and the full
-tables: [cetra.sh/compare](https://cetra.sh/compare/).</sub>
+<sub>Full feature matrices and cited sources: [cetra.sh/compare](https://cetra.sh/compare/).</sub>
+
+## Engineering deep dives
+
+- [Benchmarking LLM observability at 1M spans](https://cetra.sh/blog/1m-span-llm-observability-benchmark/)
+- [Replacing seven containers with one Rust binary](https://cetra.sh/blog/replacing-seven-containers-with-one-rust-binary/)
+- [OTel GenAI vs. OpenInference vs. OpenLLMetry](https://cetra.sh/blog/opentelemetry-genai-openinference-openllmetry-guide/)
+- [Tracking coding-agent spend across engineering teams](https://cetra.sh/blog/tracking-coding-agent-spend-across-engineering-teams/)
 
 ## Open source and paid
 
-The core, everything above except the enterprise features, is under the [MIT licence](LICENSE).
-You can run it yourself for free.
+The core platform (everything above except enterprise access controls) is under the [MIT licence](LICENSE). Self-host it free with zero limits on volume, seats or retention.
 
-A few directories (`crates/server/src/ee/`, `crates/token/`, `crates/saml/`, `web/src/ee/` and
-`tools/license/`) are under the Elastic License 2.0: single sign-on, SCIM, audit logs and the
-other enterprise features need a licence key. [cetra Cloud](https://cetra.sh/pricing/) is how we
-fund the project: we run it, upgrade it and back it up, so you don't have to.
+A small set of enterprise modules (`crates/server/src/ee/`, `crates/token/`, `crates/saml/`, `web/src/ee/` and `tools/license/`) is under the Elastic License 2.0 (SSO/SAML, SCIM, audit logs and enterprise governance). [cetra Cloud](https://cetra.sh/pricing/) funds ongoing development.
 
 ## Community and support
 
-- [GitHub issues](https://github.com/cetra-ai/cetra/issues) for bugs and feature requests.
-- [Documentation](https://cetra.sh/docs/), including the [API reference](https://cetra.sh/docs/reference/api/overview/).
-- [Status](https://status.cetra.sh) of cetra Cloud.
-- Email: [hello@cetra.sh](mailto:hello@cetra.sh).
+- [GitHub issues](https://github.com/cetra-ai/cetra/issues) for bugs and feature requests
+- [Documentation](https://cetra.sh/docs/) and [API reference](https://cetra.sh/docs/reference/api/overview/)
+- [Status page](https://status.cetra.sh) for cetra Cloud
+- Email: [hello@cetra.sh](mailto:hello@cetra.sh)
 
 ## Contributing
 
-Read [AGENTS.md](AGENTS.md) for the layout, the rules and the `just` commands, the
-[technical specification](docs/spec/README.md), and the [roadmap](docs/roadmap.md).
+Read [AGENTS.md](AGENTS.md) for workspace layout, rules and `just` recipes, the [technical specification](docs/spec/README.md), and the [roadmap](docs/roadmap.md).
