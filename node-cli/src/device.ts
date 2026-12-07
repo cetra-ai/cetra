@@ -73,14 +73,25 @@ export function isUserCode(text: string): boolean {
   return /^[A-Z]{4}-[A-Z]{4}$/.test(text);
 }
 
-/** `pat-cetra-` and 32 ASCII letters or digits. */
+const PAT_KEY = /^pat-cetra-(?:[a-z0-9]{1,63}-)?[A-Za-z0-9]{32}$/;
+const SECRET_KEY = /^sk-cetra-(?:[a-z0-9]{1,63}-)?[A-Za-z0-9]{32}$/;
+const CELL_PAT_KEY = /^pat-cetra-([a-z0-9]{1,63})-[A-Za-z0-9]{32}$/;
+const CELL_SECRET_KEY = /^sk-cetra-([a-z0-9]{1,63})-[A-Za-z0-9]{32}$/;
+
+/** `pat-cetra-`, optional `<cell>-`, and 32 ASCII letters or digits. */
 export function isPersonalToken(text: string): boolean {
-  return /^pat-cetra-[A-Za-z0-9]{32}$/.test(text);
+  return PAT_KEY.test(text);
 }
 
-/** `sk-cetra-` and 32 ASCII letters or digits. */
+/** `sk-cetra-`, optional `<cell>-`, and 32 ASCII letters or digits. */
 export function isSecretKey(text: string): boolean {
-  return /^sk-cetra-[A-Za-z0-9]{32}$/.test(text);
+  return SECRET_KEY.test(text);
+}
+
+/** Cloud base URL encoded in a cell-encoded key or PAT, or `undefined`. */
+export function cloudCellUrl(text: string): string | undefined {
+  const match = CELL_SECRET_KEY.exec(text) ?? CELL_PAT_KEY.exec(text);
+  return match?.[1] === undefined ? undefined : `https://${match[1]}.cetra.sh`;
 }
 
 /** An organization or project slug: lower-case words of letters and digits joined by single `-`,

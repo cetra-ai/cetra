@@ -367,6 +367,117 @@ describe.skipIf(process.platform !== "linux")("cetra-cli init", () => {
     expect(error).toMatchObject({ message: "could not write .env", code: Exit.Write });
   });
 
+  it("omits CETRA_BASE_URL when a Cloud cell-encoded key matches grantServer and strips stale URLs", async () => {
+    const cloudServer = "https://eu1.cetra.sh";
+    const cloudPat = `pat-cetra-eu1-${"A".repeat(32)}`;
+    const cloudKey = `sk-cetra-eu1-${"B".repeat(32)}`;
+    const cloudAnswers: CannedAnswer[] = [
+      { status: 200, body: { status: "ready" } },
+      { status: 200, body: { ...DEVICE_CODE, verification_uri_complete: `${cloudServer}/device` } },
+      {
+        status: 200,
+        body: {
+          server: cloudServer,
+          token: cloudPat,
+          project: { id: PROJECT_ID, org_slug: "acme", slug: "demo", name: "Demo" },
+          ingest_key: cloudKey,
+        },
+      },
+    ];
+    const server = await canned(cloudAnswers);
+    const { config, dir } = await setup();
+    const { io, stdout, stderr } = capture({ XDG_CONFIG_HOME: config }, dir);
+
+    const code = await init(
+      ["--url", server.url, "--dir", dir, "--yes", "--no-browser", "--no-skill", "--json"],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(Exit.Ok);
+    const out = JSON.parse(stdout[0] ?? "") as { prompt: string };
+    expect(out.prompt).toContain("The API key is CETRA_API_KEY in .env:");
+    expect(out.prompt).not.toContain("CETRA_BASE_URL");
+    expect(await readFile(join(dir, ".env"), "utf8")).toBe(
+      `# cetra (npx @cetra-ai/cli init)\nCETRA_API_KEY=${cloudKey}\n`,
+    );
+    expect([...stdout, ...stderr].join("\n")).not.toContain(cloudPat);
+    expect([...stdout, ...stderr].join("\n")).not.toContain(cloudKey);
+
+    // Overwriting an existing .env removes any stale CETRA_BASE_URL.
+    const server2 = await canned(cloudAnswers);
+    const { config: config2, dir: dir2 } = await setup();
+    await writeFile(
+      join(dir2, ".env"),
+      `FOO=bar\nCETRA_BASE_URL=http://localhost:8080\nCETRA_API_KEY=${OLD_KEY}\n`,
+    );
+    const io2 = capture({ XDG_CONFIG_HOME: config2 }, dir2);
+    const code2 = await init(
+      ["--url", server2.url, "--dir", dir2, "--yes", "--no-browser", "--no-skill"],
+      io2.io,
+      deps,
+    );
+    expect(code2).toBe(Exit.Ok);
+    expect(await readFile(join(dir2, ".env"), "utf8")).toBe(`FOO=bar\nCETRA_API_KEY=${cloudKey}\n`);
+  });
+
+  it("writes CETRA_BASE_URL when a cell-encoded key does not match grantServer", async () => {
+    const cloudKey = `sk-cetra-eu1-${"B".repeat(32)}`;
+    const server = await canned([
+      { status: 200, body: { status: "ready" } },
+      { status: 200, body: DEVICE_CODE },
+      { status: 200, body: { ...GRANT, ingest_key: cloudKey } },
+    ]);
+    const { config, dir } = await setup();
+    const { io, stdout } = capture({ XDG_CONFIG_HOME: config }, dir);
+
+    const code = await init(
+      ["--url", server.url, "--dir", dir, "--yes", "--no-browser", "--no-skill", "--json"],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(Exit.Ok);
+    const out = JSON.parse(stdout[0] ?? "") as { prompt: string };
+    expect(out.prompt).toContain("CETRA_BASE_URL");
+    expect(await readFile(join(dir, ".env"), "utf8")).toBe(
+      `# cetra (npx @cetra-ai/cli init)\nCETRA_BASE_URL=${GRANT_SERVER}\nCETRA_API_KEY=${cloudKey}\n`,
+    );
+  });
+
+  it("keeps omitting CETRA_BASE_URL when keeping an existing cell-encoded key matching grantServer", async () => {
+    const cloudServer = "https://eu1.cetra.sh";
+    const existingCloudKey = `sk-cetra-eu1-${"C".repeat(32)}`;
+    const newCloudKey = `sk-cetra-eu1-${"B".repeat(32)}`;
+    const server = await canned([
+      { status: 200, body: { status: "ready" } },
+      { status: 200, body: DEVICE_CODE },
+      {
+        status: 200,
+        body: {
+          server: cloudServer,
+          token: `pat-cetra-eu1-${"A".repeat(32)}`,
+          project: { id: PROJECT_ID, org_slug: "acme", slug: "demo", name: "Demo" },
+          ingest_key: newCloudKey,
+        },
+      },
+    ]);
+    const { config, dir } = await setup();
+    await writeFile(join(dir, ".env"), `CETRA_API_KEY=${existingCloudKey}\n`);
+    const { io, stdout, stderr } = capture({ XDG_CONFIG_HOME: config }, dir);
+
+    const code = await withoutTerminal(() =>
+      init(["--url", server.url, "--dir", dir, "--no-browser", "--no-skill", "--json"], io, deps),
+    );
+
+    expect(code).toBe(Exit.Ok);
+    const out = JSON.parse(stdout[0] ?? "") as { prompt: string };
+    expect(out.prompt).toContain("The API key is CETRA_API_KEY in .env:");
+    expect(out.prompt).not.toContain("CETRA_BASE_URL");
+    expect(await readFile(join(dir, ".env"), "utf8")).toBe(`CETRA_API_KEY=${existingCloudKey}\n`);
+    expect(stderr).toContain("kept the existing CETRA_API_KEY in .env");
+  });
+
   it("gives exit 2 for --agents with --no-skill, an unknown agent, and a missing --dir", async () => {
     const { config, dir } = await setup();
     const { io } = capture({ XDG_CONFIG_HOME: config }, dir);

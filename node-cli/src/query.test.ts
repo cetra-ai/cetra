@@ -1,7 +1,7 @@
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { credentialsPath, saveToken } from "./credentials.js";
 import { CliError, Exit, type Io } from "./errors.js";
 import { writeLink } from "./link.js";
@@ -28,6 +28,7 @@ const temporary: string[] = [];
 const servers: CannedServer[] = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
   for (const server of servers.splice(0)) await server.close();
   for (const dir of temporary.splice(0)) await rm(dir, { recursive: true, force: true });
 });
@@ -288,6 +289,71 @@ describe.skipIf(process.platform !== "linux")("cetra-cli query", () => {
       code: Exit.SignIn,
     });
     expect(server.requests).toEqual([]);
+  });
+
+  it("resolves https://<cell>.cetra.sh from a cell-encoded CETRA_TOKEN without sending it to link.server", async () => {
+    const cellToken = `pat-cetra-eu1-${"D".repeat(32)}`;
+    const linkServer = await canned([{ status: 200, body: ONE_ROW }]);
+    const { config, cwd } = await dirs();
+    await writeLink(cwd, {
+      server: linkServer.url,
+      org: "acme",
+      project: "demo",
+      project_id: PROJECT_ID,
+    });
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify(ONE_ROW), { status: 200 }));
+    const { io, stdout } = fakeIo({ XDG_CONFIG_HOME: config, CETRA_TOKEN: cellToken }, cwd);
+
+    const code = await query(["SELECT 1 AS n"], io, deps);
+
+    expect(code).toBe(Exit.Ok);
+    expect(stdout).toEqual(["n", "-", "1"]);
+    expect(linkServer.requests).toEqual([]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url, init] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe(`https://eu1.cetra.sh${PROJECT_PATH}`);
+    expect((init?.headers as Record<string, string> | undefined)?.Authorization).toBe(
+      `Bearer ${cellToken}`,
+    );
+  });
+
+  it("prefers explicit --url over a cell-encoded CETRA_TOKEN", async () => {
+    const cellToken = `pat-cetra-eu1-${"D".repeat(32)}`;
+    const server = await canned([{ status: 200, body: ONE_ROW }]);
+    const { config, cwd } = await dirs();
+    const { io, stdout } = fakeIo({ XDG_CONFIG_HOME: config, CETRA_TOKEN: cellToken }, cwd);
+
+    const code = await query(
+      ["SELECT 1 AS n", "--url", server.url, "--project", "acme/demo"],
+      io,
+      deps,
+    );
+
+    expect(code).toBe(Exit.Ok);
+    expect(stdout).toEqual(["n", "-", "1"]);
+    expect(server.requests).toHaveLength(1);
+    expect(server.requests[0]?.headers.authorization).toBe(`Bearer ${cellToken}`);
+  });
+
+  it("skips reading .cetra/project.json when CETRA_TOKEN carries a cell and --project is passed", async () => {
+    const cellToken = `pat-cetra-eu1-${"D".repeat(32)}`;
+    const { config, cwd } = await dirs();
+    await mkdir(join(cwd, ".cetra"), { recursive: true });
+    await writeFile(join(cwd, ".cetra", "project.json"), "{not valid json");
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValue(new Response(JSON.stringify(ONE_ROW), { status: 200 }));
+    const { io, stdout } = fakeIo({ XDG_CONFIG_HOME: config, CETRA_TOKEN: cellToken }, cwd);
+
+    const code = await query(["SELECT 1 AS n", "--project", "acme/demo"], io, deps);
+
+    expect(code).toBe(Exit.Ok);
+    expect(stdout).toEqual(["n", "-", "1"]);
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
+    const [url] = fetchSpy.mock.calls[0] ?? [];
+    expect(url).toBe(`https://eu1.cetra.sh${PROJECT_PATH}`);
   });
 
   it("takes the server, project and token from CETRA_URL, CETRA_PROJECT and CETRA_TOKEN", async () => {

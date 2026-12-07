@@ -87,6 +87,33 @@ describe("setVariables", () => {
       expect((error as CliError).code).toBe(Exit.Write);
     }
   });
+
+  it("removes variables set to undefined while keeping comments and other vars", () => {
+    const text =
+      "# keep\nFOO=1\nCETRA_BASE_URL=http://localhost:8080\nexport CETRA_BASE_URL=http://other\nCETRA_API_KEY=old\nBAR=2\n";
+    expect(
+      setVariables(text, {
+        CETRA_BASE_URL: undefined,
+        CETRA_API_KEY: "sk-cetra-eu1-new",
+      }),
+    ).toBe("# keep\nFOO=1\nCETRA_API_KEY=sk-cetra-eu1-new\nBAR=2\n");
+  });
+
+  it("returns empty string when text is undefined and all values are undefined", () => {
+    expect(setVariables(undefined, { CETRA_BASE_URL: undefined })).toBe("");
+    expect(setVariables(undefined, { CETRA_BASE_URL: undefined, CETRA_API_KEY: "sk-x" })).toBe(
+      "# cetra (npx @cetra-ai/cli init)\nCETRA_API_KEY=sk-x\n",
+    );
+  });
+
+  it("leaves missing variables alone when set to undefined", () => {
+    expect(setVariables("# comment\nFOO=1\n", { CETRA_BASE_URL: undefined })).toBe(
+      "# comment\nFOO=1\n",
+    );
+    expect(
+      setVariables("CETRA_BASE_URL=http://localhost:8080\n", { CETRA_BASE_URL: undefined }),
+    ).toBe("");
+  });
 });
 
 describe("readVariable", () => {

@@ -35,21 +35,33 @@ export async function writeEnvFile(path: string, text: string): Promise<void> {
 }
 
 /** Sets `values` in an env file's text. Lines that assign a name are replaced in place (keeping
- *  `export` and a CR), other lines, comments and order are kept, missing names are appended. A
- *  new file (`text` undefined) starts with a header comment. Keeps a leading BOM and CRLF line
+ *  `export` and a CR), or removed when its value is `undefined`; other lines, comments and order
+ *  are kept, and missing defined names are appended. A new file (`text` undefined) starts with a
+ *  header comment when any value is defined, or returns `""`. Keeps a leading BOM and CRLF line
  *  endings. The values are checked first. */
-export function setVariables(text: string | undefined, values: Record<string, string>): string {
+export function setVariables(
+  text: string | undefined,
+  values: Record<string, string | undefined>,
+): string {
   for (const [name, value] of Object.entries(values)) {
-    if (!VALUE.test(value)) throw new CliError(`invalid value for ${name}`, Exit.Write);
+    if (value !== undefined && !VALUE.test(value)) {
+      throw new CliError(`invalid value for ${name}`, Exit.Write);
+    }
   }
-  const source = text ?? "";
-  const bom = source.startsWith("\uFEFF") ? "\uFEFF" : "";
-  const body = source.slice(bom.length);
+  const defined = Object.entries(values).filter(
+    (entry): entry is [string, string] => entry[1] !== undefined,
+  );
+  if (text === undefined) {
+    if (defined.length === 0) return "";
+    return [HEADER, ...defined.map(([name, value]) => `${name}=${value}`), ""].join("\n");
+  }
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  const body = text.slice(bom.length);
   const eolSuffix = body.includes("\r\n") ? "\r" : "";
   const lines = body.split("\n");
   if (lines[lines.length - 1] === "") lines.pop();
 
-  const out: string[] = text === undefined ? [HEADER] : [];
+  const out: string[] = [];
   const found = new Set<string>();
   for (const line of lines) {
     const cr = line.endsWith("\r") ? "\r" : "";
@@ -57,12 +69,15 @@ export function setVariables(text: string | undefined, values: Record<string, st
     const name = match?.[2];
     if (match !== null && name !== undefined && Object.hasOwn(values, name)) {
       found.add(name);
-      out.push(`${match[1] ?? ""}${name}=${values[name]}${cr}`);
+      const next = values[name];
+      if (next !== undefined) {
+        out.push(`${match[1] ?? ""}${name}=${next}${cr}`);
+      }
     } else {
       out.push(line);
     }
   }
-  for (const [name, value] of Object.entries(values)) {
+  for (const [name, value] of defined) {
     if (!found.has(name)) out.push(`${name}=${value}${eolSuffix}`);
   }
   return out.length === 0 ? "" : `${bom}${out.join("\n")}\n`;

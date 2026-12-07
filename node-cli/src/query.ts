@@ -1,5 +1,6 @@
 import { optionsHelp, parseOptions } from "./args.js";
 import { chosenServer, credentialsPath, loadCredentials, serverUrl } from "./credentials.js";
+import { cloudCellUrl } from "./device.js";
 import { CliError, type Deps, Exit, type ExitCode, type Io } from "./errors.js";
 import { problemMessage, requestJson } from "./http.js";
 import { findLink, LINK_FILE, type ProjectLink } from "./link.js";
@@ -13,7 +14,10 @@ const LINES: [string, string][] = [
   ["--to <TIME>", "The window end (exclusive), RFC 3339. Needs --from"],
   ["--limit <N>", "Most rows, from 1 to 10000. Default 100"],
   ["--json", "Print {columns, rows, truncated} on stdout"],
-  ["--url <URL>", "The server. Defaults to CETRA_URL, the project link, or the saved server"],
+  [
+    "--url <URL>",
+    "The server. Defaults to CETRA_URL, the CETRA_TOKEN cell, the project link, or the saved server",
+  ],
   ["--project <PROJECT>", "org/project. Defaults to CETRA_PROJECT, then the project link"],
   ["-h, --help", "Show this help"],
 ];
@@ -63,18 +67,24 @@ export async function query(args: string[], io: Io, deps: Deps = {}): Promise<Ex
   }
   const limit = parseLimit(values.limit);
 
-  // The server comes from --url or CETRA_URL, else from the project link, else from the single
-  // saved server in credentials.toml. The project comes from --project or CETRA_PROJECT, else from
-  // the link. The link is read only when needed.
+  // The server comes from --url or CETRA_URL, else from a cell-encoded CETRA_TOKEN, else from the
+  // project link, else from the single saved server in credentials.toml. The project comes from
+  // --project or CETRA_PROJECT, else from the link. The link is read only when needed.
   const flagServer = values.url ?? nonEmpty(io.env.CETRA_URL);
   const flagProject = values.project ?? nonEmpty(io.env.CETRA_PROJECT);
+  const envToken = nonEmpty(io.env.CETRA_TOKEN);
+  const envTokenCellUrl = envToken === undefined ? undefined : cloudCellUrl(envToken);
   const link =
-    flagServer === undefined || flagProject === undefined ? await findLink(io.cwd) : undefined;
+    (flagServer === undefined && envTokenCellUrl === undefined) || flagProject === undefined
+      ? await findLink(io.cwd)
+      : undefined;
 
   let saved: Map<string, string> | undefined;
   let server: string;
   if (flagServer !== undefined) {
     server = serverUrl(flagServer);
+  } else if (envTokenCellUrl !== undefined) {
+    server = envTokenCellUrl;
   } else if (link !== undefined) {
     server = linkServer(link);
   } else {
@@ -93,11 +103,11 @@ export async function query(args: string[], io: Io, deps: Deps = {}): Promise<Ex
     throw new CliError("no project: run `cetra-cli init`, or pass --project", Exit.Usage);
   }
 
-  // CETRA_TOKEN is sent only to a server the user named (--url or CETRA_URL). A server from the
-  // link file or credentials.toml never gets an environment token: the link can be committed, so it
-  // may name any server, and a saved server already uses its own saved token.
-  const fromFlag = flagServer !== undefined;
-  let token = fromFlag ? nonEmpty(io.env.CETRA_TOKEN) : undefined;
+  // CETRA_TOKEN is sent only to a server the user named (--url or CETRA_URL), or to the Cloud cell
+  // encoded in CETRA_TOKEN itself. A server from the link file or credentials.toml never gets an
+  // environment token: the link can be committed, so it may name any server, and a saved server
+  // already uses its own saved token.
+  let token = flagServer !== undefined || envTokenCellUrl !== undefined ? envToken : undefined;
   if (token === undefined) {
     saved ??= await loadCredentials(credentialsPath(io.env));
     token = saved.get(server);
