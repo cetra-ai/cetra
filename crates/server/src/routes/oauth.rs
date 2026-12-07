@@ -15,7 +15,7 @@ use serde::Deserialize;
 use crate::audit;
 use crate::auth::oidc::flow::{self, LoginError, StartError};
 use crate::auth::oidc::state_cookie;
-use crate::auth::session::{SessionOrigin, start_session};
+use crate::auth::session::{SessionOrigin, cell_hint_cookie, start_session};
 use crate::http::AppState;
 use crate::http::access::{Access, RouteDef};
 use crate::http::client_ip::ClientIp;
@@ -138,7 +138,11 @@ async fn callback(
                     return Ok(response);
                 }
             };
-            redirect(&logged_in.redirect, [clear, session])
+            let mut cookies = vec![clear, session];
+            if let Some(cell) = cell_hint_cookie(&state) {
+                cookies.push(cell);
+            }
+            redirect(&logged_in.redirect, cookies)
         }
         Err(LoginError::Internal(error)) => {
             let mut response = ApiError::Internal(error).into_response();
@@ -1657,5 +1661,43 @@ mod tests {
             .send()
             .await;
         crate::http::restore::tests::assert_refused(&response, "external sign-in");
+    }
+
+    #[tokio::test]
+    async fn cloud_oauth_callback_sets_cell_hint_cookie() {
+        let idp = MockIdp::start().await;
+        let issuer = idp.issuer().to_owned();
+        let app = TestApp::with_config(move |config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://us1.cetra.sh\"").unwrap();
+            config.auth.signup = SignupPolicy::Open;
+            config.auth.oidc = vec![oidc(&issuer)];
+        })
+        .await;
+        setup_admin(&app).await;
+
+        let pending = begin(&app, "oidc:mock", "/traces").await;
+        let code = idp.issue_code(grant("grace", &pending, "grace@example.com", Some(true)));
+        let response = finish(
+            &app,
+            "oidc:mock",
+            &pending,
+            &format!("code={code}&state={}", pending.state),
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::FOUND);
+        assert_eq!(location(&response), "/traces");
+        let cookies = set_cookies(&response);
+        assert!(
+            cookies.iter().any(|c| c.starts_with("cetra_session=")),
+            "{cookies:?}"
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c
+                    == "cetra_cell=us1; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000"),
+            "{cookies:?}"
+        );
     }
 }
