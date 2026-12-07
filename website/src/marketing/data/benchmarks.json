@@ -1124,15 +1124,13 @@
           "value": 19.62,
           "min": 19.61,
           "max": 21.54,
-          "hits": 0,
-          "note": "ClickHouse token index skips unspaced CJK"
+          "hits": 0
         },
         "laminar": {
           "value": 17.36,
           "min": 16.34,
           "max": 17.36,
-          "hits": 0,
-          "note": "Quickwit default tokenizer skips unspaced CJK"
+          "hits": 0
         },
         "phoenix": {
           "timeoutSecs": 120
