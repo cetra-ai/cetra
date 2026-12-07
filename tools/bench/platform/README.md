@@ -1,6 +1,6 @@
 # Competitor Benchmark Harness (`tools/bench/platform`)
 
-Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, and **Arize Phoenix** on identical hardware, dataset, and self-hosted configurations.
+Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, **Arize Phoenix**, **Opik**, and **MLflow GenAI** on identical hardware, dataset, and self-hosted configurations.
 
 ## Components
 
@@ -13,11 +13,13 @@ Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **La
   - `langfuse/docker-compose.yml`: Langfuse `4.86` (web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO).
   - `laminar/`: Laminar (app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey + ClickHouse XML configs).
   - `phoenix/docker-compose.yml`: Arize Phoenix `22.0.1` + PostgreSQL 17.
+  - `opik/`: Comet Opik `2.4.7` (Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO, ZooKeeper + ClickHouse XML & Nginx configs).
+  - `mlflow/docker-compose.yml`: MLflow `3.18.0` (`--workers 4`) + PostgreSQL 17.
 - **`driver/`**: Python `3.12` benchmark runner (`uv` project, stdlib runtime only; `ruff` + `mypy --strict` dev tools):
   - `bench.py`: Single-tool `smoke`, `run`, `wow`, and `summarize` commands.
   - `run_equal_truemax_600s.py`: Suite 1 — 3-run `600 s` sustained ingest ceiling, half-rate live visibility, `50k`-span core queries, idle memory, and cold startup.
   - `run_equal_1m_suites.py`: Suites 2 & 3 — 3-run `1M`-span settled disk, mixed read+write load, 12-query `limit=500` search matrix, UI/API endpoints, and 4-user concurrency.
-  - `run_visibility_sweep.py`: Equal-rate `120 s` burst visibility-lag sweep across `100` to `40,000` spans/s on all four products with no visibility timeout (`--timeout-secs 0`).
+  - `run_visibility_sweep.py`: Equal-rate `120 s` burst visibility-lag sweep across `100` to `40,000` spans/s with no visibility timeout (`--timeout-secs 0`).
   - `extended_suite.py`: Standalone `1M`-span search matrix, UI endpoints, and 4-user concurrency runner.
   - `export_site.py`: Export raw Suite 1/2/3 and visibility-sweep JSON runs into validated `website/src/marketing/data/benchmarks.json`.
 
@@ -65,7 +67,7 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 ```bash
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_truemax_600s.py \
-  --tools cetra,langfuse,laminar,phoenix \
+  --tools cetra,langfuse,laminar,phoenix,opik,mlflow \
   --runs 3 \
   --out target/bench-results/equal-truemax-600s
 ```
@@ -74,7 +76,7 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 ```bash
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_1m_suites.py \
-  --tools cetra,langfuse,laminar,phoenix \
+  --tools cetra,langfuse,laminar,phoenix,opik,mlflow \
   --runs 3 \
   --snapshots-dir target/bench-snapshots \
   --wow-out target/bench-results/equal-wow-1m \
@@ -86,7 +88,7 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 ```bash
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \
-  --tools cetra phoenix laminar langfuse \
+  --tools cetra phoenix laminar langfuse opik mlflow \
   --hold-secs 120 \
   --timeout-secs 0 \
   --out-dir target/bench-results/visibility-sweep-120s
