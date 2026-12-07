@@ -19,6 +19,7 @@ import { textProblems } from "./compare.mjs";
  * @typedef {{ label: string, mib: number }} DiskComponent
  * @typedef {{ product: string, target: string, probe: string, outcome: string }} FailedProbe
  * @typedef {{ name: string, reason: string }} Exclusion
+ * @typedef {{ short: string, detail: string }} Omission
  * @typedef {{ id: string, title: string, lede: string }} Group
  * @typedef {{ id: string, group: string, label: string, method: string, unit: Unit,
  *   better: "higher" | "lower", values: Record<string, Value> }} Result
@@ -56,6 +57,7 @@ import { textProblems } from "./compare.mjs";
  *   failedProbes?: FailedProbe[],
  *   exclusions?: Exclusion[],
  *   methodologyNotes?: Caveat[],
+ *   omissions?: Record<string, Omission>,
  * }} Benchmarks
  */
 
@@ -766,6 +768,33 @@ export function validate(b, now) {
   ]);
   checkTextRecords(problems, b.exclusions, "exclusions", ["name", "reason"]);
   checkTextRecords(problems, b.methodologyNotes, "methodologyNotes", ["title", "detail"]);
+
+  if (b.omissions !== undefined) {
+    if (!b.omissions || typeof b.omissions !== "object" || Array.isArray(b.omissions)) {
+      problems.push("omissions must be an object");
+    } else {
+      for (const [pid, item] of Object.entries(b.omissions)) {
+        if (!productIds.has(pid)) {
+          problems.push(`omissions: unknown product ${pid}`);
+        }
+        const prefix = `omissions.${pid}`;
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          problems.push(`${prefix}: must be an object`);
+          continue;
+        }
+        if (isText(item.short, 30) && isFilled(item.short)) {
+          problems.push(...textProblems(`${prefix}.short`, item.short));
+        } else {
+          problems.push(`${prefix}.short: must be 1 to 30 characters`);
+        }
+        if (isText(item.detail, 160) && isFilled(item.detail)) {
+          problems.push(...textProblems(`${prefix}.detail`, item.detail));
+        } else {
+          problems.push(`${prefix}.detail: must be 1 to 160 characters`);
+        }
+      }
+    }
+  }
 
   return problems;
 }

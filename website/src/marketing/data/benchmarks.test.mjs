@@ -698,4 +698,17 @@ test("diskBreakdown, failedProbes, exclusions, and methodologyNotes validation",
 
   d7.methodologyNotes.push({ title: "Bad", detail: "Simply unsupported" });
   assert.ok(validate(d7, today()).includes("methodologyNotes[1].detail: banned word simply"));
+
+  const d8 = data();
+  d8.omissions = [];
+  assert.ok(validate(d8, today()).includes("omissions must be an object"));
+
+  const d9 = data();
+  d9.omissions = {
+    ghost: { short: "", detail: "A powerful excuse" },
+  };
+  const p9 = validate(d9, today());
+  assert.ok(p9.includes("omissions: unknown product ghost"));
+  assert.ok(p9.includes("omissions.ghost.short: must be 1 to 30 characters"));
+  assert.ok(p9.includes("omissions.ghost.detail: banned word powerful"));
 });

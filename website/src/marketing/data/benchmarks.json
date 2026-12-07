@@ -2325,5 +2325,19 @@
       "title": "Opik OTLP trace-ID mapping and merge settle",
       "detail": "Opik maps OTLP 16-byte trace IDs to UUIDv7 suffixes in ClickHouse and MySQL; the harness resolves traces via Opik's REST API. Settled 1M-span disk (15.5 GiB) was recorded after ClickHouse background merges settled."
     }
-  ]
+  ],
+  "omissions": {
+    "phoenix": {
+      "short": "No API",
+      "detail": "Phoenix does not expose a matching filter, pagination, or hourly timeseries API."
+    },
+    "langwatch": {
+      "short": "1M omitted",
+      "detail": "Omitted from 1M-span suites (~10 spans/s ceiling; ~35 h OTLP preload)."
+    },
+    "helicone": {
+      "short": "1M omitted",
+      "detail": "Omitted from 1M-span suites (~10 spans/s ceiling; ~35 h OTLP preload)."
+    }
+  }
 }

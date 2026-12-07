@@ -673,6 +673,7 @@ const jsonLd = [
             group={group}
             results={b.results.filter((r) => r.group === group.id)}
             products={b.products}
+            omissions={b.omissions}
           />
           {group.id === "ingest" && FAILED_PROBES.length > 0 && (
             <details class="proof-box">

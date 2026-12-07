@@ -14,15 +14,46 @@ interface Props {
   group: Benchmarks["groups"][number];
   results: Benchmarks["results"];
   products: Benchmarks["products"];
+  omissions?: Benchmarks["omissions"];
 }
-const { group, results, products } = Astro.props;
+const { group, results, products, omissions } = Astro.props;
+
+// Collect distinct products that have at least one empty cell in this table,
+// grouped by identical omission detail so the table footnote stays concise.
+const missingProductIds = new Set<string>();
+for (const r of results) {
+  for (const p of products) {
+    if (!(p.id in r.values)) missingProductIds.add(p.id);
+  }
+}
+
+const footnoteGroups = new Map<string, string[]>();
+for (const p of products) {
+  if (!missingProductIds.has(p.id)) continue;
+  const detail = omissions?.[p.id]?.detail ?? "Not measured in this suite.";
+  const names = footnoteGroups.get(detail) ?? [];
+  names.push(p.name);
+  footnoteGroups.set(detail, names);
+}
+
+const formatList = (names: string[]): string =>
+  names.length <= 1
+    ? (names[0] ?? "")
+    : names.length === 2
+      ? `${names[0]} and ${names[1]}`
+      : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+
+const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
+  who: formatList(names),
+  detail,
+}));
 ---
 
 <div class="table-wrap" tabindex="0" role="region" aria-label={group.title} data-bench-table>
   <table class="fact-table" data-wide={products.length > 4 ? "true" : undefined}>
     <thead>
       <tr>
-        <th scope="col">Test</th>
+        <th scope="col" class="col-test">Test</th>
         {
           products.map((p) => (
             <th scope="col" class:list={[p.id === "cetra" && "ours"]} data-col={p.id}>
@@ -42,13 +73,23 @@ const { group, results, products } = Astro.props;
           const cetraHits = r.values.cetra?.hits;
           return (
             <tr>
-              <th scope="row">
-                {r.label}
-                <span class="method muted">{r.method}</span>
+              <th scope="row" class="col-test">
+                <span class="test-head">
+                  <span class="test-label">{r.label}</span>
+                  <button
+                    type="button"
+                    class="method-tip"
+                    aria-label={r.method}
+                    data-tip={r.method}
+                  >
+                    ?
+                  </button>
+                </span>
               </th>
               {products.map((p) => {
                 const v = r.values[p.id];
                 const isOurs = p.id === "cetra";
+                const omit = !v ? omissions?.[p.id] : undefined;
                 const range =
                   v && v.min !== undefined && v.max !== undefined
                     ? formatRange(v.min, v.max, r.unit)
@@ -77,29 +118,33 @@ const { group, results, products } = Astro.props;
                   v && v.value !== undefined ? barPercent(v.value, rowMax) : isTimeout ? 100 : 0;
 
                 const tipParts: string[] = [];
-                if (missedHits && v?.hits === 0) {
-                  tipParts.push(
-                    `${p.name} incorrectly returned 0 matches (${cetraHits} matching spans exist)`,
-                  );
-                } else if (missedHits) {
-                  tipParts.push(
-                    `${p.name} incorrectly missed ${missingCount} of ${cetraHits} matching spans`,
-                  );
-                } else if (isTimeout && v?.timeoutSecs !== undefined) {
-                  tipParts.push(`Timed out after ${v.timeoutSecs} s`);
-                } else if (trail) {
-                  tipParts.push(`${p.name} is ${trail} than cetra`);
-                } else if (leadAhead) {
-                  tipParts.push(`${p.name} is ${leadAhead} than cetra`);
+                if (omit) {
+                  tipParts.push(omit.detail);
+                } else {
+                  if (missedHits && v?.hits === 0) {
+                    tipParts.push(
+                      `${p.name} incorrectly returned 0 matches (${cetraHits} matching spans exist)`,
+                    );
+                  } else if (missedHits) {
+                    tipParts.push(
+                      `${p.name} incorrectly missed ${missingCount} of ${cetraHits} matching spans`,
+                    );
+                  } else if (isTimeout && v?.timeoutSecs !== undefined) {
+                    tipParts.push(`Timed out after ${v.timeoutSecs} s`);
+                  } else if (trail) {
+                    tipParts.push(`${p.name} is ${trail} than cetra`);
+                  } else if (leadAhead) {
+                    tipParts.push(`${p.name} is ${leadAhead} than cetra`);
+                  }
+                  if (v?.p95 !== undefined) tipParts.push(`p95: ${formatValue(v.p95, r.unit)}`);
+                  if (range) tipParts.push(`3-run range: ${range}`);
+                  if (v?.note !== undefined && (v?.hits ?? 0) > 0) tipParts.push(v.note);
                 }
-                if (v?.p95 !== undefined) tipParts.push(`p95: ${formatValue(v.p95, r.unit)}`);
-                if (range) tipParts.push(`3-run range: ${range}`);
-                if (v?.note !== undefined && (v?.hits ?? 0) > 0) tipParts.push(v.note);
                 const tip = tipParts.length > 0 ? tipParts.join(" · ") : undefined;
 
                 return (
                   <td
-                    class:list={[isOurs && "ours", tip && "has-tip"]}
+                    class:list={[isOurs && "ours", tip && "has-tip", !v && "cell-empty"]}
                     data-col={p.id}
                     data-tip={tip}
                   >
@@ -134,8 +179,12 @@ const { group, results, products } = Astro.props;
                       </>
                     ) : (
                       <>
-                        <span aria-hidden="true">—</span>
-                        <span class="visually-hidden">not in this test</span>
+                        <span class="dash muted" aria-hidden="true">—</span>
+                        {omit ? (
+                          <span class="sub sub--omit muted">{omit.short}</span>
+                        ) : (
+                          <span class="visually-hidden">not in this test</span>
+                        )}
                       </>
                     )}
                   </td>
@@ -149,27 +198,136 @@ const { group, results, products } = Astro.props;
   </table>
 </div>
 
+{
+  footnoteParts.length > 0 && (
+    <p class="table-footnote muted">
+      <span class="footnote-tag">Empty cells (—):</span>{" "}
+      {footnoteParts.map((part, idx) => (
+        <>
+          {idx > 0 && " · "}
+          <strong>{part.who}:</strong> {part.detail}
+        </>
+      ))}{" "}
+      <a href="#where-others-lead">Methodology &amp; caveats</a>
+    </p>
+  )
+}
+
 <style>
   .table-wrap {
     overflow-x: auto;
     margin-top: calc(var(--space-6) - 2rem);
     padding-top: 2rem;
+    padding-bottom: 0.75rem;
   }
   table {
     min-width: 680px;
   }
   table[data-wide="true"] {
-    min-width: 1080px;
+    min-width: 960px;
   }
-  .fact-table thead th:first-child,
-  .fact-table tbody th {
+  table[data-wide="true"] th,
+  table[data-wide="true"] td {
+    padding: 0.7rem 0.65rem;
+  }
+  .fact-table .col-test {
+    width: 12.5rem;
+    min-width: 12.5rem;
+    max-width: 12.5rem;
+    box-sizing: border-box;
     position: sticky;
     left: 0;
     background: var(--band-bg);
-    z-index: 2;
-  }
-  .fact-table thead th:first-child {
     z-index: 3;
+  }
+  .fact-table thead .col-test {
+    z-index: 5;
+  }
+  .fact-table tbody th.col-test:has(.method-tip:hover),
+  .fact-table tbody th.col-test:has(.method-tip:focus-visible) {
+    z-index: 35;
+  }
+  .fact-table[data-wide="true"] th.ours,
+  .fact-table[data-wide="true"] td.ours {
+    position: sticky;
+    left: 12.5rem;
+    z-index: 2;
+    background: color-mix(in srgb, var(--accent) 6%, var(--band-bg));
+    box-shadow: 1px 0 0 var(--line), 8px 0 14px -8px rgb(0 0 0 / 0.5);
+  }
+  .fact-table[data-wide="true"] thead th.ours {
+    z-index: 4;
+  }
+  .test-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4rem;
+    line-height: 1.3;
+  }
+  .test-label {
+    font-weight: 500;
+  }
+  .method-tip {
+    position: relative;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 1rem;
+    height: 1rem;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    color: var(--fg-muted);
+    font-family: var(--font-mono);
+    font-size: 0.65rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: help;
+    transition: border-color 0.15s ease, color 0.15s ease;
+  }
+  .method-tip:hover,
+  .method-tip:focus-visible {
+    border-color: color-mix(in srgb, var(--accent) 60%, var(--line-strong));
+    color: var(--accent);
+    outline: none;
+  }
+  .method-tip::after {
+    content: attr(data-tip);
+    position: absolute;
+    left: 0;
+    bottom: calc(100% + 6px);
+    width: max-content;
+    max-width: 18rem;
+    padding: 0.45rem 0.65rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--c-line-strong));
+    background: var(--c-ink-0);
+    color: var(--c-paper);
+    font-family: var(--font-body);
+    font-size: 0.75rem;
+    font-weight: 400;
+    line-height: 1.4;
+    text-align: left;
+    white-space: normal;
+    box-shadow: 0 10px 28px rgb(0 0 0 / 0.55);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(4px);
+    transition: opacity 0.15s ease, transform 0.15s ease;
+    z-index: 40;
+  }
+  tbody tr:first-child .method-tip::after,
+  tbody tr:first-child td.has-tip::after {
+    bottom: auto;
+    top: calc(100% + 6px);
+    transform: translateY(-4px);
+  }
+  .method-tip:hover::after,
+  .method-tip:focus-visible::after {
+    opacity: 1;
+    transform: translateY(0);
   }
   tbody tr {
     transition: background-color 0.16s ease;
@@ -192,7 +350,7 @@ const { group, results, products } = Astro.props;
   }
   tbody tr:has(td[data-col]:not(.ours):hover) td.ours,
   tbody td[data-col]:hover {
-    background: color-mix(in srgb, var(--accent) 9%, transparent);
+    background: color-mix(in srgb, var(--accent) 10%, var(--band-bg));
   }
   tbody tr:has(td[data-col]:not(.ours):hover) td.ours .micro-track,
   tbody td[data-col]:hover .micro-track {
@@ -216,6 +374,10 @@ const { group, results, products } = Astro.props;
   }
   .cell-val--timeout {
     color: #fca5a5;
+  }
+  .dash {
+    display: block;
+    opacity: 0.55;
   }
   .micro-track {
     display: block;
@@ -290,19 +452,21 @@ const { group, results, products } = Astro.props;
     background: rgb(252 211 77 / 0.1);
     color: #fcd34d;
   }
-  .method,
   .sub {
     display: block;
     font-weight: 400;
     font-size: var(--text-xs);
     margin-top: var(--space-1);
-  }
-  .sub {
     white-space: normal;
     max-width: 14rem;
   }
-  .sub--hits {
+  .sub--hits,
+  .sub--omit {
     white-space: nowrap;
+  }
+  .sub--omit {
+    font-size: 0.68rem;
+    opacity: 0.72;
   }
   .sub--warn {
     color: #fcd34d;
@@ -341,7 +505,8 @@ const { group, results, products } = Astro.props;
     transition: opacity 0.15s ease, transform 0.15s ease;
     z-index: 30;
   }
-  td.has-tip:last-child::after {
+  td.has-tip:last-child::after,
+  td.has-tip:nth-last-child(2)::after {
     left: auto;
     right: 0;
   }
@@ -352,5 +517,27 @@ const { group, results, products } = Astro.props;
   .ours {
     color: var(--accent);
     font-weight: 600;
+  }
+  .table-footnote {
+    margin-top: var(--space-3);
+    font-size: var(--text-xs);
+    line-height: 1.5;
+  }
+  .table-footnote strong {
+    color: var(--fg);
+    font-weight: 500;
+  }
+  .footnote-tag {
+    font-family: var(--font-mono);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    font-size: 0.68rem;
+  }
+  @media (max-width: 560px) {
+    .fact-table[data-wide="true"] th.ours,
+    .fact-table[data-wide="true"] td.ours {
+      position: static;
+      box-shadow: none;
+    }
   }
 </style>
