@@ -9,7 +9,7 @@
 
 40k spans/s ingest · 13.5 ms search on 1M spans · 87 MiB idle RAM · zero ClickHouse
 
-**[Start free](https://app.cetra.sh/signup?ref=github-readme)** · **[Live interactive demo](https://cetra.sh/)** · [Self-host](https://cetra.sh/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Benchmarks](https://cetra.sh/benchmarks/) · [Compare](https://cetra.sh/compare/)
+**[Website](https://cetra.sh/)** · [Self-host](https://cetra.sh/self-hosting/) · [Docs](https://cetra.sh/docs/) · [Benchmarks](https://cetra.sh/benchmarks/) · [Compare](https://cetra.sh/compare/)
 
 [![Release](https://img.shields.io/github/v/release/cetra-ai/cetra?label=release)](https://github.com/cetra-ai/cetra/releases)
 [![PyPI](https://img.shields.io/pypi/v/cetra-sdk?label=pypi%20cetra-sdk)](https://pypi.org/project/cetra-sdk/)
@@ -22,7 +22,7 @@
   <img src="assets/readme/hero-trace.png" alt="cetra timeline waterfall showing a support-agent trace with an Anthropic 429 rate-limit error, GPT-4.1 fallback, span costs, scores and message inspector." width="900">
 </a>
 
-<sub>Try the live interactive demo directly on <a href="https://cetra.sh/">cetra.sh</a>, no signup required.</sub>
+<sub>Try the interactive previews on <a href="https://cetra.sh/">cetra.sh</a>, no signup required.</sub>
 
 </div>
 
