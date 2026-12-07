@@ -14,33 +14,26 @@ const HERO_TRACE_PATH =
   "/acme/support-bot/traces/a000000000000000000000000000000b?mode=timeline&span=0000000b00000009&embed=1";
 
 try {
+  const viteBin = resolve(webDir, "node_modules/.bin/vite");
   execFileSync(
-    "pnpm",
-    [
-      "--dir",
-      webDir,
-      "exec",
-      "vite",
-      "build",
-      "--mode",
-      "embed-trace",
-      "--ssr",
-      "src/embed-trace-ssr.tsx",
-      "--outDir",
-      ".ssr-tmp",
-    ],
-    { stdio: "inherit", env: process.env },
+    viteBin,
+    ["build", "--mode", "embed-trace", "--ssr", "src/embed-trace-ssr.tsx", "--outDir", ".ssr-tmp"],
+    { cwd: webDir, stdio: "inherit", env: process.env },
   );
 
   const ssrModuleUrl = pathToFileURL(resolve(ssrOutDir, "embed-trace-ssr.js")).href;
-  const { renderEmbedTraceHtml, buildEmbedDashboardsSnapshot } = await import(ssrModuleUrl);
+  const { renderEmbedTraceHtml, buildEmbedDashboardsSnapshot, buildEmbedTraceIssuesSnapshot } =
+    await import(ssrModuleUrl);
 
   const now = Date.now();
-  const rendered = await renderEmbedTraceHtml(HERO_TRACE_PATH, now);
+  const issues = buildEmbedTraceIssuesSnapshot(now);
+  const rendered = await renderEmbedTraceHtml(HERO_TRACE_PATH, now, issues);
   if (
     rendered.includes("Switched to client rendering") ||
     !rendered.includes("support-agent") ||
-    !rendered.includes("classify intent")
+    !rendered.includes("classify intent") ||
+    !rendered.includes("RateLimitError: rate_limit_exceeded") ||
+    !rendered.includes("span-issue-trend")
   ) {
     throw new Error("prerender-embed-trace: rendered HTML is missing expected hero trace content");
   }
@@ -51,7 +44,7 @@ try {
   if (!traceHtml.includes(placeholder)) {
     throw new Error(`prerender-embed-trace: ${placeholder} not found in ${traceHtmlPath}`);
   }
-  const ssrMeta = JSON.stringify({ path: HERO_TRACE_PATH, now }).replaceAll("<", "\\u003c");
+  const ssrMeta = JSON.stringify({ path: HERO_TRACE_PATH, now, issues }).replaceAll("<", "\\u003c");
   const readyScript = `<script>window.__CETRA_EMBED_SSR__=${ssrMeta};try{if(window.parent&&window.parent!==window){window.parent.postMessage({type:"cetra:embed-ready",href:window.__CETRA_EMBED_SSR__.path},"*");}}catch{}</script>`;
   writeFileSync(
     traceHtmlPath,
@@ -61,7 +54,7 @@ try {
     `prerender-embed-trace: injected ${(rendered.length / 1024).toFixed(1)} KB of SSR HTML into dist-demo/embed-trace.html`,
   );
 
-  const snapshot = buildEmbedDashboardsSnapshot(now);
+  const snapshot = buildEmbedDashboardsSnapshot(now, issues);
   const dashboardCount = Object.keys(snapshot.dashboards).length;
   const queryCount = Object.keys(snapshot.queries).length;
   if (dashboardCount < 3 || queryCount < 6) {

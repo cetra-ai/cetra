@@ -33,7 +33,10 @@ export function SpanIssues({ traceId, spanId }: { traceId: string; spanId: strin
 
 function SpanIssueCard({ issue }: { issue: Schema<"Issue"> }) {
   const { org, project } = useProject();
-  const [period] = useState(() => occurrenceWindow(Date.now()));
+  const ssrNow = (globalThis as { __CETRA_EMBED_SSR__?: { now?: number } }).__CETRA_EMBED_SSR__
+    ?.now;
+  const now = ssrNow ?? Date.now();
+  const [period] = useState(() => occurrenceWindow(now));
   const occurrences = useQuery(issueOccurrencesQuery(org, project, issue.id, period));
   const buckets = occurrences.data
     ? occurrenceBuckets(occurrences.data.days, period.fromMs)
@@ -42,7 +45,7 @@ function SpanIssueCard({ issue }: { issue: Schema<"Issue"> }) {
   const facts = [
     `${issue.count} in 24 h`,
     issue.users > 0 ? `${issue.users} ${issue.users === 1 ? "user" : "users"}` : undefined,
-    `first seen ${formatRelative(issue.first_seen, Date.now())}`,
+    `first seen ${formatRelative(issue.first_seen, now)}`,
   ].filter((fact) => fact !== undefined);
 
   return (

@@ -13,12 +13,17 @@ import { createEmbedTraceRouter, EmbedTraceApp, seedInitialShowcase } from "@/em
 import { isEmbedMode } from "@/lib/embed";
 import { installEmbedBridge } from "@/lib/embed-bridge";
 import { inheritParentFonts } from "@/lib/embed-fonts";
+import type { EmbedTraceIssuesSnapshot } from "@/mocks/embed-dashboard-snapshot";
 import { installEmbedTraceFetch } from "@/mocks/embed-trace-fetch";
 import "./styles.css";
 
 declare global {
   interface Window {
-    __CETRA_EMBED_SSR__?: { path: string; now: number };
+    __CETRA_EMBED_SSR__?: {
+      path: string;
+      now: number;
+      issues?: EmbedTraceIssuesSnapshot;
+    };
   }
 }
 
@@ -54,11 +59,12 @@ async function main(): Promise<void> {
   const targetHref = `${targetUrl.pathname}${targetUrl.search}`;
   const canHydrate = ssr !== undefined && root.childNodes.length > 0 && ssr.path === targetHref;
   const now = canHydrate ? ssr.now : Date.now();
+  const issues = ssr?.issues;
 
-  installEmbedTraceFetch({ now });
+  installEmbedTraceFetch({ now, issues });
 
   const queryClient = createAppQueryClient();
-  seedInitialShowcase(queryClient, targetUrl, now);
+  seedInitialShowcase(queryClient, targetUrl, now, issues);
 
   const router = createEmbedTraceRouter({ queryClient });
   installEmbedBridge(router);

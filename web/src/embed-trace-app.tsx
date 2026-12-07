@@ -19,6 +19,8 @@ import {
   traceDetailQuery,
 } from "@/api/queries";
 import { liveScoreDefinitionsQuery } from "@/api/queries-evaluation";
+import { issueOccurrencesQuery, traceIssuesQuery } from "@/api/queries-issues";
+import { occurrenceWindow } from "@/components/issues/occurrence-window";
 import { ScoreDefinitionsProvider } from "@/components/score-badge";
 import { ProjectProvider } from "@/components/shell/project-context";
 import { ThemeProvider } from "@/components/theme-provider";
@@ -32,6 +34,7 @@ import {
   type TraceMode,
   type TracePageSearch,
 } from "@/lib/search/traces";
+import type { EmbedTraceIssuesSnapshot } from "@/mocks/embed-dashboard-snapshot";
 import { buildShowcaseTrace } from "@/mocks/generated/dataset";
 import { ALL_SCORE_DEFINITIONS } from "@/mocks/generated/scores";
 import { projectOfRef, STORY_PROFILES, storyProjectPayload } from "@/mocks/projects-data";
@@ -196,7 +199,12 @@ export function createEmbedTraceRouter(options: {
   });
 }
 
-export function seedInitialShowcase(queryClient: QueryClient, url: URL, now: number): void {
+export function seedInitialShowcase(
+  queryClient: QueryClient,
+  url: URL,
+  now: number,
+  issues?: EmbedTraceIssuesSnapshot,
+): void {
   queryClient.setQueryData(meQuery.queryKey, meFixture);
 
   const parts = url.pathname.split("/").filter(Boolean);
@@ -231,6 +239,20 @@ export function seedInitialShowcase(queryClient: QueryClient, url: URL, now: num
         const span = showcase.spanDetail(spanId);
         if (span) {
           queryClient.setQueryData(spanDetailQuery(org, project, id, spanId).queryKey, span);
+        }
+      }
+      if (issues) {
+        const traceIssues = issues.byTrace[`${storyProject.story}:${id}`] ?? [];
+        queryClient.setQueryData(traceIssuesQuery(org, project, id).queryKey, traceIssues);
+        const period = occurrenceWindow(now);
+        for (const { issue } of traceIssues) {
+          const occurrences = issues.occurrences[issue.id];
+          if (occurrences) {
+            queryClient.setQueryData(
+              issueOccurrencesQuery(org, project, issue.id, period).queryKey,
+              occurrences,
+            );
+          }
         }
       }
     }

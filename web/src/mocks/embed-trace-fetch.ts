@@ -1,4 +1,8 @@
 import meFixture from "../../../fixtures/api/static/me.json";
+import {
+  dispatchTraceIssueRequest,
+  type EmbedTraceIssuesSnapshot,
+} from "./embed-dashboard-snapshot";
 import { buildShowcaseTrace, type ShowcaseTraceBundle } from "./generated/dataset";
 import { ALL_SCORE_DEFINITIONS, buildTraceScores } from "./generated/scores";
 import { projectOfRef, STORY_PROFILES, type StoryId, storyProjectPayload } from "./projects-data";
@@ -37,8 +41,11 @@ function jsonResponse(body: unknown): Response {
  * standalone showcase traces, spans, scores, score definitions, project metadata, and `/api/auth/me`
  * without ever importing `createDataset`, `embed-fetch-full`, or `msw`.
  */
-export function installEmbedTraceFetch(options: { now: number }): () => void {
-  const { now } = options;
+export function installEmbedTraceFetch(options: {
+  now: number;
+  issues?: EmbedTraceIssuesSnapshot;
+}): () => void {
+  const { now, issues } = options;
   const showcaseCache = new Map<string, ShowcaseTraceBundle | null>();
   const baseFetch = globalThis.fetch.bind(globalThis);
 
@@ -75,6 +82,17 @@ export function installEmbedTraceFetch(options: { now: number }): () => void {
     }
     if (parsed.tail === "/score-definitions") {
       return jsonResponse({ data: ALL_SCORE_DEFINITIONS, next_cursor: null });
+    }
+    const issueBody = dispatchTraceIssueRequest(
+      parsed.tail,
+      url.searchParams,
+      storyProject.story,
+      storyProject.id,
+      now,
+      issues,
+    );
+    if (issueBody !== undefined) {
+      return jsonResponse(issueBody);
     }
     if (parsed.tail === "/scores") {
       const traceId = url.searchParams.get("trace_id");
@@ -114,9 +132,16 @@ export function installEmbedTraceFetch(options: { now: number }): () => void {
   };
 
   globalThis.fetch = async (input, init) => {
-    const request = new Request(input, init);
-    const url = new URL(request.url);
+    const rawUrl =
+      typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    const url = new URL(rawUrl, window.location.href);
     if (url.origin === window.location.origin && url.pathname.startsWith("/api/")) {
+      const request =
+        input instanceof Request
+          ? init === undefined
+            ? input
+            : new Request(input, init)
+          : new Request(url.href, init);
       const response = dispatch(request);
       if (response !== undefined) {
         return response;

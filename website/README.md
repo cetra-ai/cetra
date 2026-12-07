@@ -65,7 +65,7 @@ The site is a Cloudflare Worker with static assets, `cetra-site`, configured in 
 
 ## Releases
 
-At the first release, delete the `NOT_RELEASED` banner default in `src/content.config.ts`, and use `<Since v="x.y.z" />` for features added after it. `just release-prep` dates the changelog section that the badge compares against.
+Use `<Since v="x.y.z" />` for features added after a release. `just release-prep` dates the changelog section that the badge compares against.
 
 ## Versioning
 
