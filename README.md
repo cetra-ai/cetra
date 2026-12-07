@@ -57,7 +57,7 @@ Also built in: vectorized SQL console, prompt versioning & playground, budgeted 
 
 <br>
 
-Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `oasst2`, median of 3 runs, 2026-12-02) comparing cetra, Langfuse 4.86, Laminar 2026-11-28 and Phoenix 22.0.1.
+Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `oasst2`, median of 3 runs, 2026-12-02) comparing cetra, Langfuse 4.86, Laminar 2026-11-28 and Phoenix 22.0.1. Harness: [`tools/bench/platform`](tools/bench/platform).
 
 | Metric | **cetra** | Langfuse | Laminar | Phoenix |
 |---|---:|---:|---:|---:|
@@ -73,7 +73,7 @@ Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `o
 
 </details>
 
-Reproducible harness: [`tools/bench/platform`](tools/bench/platform) · [Interactive charts](https://cetra.sh/benchmarks/) · [1M-span benchmark writeup](https://cetra.sh/blog/1m-span-llm-observability-benchmark/).
+[Full benchmark →](https://cetra.sh/benchmarks/)
 
 ## Quickstart
 
