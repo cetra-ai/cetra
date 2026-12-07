@@ -72,7 +72,7 @@ WHERE NOT EXISTS (
 
 
 def filter_helicone_model_rows(rows: list[Any]) -> list[dict[str, Any]]:
-    """Normalize `/v1/metrics/models` rows for `detect_top_model`, dropping sentinels."""
+    """Normalize `/v1/helicone-sql/execute` rows for `detect_top_model`, dropping sentinels."""
     out: list[dict[str, Any]] = []
     for row in rows:
         if not isinstance(row, dict):
@@ -227,7 +227,7 @@ class HeliconeAdapter(DockerComposeAdapter):
 
     def _window_sql_bounds(self) -> tuple[str, str]:
         from_ts, to_ts = self._window_bounds()
-        return from_ts[:19].replace("T", " "), to_ts[:19].replace("T", " ")
+        return from_ts.rstrip("Z").replace("T", " "), to_ts.rstrip("Z").replace("T", " ")
 
     def _time_filter_node(self) -> dict[str, Any]:
         from_ts, to_ts = utc_window_24h(self._window_end)

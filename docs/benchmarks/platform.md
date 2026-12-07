@@ -21,7 +21,7 @@ All eight self-hostable open-source platforms were benchmarked sequentially in c
 
 1. **Suite 1 — Equal 600 s True-Max Core (`equal-truemax-600s`):** Every platform first ran 600 s failed-rung probes above its ceiling (`43,000 /s` Cetra; `1,500 /s` MLflow; `1,500` & `1,250 /s` Langfuse; `850` & `750 /s` Laminar; `200 /s` Phoenix; `250`, `200`, & `150 /s` Opik; `100`, `50`, & `25 /s` LangWatch; `15 /s` Helicone) using the identical `fastgen` load generator (`batch_spans = 50`), followed by **3 independent full runs** at its true 600 s maximum (pass bar: `0` errors/rejections, `>= 95%` target achieved, `< 60 s` visibility), plus `M2` (`@ ½ M1`), 50k unique `src.orig` preload `M3`/`M4`/`M6` (skipped for Helicone via `--skip-preload` because `50k @ 8/s` takes ~`5 h` across 3 runs), `M5` idle RSS, `M7` cold startup, and `M8` footprint.
 2. **Visibility Sweep — Equal-Rate 120 s Burst (`visibility-sweep-120s`, 1× per rate):** Identical 120 s bursts at `100, 200, 500, 1,000, 1,500, 5,000, 20,000, 40,000 spans/s` with a clean reset between points (`--timeout-secs 0` on all platforms except LangWatch, capped at `1,800 s` / 30 min per rate after `500/s+` queued backlogs exceeded 30 min).
-3. **Suite 2 — Equal 1M-Span Settled WOW (`equal-wow-1m`):** **3 independent snapshot restores** per platform from settled **1,000,000-span** `src.orig` snapshots (`1,000,002` spans for Cetra/Langfuse/Laminar/MLflow/Opik; **`1,000,106` spans for Phoenix PG17**), measuring `M5` post-settle RSS, `M6b` settled disk, `M3` trace list, `M4` 30-span detail, `M11` 24h analytics & search, and `M10` mixed read+write (`1,000/s` for Cetra/Langfuse/Laminar/MLflow, `4,000/s` stress for Cetra, `50/s` for Phoenix and Opik). Omitted for LangWatch (`10 /s`) and Helicone (`9.9 /s`), where a 1M-span OTLP preload at `<= 0.8× M1` (`8 /s`) would require `~35 h` each.
+3. **Suite 2 — Equal 1M-Span Settled WOW (`equal-wow-1m`):** **3 independent snapshot restores** per platform from settled **1,000,000-span** `src.orig` snapshots (`1,000,002` spans for Cetra/Langfuse/Laminar/MLflow/Opik; **`1,000,106` spans for Phoenix PG17**), measuring `M5` post-settle RSS, `M6b` settled disk, `M3` trace list, `M4` 30-span detail, `M11` 24h analytics & search, and `M10` mixed read+write (`1,000/s` for Cetra/Langfuse/Laminar/MLflow, `4,000/s` stress for Cetra, `50/s` for Phoenix and Opik). Omitted for LangWatch (`10.1 /s`) and Helicone (`9.9 /s`), where a 1M-span OTLP preload at `<= 0.8× M1` (`8 /s`) would require `~35 h` each.
 4. **Suite 3 — Equal 1M-Span Extended Search, UI Endpoints & 4-User Concurrency (`equal-extended-1m`):** **3 independent snapshot restores** per platform on the same 1M-span snapshots, executing the 12-query multilingual worst-case search matrix at uniform **`limit = 500`** (matching Laminar's hardcoded `DEFAULT_SEARCH_MAX_HITS = 500`), real UI/API filter & rollup endpoints, 10-page deep pagination, and 4-worker mixed concurrency for 15 s.
 
 **Platform-specific fairness notes:**
@@ -74,7 +74,7 @@ All Suite 1–3 values below are **3-trial medians** with **`p50 / p95`** and **
 
 ## 2. Suite 2 — Equal 1M-Span Settled WOW (`M3, M4, M5, M6b, M11, M10`, 3× Runs)
 
-All six platforms restored from settled **1,000,000-span** `oasst2` snapshots (`1,000,002` spans for Cetra, MLflow, Langfuse, Laminar, Opik; **`1,000,106` spans for Phoenix PG17** — zero extrapolation).
+All six platforms restored from settled **1,000,000-span** `oasst2` snapshots (`1,000,002` spans for Cetra, MLflow, Langfuse, Laminar, Opik; **`1,000,106` spans for Phoenix PG17** — zero extrapolation; LangWatch and Helicone omitted due to their `~10 spans/s` M1 ceiling).
 
 | Metric (1M spans, 3× median, `(min–max)`) | **Cetra (`4bcb79d`)** | MLflow `3.18.0` | Langfuse v4.86 | Laminar full | Phoenix PG17 *(1M)* | Opik `2.4.7` |
 |---|---:|---:|---:|---:|---:|---:|
@@ -105,7 +105,7 @@ All six platforms restored from settled **1,000,000-span** `oasst2` snapshots (`
 
 ## 3. Suite 3 — Equal 1M-Span Extended Search (`limit = 500`), UI Endpoints & 4-User Concurrency (3× Runs)
 
-### 3A. 12-Query Worst-Case Search Matrix — Uniform `limit = 500` on Full 1M Spans (`p50 / p95`, 3× spread)
+### 3A. 12-Query Worst-Case Search Matrix — Uniform `limit = 500` on Full 1M Spans (`p50 / p95`, 3× spread; LangWatch & Helicone omitted)
 
 | Search Query | Description | **Cetra (`4bcb79d`)** | Laminar (Quickwit) | Langfuse (ClickHouse) | Opik `2.4.7` (ClickHouse) | MLflow `3.18.0` (PG `RLIKE`) | Phoenix PG17 |
 |---|---|---:|---:|---:|---:|---:|---:|

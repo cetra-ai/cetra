@@ -647,6 +647,86 @@ class AdaptersTest(unittest.TestCase):
         self.assertLess(tail_from_ms, anchor_ms)
         self.assertGreater(tail_to_ms, int(time.time() * 1000))
 
+    def test_langwatch_and_helicone_specs_and_skip_preload_cli(self) -> None:
+        lw_spec = get_tool_spec("langwatch")
+        self.assertEqual(lw_spec.truemax_candidate_rates, (100, 50, 25, 10))
+        self.assertLessEqual(lw_spec.default_preload_rate, 10.0)
+        self.assertTrue(all(r <= 10.0 for r in lw_spec.default_mixed_rates))
+
+        hc_spec = get_tool_spec("helicone")
+        self.assertEqual(hc_spec.truemax_candidate_rates, (15, 10, 5, 2))
+        self.assertLessEqual(hc_spec.default_preload_rate, 10.0)
+        self.assertTrue(all(r <= 10.0 for r in hc_spec.default_mixed_rates))
+
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            mock.patch.object(run_equal_truemax_600s, "run_tool") as mock_run_tool,
+            mock.patch.object(run_equal_truemax_600s, "summarize_directory"),
+        ):
+            rc = run_equal_truemax_600s.main(
+                ["--tools", "helicone", "--runs", "1", "--skip-preload", "--out", tmp]
+            )
+            self.assertEqual(rc, 0)
+            self.assertTrue(mock_run_tool.call_args.kwargs["skip_preload"])
+
+    def test_helicone_hql_analytics_timeseries_filters_and_sql_bounds(self) -> None:
+        hc = HeliconeAdapter(_make_target(), REPO_ROOT)
+        anchor = datetime(2026, 6, 15, 12, 0, 0, 123456, tzinfo=UTC)
+        hc.set_query_window(anchor, include_live_tail=False)
+        from_sql, to_sql = hc._window_sql_bounds()
+        self.assertIn(".", from_sql)
+        self.assertIn(".", to_sql)
+        self.assertNotIn("Z", from_sql)
+        self.assertNotIn("T", to_sql)
+
+        hql_rows = {
+            "data": {
+                "rows": [
+                    {"model": "unknown", "total_requests": 50},
+                    {"model": "gpt-4o-mini", "total_requests": 120},
+                ]
+            }
+        }
+        with mock.patch("adapters.helicone.http_json", return_value=(200, 9.5, hql_rows, None)):
+            res = hc.analytics_by_model()
+        self.assertEqual(res.status, 200)
+        self.assertEqual(res.item_count, 1)
+        self.assertEqual(
+            res.meta,
+            {"grouped_by_model": True, "rows": [{"model": "gpt-4o-mini", "total_requests": 120}]},
+        )
+
+        with mock.patch(
+            "adapters.helicone.http_json",
+            return_value=(200, 4.0, {"error": "hql disabled"}, None),
+        ):
+            err_res = hc.analytics_by_model()
+            ep_fns, _ = hc.extended_endpoint_runners(top_model="gpt-4o-mini", trace_ids=["a" * 32])
+            ts_err = ep_fns["dashboard_timeseries_1h"]()
+        self.assertEqual(err_res.status, 500)
+        self.assertEqual(ts_err.status, 500)
+
+        captured: list[dict[str, object]] = []
+
+        def fake_http(
+            _method: str,
+            url: str,
+            *,
+            headers: dict[str, str] | None = None,
+            body: object = None,
+            timeout: float = 30.0,
+        ) -> tuple[int, float, object, str | None]:
+            captured.append({"url": url, "body": body})
+            return 200, 5.0, {"data": [{"session_id": "s1"}]}, None
+
+        with mock.patch("adapters.helicone.http_json", side_effect=fake_http):
+            hc.list_traces(limit=10)
+            hc.list_traces(limit=10, name_filter="chat")
+            hc.search_spans("photosynthesis", limit=25)
+        self.assertTrue(str(captured[0]["url"]).endswith("/v1/session/query"))
+        self.assertTrue(str(captured[1]["url"]).endswith("/v1/request/query-clickhouse"))
+        self.assertIn("contains", str(captured[2]["body"]))
+
 
 if __name__ == "__main__":
     unittest.main()

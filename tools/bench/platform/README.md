@@ -75,6 +75,8 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
   --out target/bench-results/equal-truemax-600s
 ```
 
+Pass `--skip-preload` for ultra-low-throughput platforms (such as Helicone at `~10 spans/s`) to skip the `50k`-span preload and core query phase while still running M1, M2, M5, M7, and M8.
+
 ### Suites 2 & 3: 1M-Span Settled, Mixed Load, Search Matrix & 4-User Concurrency (3 runs)
 
 ```bash

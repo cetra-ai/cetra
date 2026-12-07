@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""3x repeated 600s true-max M1 hold + M2-M7 equal-runs suite across all 4 platforms."""
+"""3x repeated 600s true-max M1 hold + M2-M7 equal-runs suite across registered platforms."""
 
 from __future__ import annotations
 
