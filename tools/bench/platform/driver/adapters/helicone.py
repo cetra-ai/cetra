@@ -32,19 +32,8 @@ _HELICONE_API_KEY = "sk-helicone-aizk36y-5yue2my-qmy5tza-n7x3aqa"
 _HELICONE_API_KEY_HASH = "014c02f17208d4f521b0bad39a1d0174e015e86f925cbbcc25108ffea74fd7f2"
 
 _HELICONE_SEED_SQL = f"""
-INSERT INTO auth.users (
-  instance_id, id, aud, "role", email, encrypted_password,
-  email_confirmed_at, created_at, updated_at,
-  raw_app_meta_data, raw_user_meta_data, is_super_admin
-)
-VALUES (
-  '00000000-0000-0000-0000-000000000000'::uuid,
-  '{_HELICONE_USER_ID}'::uuid,
-  'authenticated', 'authenticated', 'test@helicone.ai',
-  '$2a$10$PznXR5VSgzjnAp7T/X7PCu6vtlgzdFt1zIr41IqP0CmVHQtShiXxS',
-  now(), now(), now(),
-  '{{"provider":"email","providers":["email"]}}', '{{}}', FALSE
-)
+INSERT INTO auth.users (id, email)
+VALUES ('{_HELICONE_USER_ID}'::uuid, 'test@helicone.ai')
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.organization (id, name, owner, has_onboarded, organization_type, tier)
@@ -55,8 +44,12 @@ VALUES (
 ON CONFLICT (id) DO NOTHING;
 
 INSERT INTO public.organization_member (member, organization, org_role)
-VALUES ('{_HELICONE_USER_ID}', '{_HELICONE_ORG_ID}', 'owner')
-ON CONFLICT (member, organization) DO NOTHING;
+SELECT '{_HELICONE_USER_ID}'::uuid, '{_HELICONE_ORG_ID}'::uuid, 'owner'
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.organization_member
+  WHERE member = '{_HELICONE_USER_ID}'::uuid
+    AND organization = '{_HELICONE_ORG_ID}'::uuid
+);
 
 INSERT INTO public.helicone_api_keys (
   api_key_hash, api_key_name, user_id, organization_id, soft_delete, key_permissions
@@ -67,6 +60,13 @@ SELECT
 WHERE NOT EXISTS (
   SELECT 1 FROM public.helicone_api_keys
   WHERE api_key_hash = '{_HELICONE_API_KEY_HASH}'
+);
+
+INSERT INTO public.feature_flags (org_id, feature)
+SELECT '{_HELICONE_ORG_ID}'::uuid, 'hql'
+WHERE NOT EXISTS (
+  SELECT 1 FROM public.feature_flags
+  WHERE org_id = '{_HELICONE_ORG_ID}'::uuid AND feature = 'hql'
 );
 """
 
@@ -86,22 +86,24 @@ def filter_helicone_model_rows(rows: list[Any]) -> list[dict[str, Any]]:
 
 
 def _helicone_timeseries_1h(ad: HeliconeAdapter, timeout_secs: float = 45.0) -> ApiResult:
-    from_ts, to_ts = ad._window_bounds()
-    url = f"http://{ad.target.host}:{ad.JAWN_PORT}/v1/metrics/requestOverTime"
-    body: dict[str, Any] = {
-        "timeFilter": {"start": from_ts, "end": to_ts},
-        "filter": "all",
-        "dbIncrement": "hour",
-        "timeZoneDifference": 0,
-    }
-    st, ms, data, err = http_json(
-        "POST", url, headers=ad._headers(), body=body, timeout=timeout_secs
+    from_sql, to_sql = ad._window_sql_bounds()
+    url = f"http://{ad.target.host}:{ad.JAWN_PORT}/v1/helicone-sql/execute"
+    sql = (
+        "SELECT toStartOfHour(request_created_at) AS bucket, count() AS total_requests "
+        "FROM request_response_rmt "
+        f"WHERE request_created_at >= '{from_sql}' AND request_created_at <= '{to_sql}' "
+        "GROUP BY bucket ORDER BY bucket ASC"
     )
-    if st != 200 or not isinstance(data, dict):
-        return ApiResult(st, ms, 0, [], err)
-    items = data.get("data", [])
-    item_count = len(items) if isinstance(items, list) else 0
-    return ApiResult(st, ms, item_count, [], err)
+    st, ms, data, err = http_json(
+        "POST", url, headers=ad._headers(), body={"sql": sql}, timeout=timeout_secs
+    )
+    if st != 200 or not isinstance(data, dict) or data.get("error"):
+        err_msg = err or (str(data.get("error")) if isinstance(data, dict) else "invalid response")
+        return ApiResult(st if st != 200 else 500, ms, 0, [], err_msg)
+    payload = data.get("data")
+    rows = payload.get("rows", []) if isinstance(payload, dict) else []
+    item_count = len(rows) if isinstance(rows, list) else 0
+    return ApiResult(200, ms, item_count, [], None)
 
 
 def _helicone_filtered_query(
@@ -122,25 +124,15 @@ def _helicone_filtered_query(
 def _helicone_deep_pagination(
     ad: HeliconeAdapter, pages: int = 10, limit: int = 50
 ) -> dict[str, Any]:
-    from_ms, to_ms = ad._window_ms()
-    url = f"http://{ad.target.host}:{ad.JAWN_PORT}/v1/session/query"
     page_ms: list[float] = []
     page_items: list[int] = []
+    filt = ad._time_filter_node()
     for page in range(pages):
-        body: dict[str, Any] = {
-            "search": "",
-            "timeFilter": {"startTimeUnixMs": from_ms, "endTimeUnixMs": to_ms},
-            "timezoneDifference": 0,
-            "filter": "all",
-            "offset": page * limit,
-            "limit": limit,
-        }
-        st, ms, data, err = http_json("POST", url, headers=ad._headers(), body=body, timeout=45.0)
-        if st != 200 or not isinstance(data, dict):
-            return {"status": st, "error": err, "pages_done": len(page_ms)}
-        rows = data.get("data", [])
-        page_ms.append(round(ms, 2))
-        page_items.append(len(rows) if isinstance(rows, list) else 0)
+        res = ad._query_clickhouse(filt, limit=limit, offset=page * limit, timeout_secs=45.0)
+        if res.status != 200:
+            return {"status": res.status, "error": res.error, "pages_done": len(page_ms)}
+        page_ms.append(round(res.latency_ms, 2))
+        page_items.append(res.item_count)
     return {
         "status": 200,
         "pages": len(page_ms),
@@ -233,6 +225,10 @@ class HeliconeAdapter(DockerComposeAdapter):
         to_ms = int(datetime.fromisoformat(to_ts).timestamp() * 1000)
         return from_ms, to_ms
 
+    def _window_sql_bounds(self) -> tuple[str, str]:
+        from_ts, to_ts = self._window_bounds()
+        return from_ts[:19].replace("T", " "), to_ts[:19].replace("T", " ")
+
     def _time_filter_node(self) -> dict[str, Any]:
         from_ts, to_ts = utc_window_24h(self._window_end)
         if self._window_end is not None and not self._window_include_live_tail:
@@ -280,20 +276,19 @@ class HeliconeAdapter(DockerComposeAdapter):
         return ApiResult(st, ms, len(rows), trace_ids, None, meta)
 
     def list_traces(self, *, name_filter: str | None = None, limit: int = 50) -> ApiResult:
+        if name_filter is not None:
+            return _helicone_filtered_query(
+                self,
+                {"request_response_rmt": {"properties": {"Span-Name": {"equals": name_filter}}}},
+                limit=limit,
+            )
         from_ms, to_ms = self._window_ms()
         url = f"http://{self.target.host}:{self.JAWN_PORT}/v1/session/query"
-        filt: str | dict[str, Any] = (
-            "all"
-            if name_filter is None
-            else {"request_response_rmt": {"properties": {"Span-Name": {"equals": name_filter}}}}
-        )
         body: dict[str, Any] = {
             "search": "",
             "timeFilter": {"startTimeUnixMs": from_ms, "endTimeUnixMs": to_ms},
             "timezoneDifference": 0,
-            "filter": filt,
-            "offset": 0,
-            "limit": limit,
+            "filter": "all",
         }
         st, ms, data, err = http_json("POST", url, headers=self._headers(), body=body)
         if st != 200 or not isinstance(data, dict):
@@ -301,6 +296,7 @@ class HeliconeAdapter(DockerComposeAdapter):
         rows = data.get("data", [])
         if not isinstance(rows, list):
             rows = []
+        rows = rows[:limit]
         trace_ids = [
             str(r["session_id"]) for r in rows if isinstance(r, dict) and r.get("session_id")
         ]
@@ -314,23 +310,30 @@ class HeliconeAdapter(DockerComposeAdapter):
         )
 
     def analytics_by_model(self, *, timeout_secs: float = 60.0) -> ApiResult:
-        from_ts, to_ts = self._window_bounds()
-        url = f"http://{self.target.host}:{self.JAWN_PORT}/v1/metrics/models"
-        body: dict[str, Any] = {
-            "filter": "all",
-            "offset": 0,
-            "limit": 50,
-            "timeFilter": {"start": from_ts, "end": to_ts},
-        }
-        st, ms, data, err = http_json(
-            "POST", url, headers=self._headers(), body=body, timeout=timeout_secs
+        from_sql, to_sql = self._window_sql_bounds()
+        url = f"http://{self.target.host}:{self.JAWN_PORT}/v1/helicone-sql/execute"
+        sql = (
+            "SELECT model, count() AS total_requests "
+            "FROM request_response_rmt "
+            f"WHERE request_created_at >= '{from_sql}' AND request_created_at <= '{to_sql}' "
+            "AND model != '' "
+            "GROUP BY model ORDER BY total_requests DESC LIMIT 20"
         )
-        if st != 200 or not isinstance(data, dict):
-            return ApiResult(st, ms, 0, [], err, {"grouped_by_model": True})
-        raw_rows = data.get("data", [])
+        st, ms, data, err = http_json(
+            "POST", url, headers=self._headers(), body={"sql": sql}, timeout=timeout_secs
+        )
+        if st != 200 or not isinstance(data, dict) or data.get("error"):
+            err_msg = err or (
+                str(data.get("error")) if isinstance(data, dict) else "invalid response"
+            )
+            return ApiResult(
+                st if st != 200 else 500, ms, 0, [], err_msg, {"grouped_by_model": True}
+            )
+        payload = data.get("data")
+        raw_rows = payload.get("rows", []) if isinstance(payload, dict) else []
         rows = filter_helicone_model_rows(raw_rows if isinstance(raw_rows, list) else [])
         return ApiResult(
-            st,
+            200,
             ms,
             len(rows),
             [],
@@ -343,9 +346,9 @@ class HeliconeAdapter(DockerComposeAdapter):
             "left": self._time_filter_node(),
             "operator": "and",
             "right": {
-                "left": {"request_response_rmt": {"request_body": {"ilike": f"%{term}%"}}},
+                "left": {"request_response_rmt": {"request_body": {"contains": term}}},
                 "operator": "or",
-                "right": {"request_response_rmt": {"response_body": {"ilike": f"%{term}%"}}},
+                "right": {"request_response_rmt": {"response_body": {"contains": term}}},
             },
         }
         return self._query_clickhouse(
