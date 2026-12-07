@@ -91,6 +91,9 @@ function setupFormError(error: unknown): string | undefined {
   return problemMessage(error, "Setup failed. Try again.");
 }
 
+const DEFAULT_ORG_NAME = "Personal";
+const DEFAULT_PROJECT_NAME = "default";
+
 function SetupForm({
   token,
   config,
@@ -102,12 +105,11 @@ function SetupForm({
 }) {
   const queryClient = useQueryClient();
   const navigate = useNavigate();
-  const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
-  const [orgName, setOrgName] = useState("");
-  const [projectName, setProjectName] = useState("");
+  const [orgName, setOrgName] = useState(DEFAULT_ORG_NAME);
+  const [projectName, setProjectName] = useState(DEFAULT_PROJECT_NAME);
   const [clientErrors, setClientErrors] = useState<Record<string, string>>({});
   // gcTime 0: the request holds the password and the setup token, the response the
   // secret key, shown once (D-L-5, README § Pitfalls). onSuccess in the hook options:
@@ -150,7 +152,6 @@ function SetupForm({
     if (Object.keys(errors).length > 0) {
       return;
     }
-    const trimmedName = name.trim();
     setup.mutate({
       body: {
         setup_token: token,
@@ -158,7 +159,6 @@ function SetupForm({
         password,
         org_name: orgName.trim(),
         project_name: projectName.trim(),
-        ...(trimmedName.length > 0 ? { name: trimmedName } : {}),
       },
     });
   }
@@ -166,7 +166,7 @@ function SetupForm({
   return (
     <AuthLayout
       title={`Set up ${PRODUCT_NAME}`}
-      description="Create the first admin account, organization and project."
+      description="Create your admin account to get started."
     >
       {config.providers.length > 0 ? (
         <>
@@ -180,67 +180,55 @@ function SetupForm({
         </>
       ) : null}
       {config.password_enabled ? (
-        <form noValidate onSubmit={onSubmit} className="flex flex-col gap-6">
-          <fieldset className="flex flex-col gap-4">
-            <legend className="mb-2 text-body font-medium">You</legend>
-            <TextField
-              id="name"
-              label="Name (optional)"
-              autoComplete="name"
-              maxLength={100}
-              value={name}
-              onChange={setName}
-              disabled={setup.isPending}
-              error={server.name}
-            />
-            <TextField
-              id="email"
-              label="Email"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={setEmail}
-              disabled={setup.isPending}
-              error={clientErrors.email ?? server.email}
-            />
-            <PasswordFields
-              password={password}
-              confirm={confirm}
-              onPasswordChange={setPassword}
-              onConfirmChange={setConfirm}
-              passwordError={clientErrors.password ?? server.password}
-              confirmError={clientErrors.confirm}
-              disabled={setup.isPending}
-            />
-          </fieldset>
-          <fieldset className="flex flex-col gap-4">
-            <legend className="mb-2 text-body font-medium">Organization</legend>
-            <TextField
-              id="org_name"
-              label="Organization name"
-              required
-              maxLength={100}
-              description="You can rename it later."
-              value={orgName}
-              onChange={setOrgName}
-              disabled={setup.isPending}
-              error={clientErrors.org_name ?? server.org_name}
-            />
-          </fieldset>
-          <fieldset className="flex flex-col gap-4">
-            <legend className="mb-2 text-body font-medium">Project</legend>
-            <TextField
-              id="project_name"
-              label="Project name"
-              required
-              maxLength={100}
-              value={projectName}
-              onChange={setProjectName}
-              disabled={setup.isPending}
-              error={clientErrors.project_name ?? server.project_name}
-            />
-          </fieldset>
+        <form noValidate onSubmit={onSubmit} className="flex flex-col gap-4">
+          <TextField
+            id="email"
+            label="Email"
+            type="email"
+            autoComplete="email"
+            placeholder="you@example.com"
+            required
+            value={email}
+            onChange={setEmail}
+            disabled={setup.isPending}
+            error={clientErrors.email ?? server.email}
+          />
+          <PasswordFields
+            password={password}
+            confirm={confirm}
+            onPasswordChange={setPassword}
+            onConfirmChange={setConfirm}
+            passwordError={clientErrors.password ?? server.password}
+            confirmError={clientErrors.confirm}
+            disabled={setup.isPending}
+          />
+          <div className="flex flex-col gap-1.5 border-t border-border/60 pt-4">
+            <div className="grid grid-cols-2 gap-3">
+              <TextField
+                id="org_name"
+                label="Organization"
+                required
+                maxLength={100}
+                value={orgName}
+                onChange={setOrgName}
+                disabled={setup.isPending}
+                error={clientErrors.org_name ?? server.org_name}
+              />
+              <TextField
+                id="project_name"
+                label="Project"
+                required
+                maxLength={100}
+                value={projectName}
+                onChange={setProjectName}
+                disabled={setup.isPending}
+                error={clientErrors.project_name ?? server.project_name}
+              />
+            </div>
+            <p className="text-caption text-muted-foreground">
+              Prefilled defaults. You can rename both later.
+            </p>
+          </div>
           <FormError message={formError} />
           {problemOf(setup.error)?.status === 409 ? (
             <Link to="/login" className="text-body underline-offset-4 hover:underline">

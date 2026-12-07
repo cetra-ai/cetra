@@ -35,15 +35,24 @@ function setupAnswers(response: () => Response) {
 const submit = (user: UserEvent) =>
   user.click(screen.getByRole("button", { name: "Create account and project" }));
 
-async function fillForm(user: UserEvent, options: { name?: string } = {}) {
-  if (options.name) {
-    await user.type(screen.getByLabelText("Name (optional)"), options.name);
-  }
+async function fillForm(user: UserEvent, options: { org?: string; project?: string } = {}) {
   await user.type(screen.getByLabelText("Email"), "ada@example.com");
   await user.type(screen.getByLabelText("Password"), "correct horse battery");
   await user.type(screen.getByLabelText("Confirm password"), "correct horse battery");
-  await user.type(screen.getByLabelText("Organization name"), "Acme");
-  await user.type(screen.getByLabelText("Project name"), "Support bot");
+  if (options.org !== undefined) {
+    const orgInput = screen.getByLabelText("Organization");
+    await user.clear(orgInput);
+    if (options.org.length > 0) {
+      await user.type(orgInput, options.org);
+    }
+  }
+  if (options.project !== undefined) {
+    const projectInput = screen.getByLabelText("Project");
+    await user.clear(projectInput);
+    if (options.project.length > 0) {
+      await user.type(projectInput, options.project);
+    }
+  }
 }
 
 it("sends the user to login when the server is already set up", async () => {
@@ -78,6 +87,8 @@ it("checks the form before sending it", async () => {
     }),
   );
   const { user } = await renderApp("/setup?token=tok123");
+  await user.clear(screen.getByLabelText("Organization"));
+  await user.clear(screen.getByLabelText("Project"));
   await submit(user);
   expect(screen.getByText("Enter your email address.")).toBeInTheDocument();
   expect(screen.getByText("Use at least 10 characters.")).toBeInTheDocument();
@@ -90,7 +101,7 @@ it("creates the admin, the org and the project, then shows the key", async () =>
   needsSetup();
   const bodies = setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
   const { router, user, queryClient } = await renderApp("/setup?token=tok123");
-  await fillForm(user, { name: "Ada Example" });
+  await fillForm(user, { org: "Acme", project: "Support bot" });
   await submit(user);
   expect(bodies).toEqual([
     {
@@ -99,7 +110,6 @@ it("creates the admin, the org and the project, then shows the key", async () =>
       password: "correct horse battery",
       org_name: "Acme",
       project_name: "Support bot",
-      name: "Ada Example",
     },
   ]);
   expect(await screen.findByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
@@ -137,14 +147,23 @@ it("creates the admin, the org and the project, then shows the key", async () =>
   });
 });
 
-it("leaves the name out when it is empty", async () => {
+it("prefills Personal and default so only email and password are needed", async () => {
   needsSetup();
   const bodies = setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
   const { user } = await renderApp("/setup?token=tok123");
+  expect(screen.getByLabelText("Organization")).toHaveValue("Personal");
+  expect(screen.getByLabelText("Project")).toHaveValue("default");
   await fillForm(user);
   await submit(user);
-  expect(bodies).toHaveLength(1);
-  expect(bodies[0]).not.toHaveProperty("name");
+  expect(bodies).toEqual([
+    {
+      setup_token: "tok123",
+      email: "ada@example.com",
+      password: "correct horse battery",
+      org_name: "Personal",
+      project_name: "default",
+    },
+  ]);
 });
 
 it("shows the server's field errors", async () => {
@@ -248,8 +267,6 @@ it("checks that the passwords match", async () => {
   await user.type(screen.getByLabelText("Email"), "ada@example.com");
   await user.type(screen.getByLabelText("Password"), "correct horse battery");
   await user.type(screen.getByLabelText("Confirm password"), "correct horse batterx");
-  await user.type(screen.getByLabelText("Organization name"), "Acme");
-  await user.type(screen.getByLabelText("Project name"), "Support bot");
   await submit(user);
   expect(screen.getByText("The passwords do not match.")).toBeInTheDocument();
   expect(bodies).toEqual([]);
@@ -306,16 +323,17 @@ it("shows field errors for email, organization and project", async () => {
   expect(await screen.findByText("invalid email")).toBeInTheDocument();
   expect(screen.getByLabelText("Email")).toHaveAttribute("aria-invalid", "true");
   expect(screen.getAllByText("must be 1 to 100 characters")).toHaveLength(2);
-  expect(screen.getByLabelText("Organization name")).toHaveAttribute("aria-invalid", "true");
-  expect(screen.getByLabelText("Project name")).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByLabelText("Organization")).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByLabelText("Project")).toHaveAttribute("aria-invalid", "true");
 });
 
-it("trims the name and limits its length", async () => {
+it("trims organization and project names and limits their length", async () => {
   needsSetup();
   const bodies = setupAnswers(() => HttpResponse.json(setupResponse, { status: 201 }));
   const { user } = await renderApp("/setup?token=tok123");
-  expect(screen.getByLabelText("Name (optional)")).toHaveAttribute("maxlength", "100");
-  await fillForm(user, { name: "  Ada  " });
+  expect(screen.getByLabelText("Organization")).toHaveAttribute("maxlength", "100");
+  expect(screen.getByLabelText("Project")).toHaveAttribute("maxlength", "100");
+  await fillForm(user, { org: "  Acme  ", project: "  Support bot  " });
   await submit(user);
   expect(bodies).toHaveLength(1);
   expect(bodies[0]).toEqual(
@@ -325,7 +343,6 @@ it("trims the name and limits its length", async () => {
       password: "correct horse battery",
       org_name: "Acme",
       project_name: "Support bot",
-      name: "Ada",
     }),
   );
 });
@@ -381,5 +398,5 @@ it("shows no password form when passwords are off", async () => {
   needsSetup({ password_enabled: false });
   await renderApp("/setup?token=tok123");
   expect(screen.queryByRole("button", { name: "Create account and project" })).toBeNull();
-  expect(screen.queryByLabelText("Organization name")).toBeNull();
+  expect(screen.queryByLabelText("Organization")).toBeNull();
 });
