@@ -406,7 +406,7 @@ const NAV_ITEMS = [
               ? "Resources"
               : g.title,
   })),
-  { href: "#where-others-lead", label: "Caveats" },
+  { href: "#methodology", label: "Methodology" },
   { href: "#bench-setup-title", label: "Setup" },
 ];
 
@@ -731,26 +731,13 @@ const jsonLd = [
       ))
     }
 
-    <Section tone={caveatsTone} divider id="where-others-lead" labelledby="where-others-lead-title">
+    <Section tone={caveatsTone} divider id="methodology" labelledby="methodology-title">
       <SectionHeading
-        title="Where others lead & methodology"
-        id="where-others-lead-title"
-        lede="Honest caveats, measurement notes, and why closed-source platforms are excluded."
+        title="Methodology & exclusions"
+        id="methodology-title"
+        lede="Measurement notes and why closed-source platforms are excluded."
       />
       <div class="caveat-groups">
-        <div>
-          <h3 class="caveat-subhead">Where competitors lead or match</h3>
-          <div class="caveat-grid">
-            {
-              b.whereOthersLead.map((item) => (
-                <div class="caveat-card">
-                  <p class="caveat-title">{item.title}</p>
-                  <p class="caveat-detail muted">{item.detail}</p>
-                </div>
-              ))
-            }
-          </div>
-        </div>
         {
           methodologyNotes.length > 0 && (
             <div>
