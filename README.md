@@ -85,31 +85,13 @@ cetra serve
 ```
 
 ```bash
-# Or Docker (Kubernetes & S3 guide: https://cetra.sh/docs/self-hosting/deploy/)
+# Or Docker
 docker run -p 8080:8080 -p 4318:4318 -v cetra-data:/data \
   -e CETRA_PUBLIC_URL=http://localhost:8080 \
   ghcr.io/cetra-ai/cetra:latest
 ```
 
-**Instrument an app** ([Python, TypeScript, OTel, LangChain, Vercel AI SDK and 80+ more](https://cetra.sh/integrations/)):
-
-```python
-import cetra
-
-cetra.init()  # reads CETRA_API_KEY and CETRA_BASE_URL
-
-
-@cetra.observe()
-def answer(question: str) -> str:
-    return llm(question)
-```
-
-**Trace coding agents** (Claude Code, Codex CLI, Gemini CLI, Copilot, OpenCode and 5 more):
-
-```bash
-export CETRA_INGEST_KEY="<SK_CETRA_KEY>"
-cetra agents setup claude-code   # add --no-content for metadata-only telemetry
-```
+Next: instrument any app with [80+ integrations](https://cetra.sh/integrations/) (Python, TypeScript, OTel, LangChain, Vercel AI SDK), trace [10 coding agents](https://cetra.sh/coding-agents/), or deploy on [Kubernetes & S3](https://cetra.sh/docs/self-hosting/deploy/).
 
 <sub>Release builds send one anonymous daily heartbeat (`CETRA_TELEMETRY=off` to disable; details in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports)).</sub>
 
