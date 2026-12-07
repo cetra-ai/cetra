@@ -4,9 +4,11 @@ import { postEventStream, type StreamBlock } from "@/lib/event-stream";
 import {
   canonicalShowcaseQueryKey,
   type EmbedDashboardsSnapshot,
+  type EmbedTraceIssuesSnapshot,
   modelRankingWidgetBody,
   SEVEN_DAYS_MS,
 } from "./embed-dashboard-snapshot";
+import { installEmbedTraceFetch } from "./embed-trace-fetch";
 import { VOICE_AUDIO_TRACE_ID } from "./generated/story-voice";
 import { STORY_DASHBOARD_IDS, storyDashboards } from "./story-dashboards";
 
@@ -357,6 +359,67 @@ describe("installEmbedFetch", () => {
 
     cleanup();
     expect(globalThis.fetch).toBe(before);
+  });
+
+  it("serves precomputed showcase trace issues and sparkline occurrences without building datasets", async () => {
+    const issueId = "01900000-0000-7000-8000-000000570106";
+    const traceId = "a000000000000000000000000000000b";
+    const spanId = "0000000b00000009";
+    const ts = new Date(FIXED_NOW).toISOString();
+    const issue: Schema<"Issue"> = {
+      id: issueId,
+      project_id: "01900000-0000-7000-8000-000000570001",
+      source_id: "01900000-0000-7000-8000-000000570306",
+      source_name: "Errors",
+      kind: "error",
+      title: "RateLimitError: rate_limit_exceeded",
+      description: "Primary model rate-limited.",
+      score_name: `issue:${issueId}`,
+      state: "open",
+      regressed: false,
+      merged_from: [],
+      first_seen: ts,
+      last_seen: ts,
+      created_at: ts,
+      updated_at: ts,
+      count: 131,
+      users: 32,
+    };
+    const issues: EmbedTraceIssuesSnapshot = {
+      byTrace: { [`support:${traceId}`]: [{ issue, spanIds: [spanId] }] },
+      occurrences: {
+        [issueId]: { days: [{ day: "2026-11-20", count: 14, users: 5 }], examples: [] },
+      },
+    };
+    restoreFetch = installEmbedTraceFetch({ now: FIXED_NOW, issues });
+
+    const scoresRes = await fetch(
+      `/api/v1/projects/acme%2Fsupport-bot/scores?trace_id=${traceId}&source=issue&limit=100`,
+    );
+    expect(scoresRes.status).toBe(200);
+    const scoresBody = (await scoresRes.json()) as {
+      data: { name: string; metadata?: Record<string, string> }[];
+    };
+    expect(scoresBody.data).toHaveLength(1);
+    expect(scoresBody.data[0]?.name).toBe(`issue:${issueId}`);
+    expect(scoresBody.data[0]?.metadata?.["cetra.issue.span_id"]).toBe(spanId);
+
+    const issuesRes = await fetch(
+      `/api/v1/projects/acme%2Fsupport-bot/issues?state=open,resolved,ignored,merged&ids=${issueId}&limit=100`,
+    );
+    expect(issuesRes.status).toBe(200);
+    const issuesBody = (await issuesRes.json()) as { data: Schema<"Issue">[] };
+    expect(issuesBody.data.map((entry) => entry.title)).toEqual([
+      "RateLimitError: rate_limit_exceeded",
+    ]);
+
+    const occRes = await fetch(
+      `/api/v1/projects/acme%2Fsupport-bot/issues/${issueId}/occurrences?from=2026-11-07T00:00:00Z&to=2026-11-20T12:00:00Z`,
+    );
+    expect(occRes.status).toBe(200);
+    const occBody = (await occRes.json()) as Schema<"IssueOccurrences">;
+    expect(occBody.days).toEqual([{ day: "2026-11-20", count: 14, users: 5 }]);
+    expect(datasetSpies.calls).toEqual([]);
   });
 });
 
