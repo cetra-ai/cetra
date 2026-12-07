@@ -419,6 +419,238 @@ export const CODING_SHOWCASE: Showcase = {
   },
 };
 
+const CLAUDE_CODE_LOOP_QUESTION =
+  "Investigate why invoice_totals_7d takes 14 s on prod (issue #847) and suggest an index.";
+const CLAUDE_CODE_LOOP_ANSWER = [
+  "Stopped after 3 consecutive MCP timeouts on `mcp__postgres__explain_query` (8,000 ms each).",
+  "",
+  "- `pg_isready -h replica-ro.internal` returned `no response` — the read replica is unreachable from this MCP server.",
+  "- Context grew from 18.4k to 142.6k tokens across the retry loop (`$0.94` total).",
+].join("\n");
+const CLAUDE_CODE_SYSTEM =
+  "You are Claude Code running in github.com/sebastiencs/postgres (branch perf/invoice-index). Use Read, Grep, Bash and configured MCP tools to diagnose and fix issues.";
+
+/**
+ * A Claude Code session trapped in a 3× MCP tool timeout loop (`a000000000000000000000000000000c`):
+ * `mcp__postgres__explain_query` times out three times in a row while context balloons from 18.4k
+ * to 142.6k tokens (`$0.94` in 45 s). Shown on `/coding-agents/` in timeline view.
+ */
+export const CLAUDE_CODE_LOOP_SHOWCASE: Showcase = {
+  index: 12,
+  ageMs: 210_000,
+  service: "claude-code",
+  user: "dev-004",
+  tags: ["claude-code", "mcp-timeout", "retry-loop"],
+  models: ["claude-sonnet-4-5"],
+  scores: [
+    { name: "mcp_loop_detected", source: "check", value: { data_type: "boolean", value: false } },
+  ],
+  spans: [
+    {
+      name: "claude-code",
+      kind: "agent",
+      from: 0,
+      to: 44_800,
+      status: "error",
+      statusMessage: "MCP tool loop aborted after 3 timeouts",
+    },
+    {
+      name: "turn 1 · inspect issue",
+      kind: "llm",
+      parent: 0,
+      from: 120,
+      to: 2_900,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 18_400,
+      outputTokens: 420,
+      cost: 0.0615,
+      ttftMs: 540,
+    },
+    { name: "mcp__github__get_issue", kind: "tool", parent: 0, from: 2_940, to: 3_420 },
+    { name: "Grep", kind: "tool", parent: 0, from: 3_440, to: 3_620 },
+    { name: "Read", kind: "tool", parent: 0, from: 3_640, to: 3_810 },
+    {
+      name: "turn 2 · run EXPLAIN",
+      kind: "llm",
+      parent: 0,
+      from: 3_840,
+      to: 8_200,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 46_200,
+      outputTokens: 310,
+      cost: 0.1433,
+      ttftMs: 890,
+    },
+    {
+      name: "mcp__postgres__explain_query",
+      kind: "tool",
+      parent: 0,
+      from: 8_240,
+      to: 16_240,
+      status: "error",
+      statusMessage: "MCP error -32001: Request timed out after 8000ms",
+    },
+    {
+      name: "turn 3 · retry with schema",
+      kind: "llm",
+      parent: 0,
+      from: 16_280,
+      to: 22_900,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 94_800,
+      outputTokens: 580,
+      cost: 0.2931,
+      ttftMs: 1_420,
+    },
+    {
+      name: "mcp__postgres__explain_query",
+      kind: "tool",
+      parent: 0,
+      from: 22_940,
+      to: 30_940,
+      status: "error",
+      statusMessage: "MCP error -32001: Request timed out after 8000ms",
+    },
+    {
+      name: "turn 4 · retry loop (142k ctx)",
+      kind: "llm",
+      parent: 0,
+      from: 30_980,
+      to: 36_400,
+      model: "claude-sonnet-4-5",
+      provider: "anthropic",
+      inputTokens: 142_600,
+      outputTokens: 690,
+      cost: 0.4382,
+      ttftMs: 1_980,
+    },
+    {
+      name: "mcp__postgres__explain_query",
+      kind: "tool",
+      parent: 0,
+      from: 36_440,
+      to: 44_440,
+      status: "error",
+      statusMessage: "MCP error -32001: Request timed out after 8000ms (attempt 3/3)",
+    },
+    { name: "Bash", kind: "tool", parent: 0, from: 44_460, to: 44_780 },
+  ],
+  story: {
+    inputPreview: CLAUDE_CODE_LOOP_QUESTION,
+    outputPreview: firstLine(CLAUDE_CODE_LOOP_ANSWER),
+    payloads: [
+      {
+        input: textPayload(CLAUDE_CODE_LOOP_QUESTION),
+        output: textPayload(CLAUDE_CODE_LOOP_ANSWER),
+      },
+      chatPayload(
+        CLAUDE_CODE_SYSTEM,
+        CLAUDE_CODE_LOOP_QUESTION,
+        "I'll fetch issue #847 via the GitHub MCP server and locate the `invoice_totals_7d` query in the repo.",
+      ),
+      toolPayload(
+        "mcp__github__get_issue",
+        { repo: "sebastiencs/postgres", issue_number: 847 },
+        jsonPayload({
+          title: "invoice_totals_7d p95 jumped to 14.2 s after Q4 backfill",
+          labels: ["perf", "billing"],
+        }),
+      ),
+      toolPayload(
+        "Grep",
+        { pattern: "invoice_totals_7d", path: "sql/" },
+        jsonPayload({
+          matches: ["sql/views/invoice_totals_7d.sql:14", "sql/migrations/0042_invoices.sql:8"],
+        }),
+      ),
+      toolPayload(
+        "Read",
+        { file_path: "sql/views/invoice_totals_7d.sql" },
+        textPayload(
+          "SELECT org_id, sum(total_cents) FROM invoices WHERE created_at >= now() - interval '7 days' GROUP BY org_id;",
+        ),
+      ),
+      chatPayload(
+        CLAUDE_CODE_SYSTEM,
+        "Found the view definition. Running EXPLAIN ANALYZE via mcp__postgres__explain_query to check the scan plan.",
+        "Calling mcp__postgres__explain_query against replica-ro.internal.",
+      ),
+      {
+        ...toolPayload(
+          "mcp__postgres__explain_query",
+          {
+            database: "billing_ro",
+            sql: "EXPLAIN (ANALYZE, BUFFERS) SELECT org_id, sum(total_cents) FROM invoices WHERE created_at >= now() - interval '7 days' GROUP BY org_id;",
+          },
+          jsonPayload({ error: "MCP error -32001: Request timed out after 8000ms" }),
+        ),
+        error: {
+          type: "McpTimeoutError",
+          message: "MCP error -32001: Request timed out after 8000ms",
+          stacktrace:
+            "mcp-server-postgres/dist/pool.js:118:15 (connectTimeout replica-ro.internal:5432)",
+        },
+      },
+      chatPayload(
+        CLAUDE_CODE_SYSTEM,
+        "The first EXPLAIN timed out. Loading migration schema into context (94.8k tokens) and retrying with a narrower 1-day window.",
+        "Retrying mcp__postgres__explain_query with interval '1 day'.",
+      ),
+      {
+        ...toolPayload(
+          "mcp__postgres__explain_query",
+          {
+            database: "billing_ro",
+            sql: "EXPLAIN (ANALYZE, BUFFERS) SELECT org_id, sum(total_cents) FROM invoices WHERE created_at >= now() - interval '1 day' GROUP BY org_id;",
+          },
+          jsonPayload({ error: "MCP error -32001: Request timed out after 8000ms" }),
+        ),
+        error: {
+          type: "McpTimeoutError",
+          message: "MCP error -32001: Request timed out after 8000ms",
+          stacktrace:
+            "mcp-server-postgres/dist/pool.js:118:15 (connectTimeout replica-ro.internal:5432)",
+        },
+      },
+      chatPayload(
+        CLAUDE_CODE_SYSTEM,
+        "Still timing out (context now 142.6k tokens, $0.44 on this turn alone). Retrying EXPLAIN without ANALYZE.",
+        "Retrying mcp__postgres__explain_query without ANALYZE.",
+      ),
+      {
+        ...toolPayload(
+          "mcp__postgres__explain_query",
+          {
+            database: "billing_ro",
+            host: "replica-ro.internal:5432",
+            attempt: 3,
+            sql: "EXPLAIN SELECT org_id, sum(total_cents) FROM invoices WHERE created_at >= now() - interval '1 day' GROUP BY org_id;",
+          },
+          jsonPayload({
+            code: -32001,
+            error: "Request timed out after 8000ms (attempt 3/3)",
+            hint: "replica-ro.internal:5432 did not complete TCP handshake; 142.6k context tokens spent across retries",
+          }),
+        ),
+        error: {
+          type: "McpTimeoutError",
+          message: "MCP error -32001: Request timed out after 8000ms (attempt 3/3)",
+          stacktrace:
+            "McpTimeoutError: Request timed out after 8000ms\n    at Client.request (mcp/client.ts:214:19)\n    at PostgresMcp.explainQuery (mcp-server-postgres/dist/pool.js:118:15)",
+        },
+      },
+      toolPayload(
+        "Bash",
+        { command: "pg_isready -h replica-ro.internal -p 5432 -t 2" },
+        textPayload("replica-ro.internal:5432 - no response"),
+      ),
+    ],
+  },
+};
+
 const VOICE_QUESTION = "Hi, can I move my dentist appointment to Friday afternoon?";
 const VOICE_ANSWER = "Sure. On Friday afternoon I have 2 pm or 4:30 pm. Which one works for you?";
 
@@ -827,6 +1059,60 @@ function callsOf(seed: number, traces: number, profile: Profile): Map<number, Ca
     position += size;
   }
   return calls;
+}
+
+export type ShowcaseTraceBundle = {
+  detail: Schema<"TraceDetail">;
+  spanDetail(spanId: string): Schema<"SpanDetail"> | undefined;
+};
+
+/**
+ * Builds one standalone showcase trace (and its spans) without generating the 2,000–8,000
+ * background traces of `createDataset`. Only handles showcases with `session === undefined`,
+ * whose timestamps and payloads never depend on other traces in the dataset.
+ */
+export function buildShowcaseTrace(options: {
+  now: number;
+  profile: Profile;
+  traceId: string;
+}): ShowcaseTraceBundle | undefined {
+  const { now, profile, traceId } = options;
+  const showcase = profile.showcases.find(
+    (candidate) =>
+      candidate.session === undefined &&
+      `a${candidate.index.toString(16).padStart(31, "0")}` === traceId,
+  );
+  if (!showcase) {
+    return undefined;
+  }
+  const index = showcase.index;
+  const base = showcaseSummary(showcase, index, now, profile);
+  const turn = turnOf(index, 1, profile);
+  const trace = showcase.story
+    ? {
+        ...base,
+        input_preview: showcase.story.inputPreview,
+        output_preview: showcase.story.outputPreview,
+      }
+    : withPreviews(base, turn, profile);
+  const detail = showcaseDetail(showcase, index, trace);
+  return {
+    detail,
+    spanDetail(spanId) {
+      const row = detail.spans.find((span) => span.span.span_id === spanId);
+      if (!row) {
+        return undefined;
+      }
+      return spanFromSummary(row.span, {
+        traceIndex: index,
+        errored: detail.trace.error_count > 0,
+        turn,
+        profile,
+        mark: undefined,
+        generatedCount: detail.trace.span_count,
+      });
+    },
+  };
 }
 
 export function createDataset(options: {

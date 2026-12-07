@@ -2,7 +2,7 @@
   "slug": "cetra",
   "name": "cetra",
   "url": "https://cetra.sh",
-  "checkedOn": "2026-11-23",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source LLM observability and evaluation that runs as one binary on one machine, or in cetra Cloud.",
   "facts": {
     "selfHostStack": {

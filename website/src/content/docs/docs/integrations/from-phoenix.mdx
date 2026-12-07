@@ -1,0 +1,100 @@
+---
+title: Migrating from Arize Phoenix
+description: "Keep your OpenInference instrumentation from Arize Phoenix and send its OTLP spans to cetra: HTTP and gRPC setup, what carries over and what changes."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Arize Phoenix uses OpenInference over OTLP, which cetra normalizes natively. Keep your existing `openinference-instrumentation-*` packages and point the OTLP exporter at cetra.
+
+## Point the exporter at cetra
+
+If you configure OpenTelemetry via environment variables, point `OTEL_EXPORTER_OTLP_ENDPOINT` at cetra's base URL and pass your project key as a bearer token:
+
+```bash
+# HTTP (default): OTLP/HTTP SDKs append /v1/traces automatically
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+```
+
+To export over gRPC on a self-hosted server, target port `4317`:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4317"
+export OTEL_EXPORTER_OTLP_PROTOCOL="grpc"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+```
+
+If you wire the exporter in code instead of `phoenix.otel.register(...)`, pass `<CETRA_URL>/v1/traces` directly to `OTLPSpanExporter` / `OTLPTraceExporter`:
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+{/* untested: OpenInference setup, captured in fixtures/otlp/openinference */}
+```python
+from openinference.instrumentation.openai import OpenAIInstrumentor
+from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import BatchSpanProcessor
+
+provider = TracerProvider()
+provider.add_span_processor(
+    BatchSpanProcessor(
+        OTLPSpanExporter(
+            endpoint="<CETRA_URL>/v1/traces",
+            headers={"Authorization": "Bearer <SK_CETRA_KEY>"},
+        )
+    )
+)
+OpenAIInstrumentor().instrument(tracer_provider=provider)
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+{/* untested: requires OpenTelemetry JS and OpenInference packages */}
+```ts
+import { OpenAIInstrumentation } from "@arizeai/openinference-instrumentation-openai";
+import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-proto";
+import { BatchSpanProcessor, NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import OpenAI from "openai";
+
+const exporter = new OTLPTraceExporter({
+  url: "<CETRA_URL>/v1/traces",
+  headers: { Authorization: "Bearer <SK_CETRA_KEY>" },
+});
+const provider = new NodeTracerProvider({
+  spanProcessors: [new BatchSpanProcessor(exporter)],
+});
+provider.register();
+
+const instrumentation = new OpenAIInstrumentation();
+instrumentation.setTracerProvider(provider);
+instrumentation.manuallyInstrument(OpenAI);
+```
+
+  </TabItem>
+</Tabs>
+
+Replace `<CETRA_URL>` with your cetra server URL (e.g. `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. Unset `PHOENIX_COLLECTOR_ENDPOINT`, `PHOENIX_API_KEY`, and `PHOENIX_PROJECT_NAME` once switched; cetra routes spans to the project that owns the API key.
+
+If you prefer not to manage `TracerProvider` boilerplate yourself, `cetra-sdk` (`cetra.init(instrument=[...])`) and `@cetra-ai/sdk` (`init({ instrument: [...] })`) wrap the same OpenInference instrumentors with built-in masking and sampling.
+
+## What carries over
+
+- OpenInference span kinds (`LLM`, `EMBEDDING`, `TOOL`, `AGENT`, `CHAIN`, `RETRIEVER`, `RERANKER`, `GUARDRAIL`, `EVALUATOR`) map to the same cetra span kinds.
+- `llm.model_name`, `llm.provider`, `llm.input_messages.*` / `llm.output_messages.*`, `input.value` / `output.value`, tool schemas, token counts (including cache and reasoning tokens), and reported costs carry over. See [OpenInference](/docs/integrations/openinference/) and [Span attributes](/docs/reference/attributes/).
+- `session.id`, `user.id`, `tag.tags`, and `metadata` become cetra sessions, users, tags, and span metadata.
+
+## What changes
+
+- **Endpoint and project routing:** Replace Phoenix port `6006` with `<CETRA_URL>` (port `8080` or `4318` for OTLP/HTTP, `4317` for OTLP/gRPC) and authenticate with `Authorization: Bearer <SK_CETRA_KEY>`.
+- **Online evaluation and alerts:** Deterministic checks, MiniJinja LLM judges with USD spend caps, signed webhooks, and alerts are built into [Online rules](/docs/evaluation/online-evaluation-and-issues/) and [Alerts](/docs/platform/alerts/).
+- **SQL and MCP:** Query spans, traces, and scores with read-only SQL in the UI, CLI, REST API, and `/mcp` server ([SQL analytics](/docs/tracing/sql-analytics/)).
+- **Datasets, prompts, and experiments:** Move datasets, prompt templates, and experiments to [Datasets & experiments](/docs/evaluation/datasets-and-experiments/) and [Prompts & Playground](/docs/evaluation/prompts-and-playground/).
+
+## Next
+
+- [Compare cetra vs Arize Phoenix](/compare/phoenix/): architecture, pricing and feature comparison.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score production traces automatically with spend caps.

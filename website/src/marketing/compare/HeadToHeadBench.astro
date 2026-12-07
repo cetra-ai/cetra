@@ -1,0 +1,431 @@
+---
+import {
+  barPercent,
+  findResult,
+  formatCompactCount,
+  formatEntry,
+  formatRatio,
+  formatSweepDuration,
+  loadBenchmarks,
+} from "../data/benchmarks.mjs";
+import { formatDate } from "../data/compare.mjs";
+
+interface Props {
+  slug: "langfuse" | "laminar" | "phoenix";
+  themName: string;
+}
+
+const { slug, themName } = Astro.props;
+const b = loadBenchmarks();
+
+function mustNumber(value: number | undefined, label: string): number {
+  if (value === undefined) throw new Error(`benchmarks.json: missing ${label}`);
+  return value;
+}
+
+const ingest = findResult(b, "ingest-rate");
+const ingestCetra = mustNumber(ingest.values.cetra?.value, "ingest-rate.cetra");
+const ingestThem = mustNumber(ingest.values[slug]?.value, `ingest-rate.${slug}`);
+const ingestMax = Math.max(ingestCetra, ingestThem);
+
+const defaultRate = b.visibilitySweep.defaultRate;
+const cetraLagPt = b.visibilitySweep.series.cetra.find((p) => p.rate === defaultRate);
+const themLagPt = b.visibilitySweep.series[slug]?.find((p) => p.rate === defaultRate);
+if (!cetraLagPt || cetraLagPt.ms === undefined || !themLagPt) {
+  throw new Error(`benchmarks.json: missing visibilitySweep point at ${defaultRate} for ${slug}`);
+}
+const lagRejected = Boolean(themLagPt.rejected);
+const lagCetraDisplay = formatSweepDuration(cetraLagPt.ms);
+const lagThemDisplay = lagRejected
+  ? `Rejected (${formatCompactCount(themLagPt.errors)} errors)`
+  : formatSweepDuration(mustNumber(themLagPt.ms, `visibilitySweep.${slug}.ms`));
+const lagMax =
+  !lagRejected && themLagPt.ms !== undefined ? Math.max(cetraLagPt.ms, themLagPt.ms) : 1000;
+const lagCetraBar = lagRejected
+  ? barPercent(cetraLagPt.ms, 1000)
+  : barPercent(cetraLagPt.ms, lagMax);
+const lagThemBar =
+  lagRejected || themLagPt.ms === undefined ? 100 : barPercent(themLagPt.ms, lagMax);
+const lagBadge =
+  lagRejected || themLagPt.ms === undefined
+    ? "Zero errors vs rejected"
+    : `${formatRatio(themLagPt.ms / cetraLagPt.ms)} faster`;
+
+const search = findResult(b, "search-phrase");
+const searchCetraVal = search.values.cetra;
+const searchThemVal = search.values[slug];
+if (!searchCetraVal || !searchThemVal) {
+  throw new Error(`benchmarks.json: missing search-phrase for ${slug}`);
+}
+const searchCetraNum = mustNumber(searchCetraVal.value, "search-phrase.cetra");
+const searchTimeout = searchThemVal.timeoutSecs !== undefined;
+const searchCetraDisplay = formatEntry(searchCetraVal, search.unit);
+const searchThemDisplay = formatEntry(searchThemVal, search.unit);
+const searchMax =
+  !searchTimeout && searchThemVal.value !== undefined
+    ? Math.max(searchCetraNum, searchThemVal.value)
+    : 1;
+const searchCetraBar = searchTimeout ? 2 : barPercent(searchCetraNum, searchMax);
+const searchThemBar =
+  searchTimeout || searchThemVal.value === undefined
+    ? 100
+    : barPercent(searchThemVal.value, searchMax);
+const searchBadge =
+  searchTimeout || searchThemVal.value === undefined
+    ? `${formatEntry(searchCetraVal, "ms")} vs timeout`
+    : `${formatRatio(searchThemVal.value / searchCetraNum)} faster`;
+
+const conc = findResult(b, "concurrent-throughput");
+const concCetraVal = conc.values.cetra;
+const concThemVal = conc.values[slug];
+const concCetraNum = mustNumber(concCetraVal?.value, "concurrent-throughput.cetra");
+const concThemNum = mustNumber(concThemVal?.value, `concurrent-throughput.${slug}`);
+const concMax = Math.max(concCetraNum, concThemNum);
+
+const disk = findResult(b, "disk");
+const diskCetraVal = disk.values.cetra;
+const diskThemVal = disk.values[slug];
+const diskCetraNum = mustNumber(diskCetraVal?.value, "disk.cetra");
+const diskThemNum = mustNumber(diskThemVal?.value, `disk.${slug}`);
+const diskMax = Math.max(diskCetraNum, diskThemNum);
+
+const idle = findResult(b, "idle-memory");
+const idleCetraVal = idle.values.cetra;
+const idleThemVal = idle.values[slug];
+const idleCetraNum = mustNumber(idleCetraVal?.value, "idle-memory.cetra");
+const idleThemNum = mustNumber(idleThemVal?.value, `idle-memory.${slug}`);
+const idleMax = Math.max(idleCetraNum, idleThemNum);
+
+const restore = findResult(b, "restore");
+const restoreCetraVal = restore.values.cetra;
+const restoreThemVal = restore.values[slug];
+if (!restoreCetraVal || !restoreThemVal) {
+  throw new Error(`benchmarks.json: missing restore for ${slug}`);
+}
+
+interface BenchCardData {
+  label: string;
+  badge: string;
+  figure: string;
+  cetraValue: string;
+  themValue: string;
+  cetraBar: number;
+  themBar: number;
+  themAlert: boolean;
+  themNote?: string;
+  subline?: string;
+  direction: string;
+}
+
+const cards: BenchCardData[] = [
+  {
+    label: "Sustained ingest",
+    badge: `${formatRatio(ingestCetra / ingestThem)} faster`,
+    figure: formatEntry(ingest.values.cetra, ingest.unit),
+    cetraValue: formatEntry(ingest.values.cetra, ingest.unit),
+    themValue: formatEntry(ingest.values[slug], ingest.unit),
+    cetraBar: barPercent(ingestCetra, ingestMax),
+    themBar: barPercent(ingestThem, ingestMax),
+    themAlert: false,
+    direction: "Higher is better · 600 s hold",
+  },
+  {
+    label: "Live visibility",
+    badge: lagBadge,
+    figure: lagCetraDisplay,
+    cetraValue: lagCetraDisplay,
+    themValue: lagThemDisplay,
+    cetraBar: lagCetraBar,
+    themBar: lagThemBar,
+    themAlert: lagRejected,
+    direction: `Lower is better · ${defaultRate.toLocaleString("en-US")} spans/s`,
+  },
+  {
+    label: "Phrase search",
+    badge: searchBadge,
+    figure: searchCetraDisplay,
+    cetraValue: searchCetraDisplay,
+    themValue: searchThemDisplay,
+    cetraBar: searchCetraBar,
+    themBar: searchThemBar,
+    themAlert: searchTimeout,
+    direction: "Lower is better · 1M spans",
+  },
+  {
+    label: "4-user concurrency",
+    badge: `${formatRatio(concCetraNum / concThemNum)} throughput`,
+    figure: formatEntry(concCetraVal, conc.unit),
+    cetraValue: formatEntry(concCetraVal, conc.unit),
+    themValue: formatEntry(concThemVal, conc.unit),
+    cetraBar: barPercent(concCetraNum, concMax),
+    themBar: barPercent(concThemNum, concMax),
+    themAlert: Boolean(concThemVal.note),
+    themNote: concThemVal.note,
+    direction: "Higher is better",
+  },
+  {
+    label: "Disk on 1M spans",
+    badge: `${formatRatio(diskThemNum / diskCetraNum)} less disk`,
+    figure: formatEntry(diskCetraVal, disk.unit),
+    cetraValue: formatEntry(diskCetraVal, disk.unit),
+    themValue: formatEntry(diskThemVal, disk.unit),
+    cetraBar: barPercent(diskCetraNum, diskMax),
+    themBar: barPercent(diskThemNum, diskMax),
+    themAlert: false,
+    direction: "Lower is better · settled",
+  },
+  {
+    label: "Idle RAM",
+    badge: `${formatRatio(idleThemNum / idleCetraNum)} less RAM`,
+    figure: formatEntry(idleCetraVal, idle.unit),
+    cetraValue: formatEntry(idleCetraVal, idle.unit),
+    themValue: formatEntry(idleThemVal, idle.unit),
+    cetraBar: barPercent(idleCetraNum, idleMax),
+    themBar: barPercent(idleThemNum, idleMax),
+    themAlert: false,
+    direction: `Lower is better · restart ${formatEntry(restoreCetraVal, "s")} vs ${formatEntry(restoreThemVal, "s")}`,
+  },
+];
+---
+
+<div class="h2h-grid">
+  {
+    cards.map((card) => (
+      <article class="bench-card">
+        <div class="card-top">
+          <h3 class="label">{card.label}</h3>
+          <span class="ratio-pill">{card.badge}</span>
+        </div>
+        <p class="figure">
+          <span class="visually-hidden">cetra: </span>
+          {card.figure}
+        </p>
+        <p class:list={["vs-line", card.themAlert && "vs-line--alert"]}>
+          vs {themName}: {card.themValue}
+        </p>
+        <ul class="bars" role="list">
+          <li class="bar-row bar-row--ours">
+            <span class="name">cetra</span>
+            <span class="track" aria-hidden="true">
+              <span class="fill" style={`width: ${card.cetraBar}%`} />
+            </span>
+            <span class="value">{card.cetraValue}</span>
+          </li>
+          <li class="bar-row">
+            <span class="name">{themName}</span>
+            <span class="track" aria-hidden="true">
+              <span
+                class:list={["fill", card.themAlert && "fill--alert"]}
+                style={`width: ${card.themBar}%`}
+              />
+            </span>
+            <span class:list={["value", card.themAlert && "value--alert"]}>{card.themValue}</span>
+            {card.themNote && <span class="note">{card.themNote}</span>}
+          </li>
+        </ul>
+        <p class="muted direction">{card.direction}</p>
+      </article>
+    ))
+  }
+</div>
+
+<div class="bench-footer">
+  <p class="muted bench-meta">
+    Medians of {b.runs} runs (visibility burst: {b.visibilitySweep.runs} run, {b.visibilitySweep.holdSecs} s)
+    · {formatDate(b.date)} · {b.machine}
+  </p>
+  <p class="bench-links">
+    <a href="/benchmarks/">Full benchmark methodology &amp; results →</a>
+    <a href={b.reproduce} rel="noopener">Reproduce on GitHub →</a>
+  </p>
+</div>
+
+<style>
+  .h2h-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-7);
+  }
+  .bench-card {
+    padding: var(--space-5) var(--space-6);
+    border: 1px solid color-mix(in srgb, var(--accent) 22%, transparent);
+    border-radius: var(--radius-lg);
+    background: color-mix(in srgb, var(--c-ink) 68%, var(--c-teal-deep));
+    box-shadow: 0 12px 28px -18px rgb(0 0 0 / 0.65);
+    display: flex;
+    flex-direction: column;
+    transition: border-color 0.2s ease, transform 0.2s ease;
+  }
+  .bench-card:hover {
+    border-color: color-mix(in srgb, var(--accent) 55%, transparent);
+    transform: translateY(-2px);
+  }
+  .card-top {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .label {
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+    font-weight: 500;
+    white-space: nowrap;
+  }
+  .ratio-pill {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--accent);
+    padding: 0.18rem 0.6rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 52%, transparent);
+    background: color-mix(in srgb, var(--accent) 18%, transparent);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .figure {
+    font-family: var(--font-display);
+    font-size: var(--text-2xl);
+    font-weight: 600;
+    line-height: 1.1;
+    margin-top: var(--space-4);
+    font-variant-numeric: tabular-nums;
+    color: var(--fg);
+  }
+  .vs-line {
+    margin-top: var(--space-1);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    font-variant-numeric: tabular-nums;
+  }
+  .vs-line--alert {
+    color: #fca5a5;
+  }
+  .bars {
+    list-style: none;
+    margin: var(--space-5) 0 var(--space-5);
+    padding: 0;
+    display: grid;
+    grid-template-columns: 5.2rem minmax(0, 1fr) auto;
+    column-gap: var(--space-3);
+    row-gap: var(--space-2);
+  }
+  .bar-row {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: center;
+    font-size: var(--text-xs);
+  }
+  .bar-row:not(.bar-row--ours) .name,
+  .bar-row:not(.bar-row--ours) .value:not(.value--alert) {
+    color: var(--fg-muted);
+  }
+  .track {
+    height: 0.45rem;
+    background: rgb(255 255 255 / 0.08);
+    border-radius: 999px;
+    overflow: hidden;
+  }
+  .fill {
+    display: block;
+    height: 100%;
+    border-radius: 999px;
+    background: rgb(255 255 255 / 0.22);
+  }
+  .fill--alert {
+    background: repeating-linear-gradient(
+      -45deg,
+      rgb(251 113 133 / 0.55),
+      rgb(251 113 133 / 0.55) 4px,
+      rgb(251 113 133 / 0.18) 4px,
+      rgb(251 113 133 / 0.18) 8px
+    );
+  }
+  .bar-row--ours .fill {
+    min-width: 6px;
+    background: var(--accent);
+    box-shadow: 0 0 10px rgb(45 212 191 / 0.5);
+  }
+  .bar-row--ours .name,
+  .bar-row--ours .value {
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .value {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  .value--alert {
+    color: #fca5a5;
+  }
+  .note {
+    grid-column: 2 / -1;
+    color: #fca5a5;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    margin-top: calc(-1 * var(--space-1));
+  }
+  .direction {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    margin-top: auto;
+    padding-top: var(--space-3);
+    border-top: 1px solid rgb(255 255 255 / 0.08);
+  }
+  .bench-footer {
+    margin-top: var(--space-6);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: var(--space-4);
+    font-size: var(--text-xs);
+  }
+  .bench-meta {
+    max-width: 48rem;
+  }
+  .bench-links {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-5);
+    font-family: var(--font-mono);
+  }
+  .bench-links a {
+    text-decoration: none;
+  }
+  .bench-links a:hover {
+    text-decoration: underline;
+  }
+  @media (max-width: 1020px) {
+    .h2h-grid {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 680px) {
+    .h2h-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 480px) {
+    .bars {
+      grid-template-columns: 4.5rem minmax(0, 1fr);
+    }
+    .value,
+    .note {
+      grid-column: 1 / -1;
+      text-align: left;
+    }
+  }
+</style>

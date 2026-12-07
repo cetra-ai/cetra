@@ -7,6 +7,7 @@ export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
 export const DOCS_URL = "/docs/";
 export const STATUS_URL = "https://status.cetra.sh";
 export const CONTACT_EMAIL = "hello@cetra.sh";
+export const SECURITY_EMAIL = "security@cetra.sh";
 
 /** Below this the header shows "GitHub" without a number. */
 export const MIN_STARS_SHOWN = 50;
@@ -25,8 +26,21 @@ export const CLOUD = {
   regions: ["EU (eu1)", "US (us1)"],
 } as const;
 
-/** False until the first release; the layout then shows the release banner. */
-export const RELEASED = false;
+/**
+ * Builds an attributed cetra Cloud sign-up URL, preserving any plan/addon query
+ * string (e.g. `?plan=pro&addons=teams`) and appending `ref=<surface>`.
+ */
+export function signupUrl(ref: string, extraQuery = ""): string {
+  const url = new URL(CLOUD.signup);
+  if (extraQuery) {
+    const cleaned = extraQuery.startsWith("?") ? extraQuery.slice(1) : extraQuery;
+    for (const [key, value] of new URLSearchParams(cleaned)) {
+      url.searchParams.set(key, value);
+    }
+  }
+  url.searchParams.set("ref", ref);
+  return url.href;
+}
 
 /** The self-host install commands shown in the copy box (docs: /docs/self-hosting/deploy/). */
 export const INSTALL_COMMANDS = [
@@ -48,10 +62,53 @@ export interface NavItem {
   route?: string;
 }
 
+export interface SolutionNavItem extends NavItem {
+  desc: string;
+}
+
+export const SOLUTIONS_NAV: SolutionNavItem[] = [
+  {
+    label: "AI agents",
+    desc: "Traces, sessions & cost for production agents",
+    href: "/ai-agents/",
+    route: "/ai-agents/",
+  },
+  {
+    label: "Coding agents",
+    desc: "Spend, MCP tools & audit across 14 agents",
+    href: "/coding-agents/",
+    route: "/coding-agents/",
+  },
+  {
+    label: "LLM evaluation",
+    desc: "Budgeted judges, issues & CI gates",
+    href: "/llm-evaluation/",
+    route: "/llm-evaluation/",
+  },
+  {
+    label: "OpenTelemetry",
+    desc: "Zero-rewrite OTLP HTTP & gRPC backend",
+    href: "/opentelemetry/",
+    route: "/opentelemetry/",
+  },
+  {
+    label: "MCP server",
+    desc: "Let Claude Code & Cursor debug prod",
+    href: "/mcp-server/",
+    route: "/mcp-server/",
+  },
+  {
+    label: "Self-hosting",
+    desc: "One MIT Rust binary on one machine",
+    href: "/self-hosting/",
+    route: "/self-hosting/",
+  },
+];
+
 export const NAV: NavItem[] = [
-  { label: "Product", href: "/", route: "/" },
   { label: "Pricing", href: "/pricing/", route: "/pricing/" },
   { label: "Integrations", href: "/integrations/", route: "/integrations/" },
+  { label: "Benchmarks", href: "/benchmarks/", route: "/benchmarks/" },
   { label: "Compare", href: "/compare/", route: "/compare/" },
   { label: "Docs", href: DOCS_URL },
 ];
@@ -74,18 +131,30 @@ export const FOOTER: FooterColumn[] = [
     ],
   },
   {
+    title: "Solutions",
+    links: [
+      { label: "AI agents", href: "/ai-agents/", route: "/ai-agents/" },
+      { label: "Coding agents", href: "/coding-agents/", route: "/coding-agents/" },
+      { label: "OpenTelemetry", href: "/opentelemetry/", route: "/opentelemetry/" },
+      { label: "LLM evaluation", href: "/llm-evaluation/", route: "/llm-evaluation/" },
+      { label: "MCP server", href: "/mcp-server/", route: "/mcp-server/" },
+    ],
+  },
+  {
     title: "Developers",
     links: [
       { label: "Docs", href: DOCS_URL },
       { label: "Quick start", href: "/docs/get-started/quickstart/" },
       { label: "Self-hosting guide", href: "/docs/self-hosting/deploy/" },
       { label: "API reference", href: "/docs/reference/api/overview/" },
+      { label: "Blog", href: "/blog/", route: "/blog/" },
       { label: "GitHub", href: GITHUB_URL },
     ],
   },
   {
     title: "Company",
     links: [
+      { label: "Contact", href: "/contact/", route: "/contact/" },
       { label: "Status", href: STATUS_URL },
       { label: "Licence", href: LICENSE_URL },
       { label: "Privacy", href: CLOUD.privacy },

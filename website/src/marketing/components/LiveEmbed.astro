@@ -1,6 +1,8 @@
 ---
-import { DEFAULT_DEMO_ORIGIN } from "../data/embeds.mjs";
-import { CLOUD } from "../site";
+import { Image } from "astro:assets";
+import type { ImageMetadata } from "astro";
+import { buildEmbedSrc, DEFAULT_DEMO_BASE } from "../data/embeds.mjs";
+import { signupUrl } from "../site";
 
 interface Props {
   id: string;
@@ -20,6 +22,20 @@ interface Props {
    * first hover, or a few seconds after the preview comes into view on a screen without hover.
    */
   alert?: { rule: string; channel: string };
+  /** Static SSR fallback screenshot rendered underneath the iframe until data-embed-ready="true". */
+  poster?: ImageMetadata;
+  /** Accessible alt text for the poster screenshot (required whenever poster is passed). */
+  posterAlt?: string;
+  /** True for the above-the-fold Hero embed (loading="eager", fetchpriority="high"). */
+  posterPriority?: boolean;
+  /** Optional map of EmbedTarget.key -> { src, alt } for swapping poster on tab switches before ready. */
+  posterMap?: Record<string, { src: string; alt: string }>;
+  /** Use the minimal `/embed.html` (`true`) or single-bundle `/embed-trace.html` (`"trace"`) entry point. */
+  lite?: boolean | "trace";
+  /** Initial route path to boot immediately during HTML parse on desktop when `posterPriority` is set. */
+  eagerPath?: string;
+  /** Attribution ref passed to signupUrl for the preview-only toast CTA. */
+  ref?: string;
 }
 
 const {
@@ -32,11 +48,21 @@ const {
   mobileMinWidth,
   captionAlign = "center",
   alert,
+  poster,
+  posterAlt,
+  posterPriority = false,
+  posterMap,
+  lite = false,
+  eagerPath,
+  ref = "live-embed",
 } = Astro.props;
 
+const serializedPosterMap = posterMap ? JSON.stringify(posterMap).replaceAll("<", "\\u003c") : null;
+
 const envDemoUrl = import.meta.env.PUBLIC_DEMO_URL;
-const demoOrigin =
-  typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEFAULT_DEMO_ORIGIN;
+const demoBase =
+  typeof envDemoUrl === "string" && envDemoUrl !== "" ? envDemoUrl : DEFAULT_DEMO_BASE;
+const eagerSrc = posterPriority && eagerPath ? buildEmbedSrc(demoBase, eagerPath, { lite }) : null;
 
 const styleVars = [
   `--embed-height: ${height}px`,
@@ -51,7 +77,9 @@ const styleVars = [
   class="live-embed"
   id={id}
   data-live-embed
-  data-demo-origin={demoOrigin}
+  data-embed-eager={posterPriority ? "true" : undefined}
+  data-embed-lite={lite === "trace" ? "trace" : lite ? "true" : undefined}
+  data-demo-base={demoBase}
   style={styleVars}
 >
   <figure class="embed-frame">
@@ -67,10 +95,29 @@ const styleVars = [
       </span>
     </div>
     <div class="embed-stage-wrap">
-      <div class="embed-loader" aria-hidden="true">
-        <span class="embed-pulse"></span>
-      </div>
+      {
+        !poster && (
+          <div class="embed-loader" aria-hidden="true">
+            <span class="embed-pulse"></span>
+          </div>
+        )
+      }
       <div class="embed-stage">
+        {
+          poster && (
+            <Image
+              src={poster}
+              alt={posterAlt ?? iframeTitle}
+              class="embed-poster"
+              data-embed-poster
+              width={1200}
+              format="webp"
+              loading={posterPriority ? "eager" : "lazy"}
+              fetchpriority={posterPriority ? "high" : undefined}
+              decoding={posterPriority ? "sync" : "async"}
+            />
+          )
+        }
         <iframe
           class="embed-iframe"
           data-embed-iframe
@@ -93,10 +140,10 @@ const styleVars = [
       }
       <div class="embed-toast" data-embed-toast role="status" aria-live="polite" hidden>
         <span class="embed-toast-text">Preview only</span>
-        <span class="embed-toast-sep" aria-hidden="true">—</span>
+        <span class="embed-toast-sep" aria-hidden="true">·</span>
         <a
           class="embed-toast-cta"
-          href={CLOUD.signup}
+          href={signupUrl(ref)}
           target="_blank"
           rel="noopener noreferrer"
         >
@@ -119,7 +166,61 @@ const styleVars = [
   >
     {caption}
   </p>
+  {
+    serializedPosterMap && (
+      <script type="application/json" data-embed-posters is:inline set:html={serializedPosterMap} />
+    )
+  }
+  {
+    poster && (
+      <noscript>
+        <style is:inline>
+          .live-embed .embed-poster {
+            opacity: 1 !important;
+            filter: none !important;
+            transform: none !important;
+          }
+          .live-embed .embed-loader {
+            display: none !important;
+          }
+        </style>
+      </noscript>
+    )
+  }
 </div>
+{
+  eagerSrc && (
+    <script is:inline define:vars={{ id, eagerSrc }}>
+      (() => {
+        if (window.matchMedia("(width < 768px)").matches) return;
+        if (
+          (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") &&
+          window.location.search.includes("demo=")
+        ) {
+          return;
+        }
+        const root = document.getElementById(id);
+        const iframe = root?.querySelector("[data-embed-iframe]");
+        if (!root || !iframe) return;
+        const expectedOrigin = new URL(eagerSrc, window.location.href).origin;
+        const onEarlyReady = (event) => {
+          if (event.source !== iframe.contentWindow || event.origin !== expectedOrigin) return;
+          if (
+            event.data &&
+            typeof event.data === "object" &&
+            event.data.type === "cetra:embed-ready"
+          ) {
+            root.dataset.embedReady = "true";
+            window.removeEventListener("message", onEarlyReady);
+          }
+        };
+        window.addEventListener("message", onEarlyReady);
+        iframe.dataset.embedBootedSrc = eagerSrc;
+        iframe.src = eagerSrc;
+      })();
+    </script>
+  )
+}
 
 <script>
   import { armEmbedAlert, browserEnv } from "../lib/embed-alert.mjs";
@@ -139,7 +240,7 @@ const styleVars = [
     width: 100%;
     border: 1px solid var(--line-strong);
     border-radius: var(--radius-lg);
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
     box-shadow:
       var(--shadow-panel),
       0 0 0 1px rgb(45 212 191 / 0.06);
@@ -244,12 +345,12 @@ const styleVars = [
     position: relative;
     width: 100%;
     height: var(--embed-height, 560px);
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
   }
   .embed-loader {
     position: absolute;
     inset: 0;
-    z-index: 1;
+    z-index: 2;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -277,7 +378,8 @@ const styleVars = [
       box-shadow: 0 0 0 8px rgb(45 212 191 / 0);
     }
   }
-  .live-embed[data-embed-ready="true"] .embed-loader {
+  .live-embed[data-embed-ready="true"] .embed-loader,
+  .live-embed[data-embed-fallback="true"] .embed-loader {
     opacity: 0;
     visibility: hidden;
   }
@@ -287,17 +389,41 @@ const styleVars = [
     height: 100%;
     overflow: hidden;
   }
-  .embed-iframe {
+  .embed-poster {
     position: absolute;
     inset: 0;
     width: 100%;
     height: 100%;
+    object-fit: cover;
+    object-position: top left;
+    opacity: 1;
+    transition:
+      opacity 0s linear 0.14s,
+      visibility 0s linear 0.14s;
+    pointer-events: none;
+    z-index: 0;
+  }
+  .live-embed[data-embed-fallback="true"] .embed-poster {
+    opacity: 1;
+    visibility: visible;
+    transition: none;
+  }
+  .live-embed[data-embed-ready="true"] .embed-poster {
+    opacity: 0;
+    visibility: hidden;
+  }
+  .embed-iframe {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    width: 100%;
+    height: 100%;
     border: 0;
-    background: oklch(0.176 0.014 258.4);
+    background: oklch(0.162 0.006 250);
     opacity: 0;
     visibility: hidden;
     pointer-events: none;
-    transition: opacity 0.22s ease;
+    transition: opacity 0.12s ease;
   }
   .live-embed[data-embed-ready="true"] .embed-iframe {
     opacity: 1;
@@ -450,6 +576,7 @@ const styleVars = [
     .live-embed[data-embed-ready="true"] .live-text {
       animation: none;
     }
+    .embed-poster,
     .embed-iframe,
     .live-embed[data-embed-ready="true"][data-embed-switching="true"] .embed-iframe {
       transition: none;
@@ -470,6 +597,23 @@ const styleVars = [
       text-align: left;
     }
   }
+  @media (min-width: 768px) {
+    /* Pre-rendered SSR trace embeds paint crisp real DOM immediately on desktop: show the iframe
+       from frame 0 with matching obsidian background and skip the blurred poster/loader. */
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-poster,
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-loader {
+      display: none;
+    }
+    .live-embed[data-embed-lite="trace"][data-embed-eager="true"]:not([data-embed-fallback="true"])
+      .embed-iframe {
+      opacity: 1;
+      visibility: visible;
+      pointer-events: auto;
+      transition: none;
+    }
+  }
   @media (width < 768px) {
     /* Room for the label and the Interactive pill on phones. */
     .dot {
@@ -487,6 +631,9 @@ const styleVars = [
       -webkit-overflow-scrolling: touch;
       scrollbar-width: thin;
       scrollbar-color: var(--line-strong) transparent;
+    }
+    .live-embed:not([data-embed-ready="true"]) .embed-stage {
+      overflow-x: hidden;
     }
     .embed-iframe {
       position: relative;

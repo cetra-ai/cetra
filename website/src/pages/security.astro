@@ -3,138 +3,475 @@ import Button from "../marketing/components/Button.astro";
 import Card from "../marketing/components/Card.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
-import { CONTACT_EMAIL } from "../marketing/site";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { SECURITY_EMAIL } from "../marketing/site";
 
-const protections = [
+const description =
+  "Where cetra keeps your data, how it is protected, and how deletion and retention work, for self-hosted cetra and cetra Cloud.";
+const jsonLd = [
+  webPageSchema({ name: "Security · cetra", description, path: "/security/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Security", path: "/security/" },
+  ]),
+];
+
+const PROTECTIONS = [
   "Passwords hashed with Argon2id",
-  "Sign-in with GitHub, Google, or your own OpenID Connect or SAML provider",
+  "Sign-in with GitHub, Google, or your own OpenID Connect or SAML 2.0 provider",
   "API keys stored as SHA-256 hashes, with optional expiry",
   "Write-only public keys for browser feedback",
-  "Roles: owner, admin, member, viewer",
-  "Stored LLM keys and webhook secrets encrypted at rest; self-hosted, with a key you hold",
-  "LLM judges and webhooks cannot reach private network addresses by default",
-  "Logs carry IDs and sizes, never prompts, outputs or secrets",
-];
+  "RBAC roles: owner, admin, member, viewer",
+  "Stored LLM keys and webhook secrets encrypted at rest (self-hosted with a key you hold)",
+  "SSRF protection blocks private network addresses by default for LLM judges and webhooks",
+  "Privacy-safe logs carry IDs and sizes only, never prompts, completions or secrets",
+] as const;
+
+const SUBPROCESSORS = [
+  {
+    name: "Hetzner",
+    role: "EU Cloud compute and object storage (eu1)",
+    location: "European Union",
+  },
+  {
+    name: "OVH",
+    role: "US Cloud compute and object storage (us1)",
+    location: "United States (Virginia)",
+  },
+  { name: "Cloudflare", role: "DNS, CDN, and cetra.sh site hosting", location: "Global" },
+  { name: "Stripe", role: "Cloud billing and invoicing", location: "United States / Global" },
+] as const;
 ---
 
 <MarketingLayout
   title="Security"
-  description="Where cetra keeps your data, how it is protected, and how deletion and retention work, for self-hosted cetra and cetra Cloud."
+  description={description}
   route="/security/"
+  ogImage="/og/security.png"
+  ogAlt="cetra security: data residency, encryption, SSO, SCIM and audit logs."
+  jsonLd={jsonLd}
 >
-  <Section tone="ink" labelledby="sec-hero-title">
-    <SectionHeading
-      level={1}
-      eyebrow="Security"
-      title="Your data, where you decide."
-      id="sec-hero-title"
-      lede="This page states what cetra does today. It makes no claim about certifications cetra does not have."
-    />
-  </Section>
-
-  <Section tone="raised" divider labelledby="sec-where-title">
-    <SectionHeading title="Where your data lives" id="sec-where-title" />
-    <div class="cards">
-      <Card title="Self-hosted">
-        <p>Traces go from your app to your server. Self-hosted cetra sends only an <a href="/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports">anonymous daily heartbeat</a>, which you can turn off, and a licence key is verified offline.</p>
-      </Card>
-      <Card title="cetra Cloud">
-        <p>Your org lives on a cell in the region you pick when you create it: the EU (eu1), on Hetzner servers with object storage in the EU, or the US (us1), on an OVH server in Virginia with its object storage on that server. Backups stay in the same region.</p>
-      </Card>
+  <Section tone="ink" pad="md" labelledby="sec-hero-title">
+    <div class="hero-centered">
+      <p class="hero-badge">
+        <span class="hero-badge-dot" aria-hidden="true"></span>
+        Security &amp; data residency
+      </p>
+      <h1 id="sec-hero-title" class="hero-title">
+        Your data,<br />
+        <span class="hero-accent">where you decide.</span>
+      </h1>
+      <p class="hero-lede">
+        Strict EU or US residency on cetra Cloud, or zero external sub-processors in one
+        self-hosted MIT Rust binary. This page states what cetra does today, with no claims about
+        certifications we do not hold yet.
+      </p>
+      <div class="actions hero-actions">
+        <Button href="/contact/?topic=security-review" size="lg">
+          Request security review / DPA
+        </Button>
+        <Button href="/self-hosting/" size="lg" variant="secondary">Self-hosting architecture</Button>
+        <Button
+          href="/docs/self-hosting/security-and-telemetry/"
+          size="lg"
+          variant="ghost"
+        >
+          Security docs →
+        </Button>
+      </div>
+      <ul class="hero-proof" role="list">
+        <li><strong>EU (eu1)</strong> &amp; <strong>US (us1)</strong> Cloud cells</li>
+        <li><strong>0</strong> sub-processors self-hosted</li>
+        <li><strong>Offline-verified</strong> Enterprise keys</li>
+        <li><strong>No prompts</strong> in server logs</li>
+      </ul>
     </div>
   </Section>
 
-  <Section tone="ink" divider labelledby="sec-protect-title">
-    <SectionHeading title="How it is protected" id="sec-protect-title" />
-    <ul class="protections bullets">
-      {protections.map((item) => <li>{item}</li>)}
+  <Section tone="raised" pad="md" divider labelledby="sec-where-title">
+    <SectionHeading
+      eyebrow="Data residency"
+      title="Where your data lives."
+      id="sec-where-title"
+      lede="Choose regional Cloud cells with regional backups, or keep every byte strictly inside your own VPC."
+    />
+    <div class="residency-grid">
+      <article class="res-card res-card--ours">
+        <span class="res-pill res-pill--ours">EU (eu1) &amp; US (us1) · Regional backups</span>
+        <h3>cetra Cloud</h3>
+        <p>
+          Your org lives on a cell in the region you pick when you create it: the EU
+          (<code>eu1</code>) on Hetzner servers with EU object storage, or the US (<code>us1</code>)
+          on an OVH server in Virginia with its object storage on that server. Backups stay in the
+          same region, and a DPA is available on request.
+        </p>
+      </article>
+
+      <article class="res-card">
+        <span class="res-pill">Zero sub-processors · Air-gap friendly</span>
+        <h3>Self-hosted binary</h3>
+        <p>
+          Traces go directly from your app to your server. Self-hosted cetra sends only an{" "}
+          <a href="/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports">
+            anonymous daily heartbeat
+          </a>
+          , which you can turn off, and commercial licence keys verify offline with zero call-home.
+        </p>
+      </article>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="sec-protect-title">
+    <SectionHeading
+      eyebrow="Controls"
+      title="How data is protected by default."
+      id="sec-protect-title"
+      lede="Security controls built into the core MIT binary and every cetra Cloud plan, not bolted on later."
+    />
+    <ul class="protections-grid" role="list">
+      {
+        PROTECTIONS.map((item) => (
+          <li>
+            <span class="check" aria-hidden="true">✓</span>
+            <span>{item}</span>
+          </li>
+        ))
+      }
     </ul>
   </Section>
 
-  <Section tone="raised" divider labelledby="sec-company-title">
+  <Section tone="teal" pad="md" divider labelledby="sec-company-title">
     <SectionHeading
       eyebrow="For companies"
       title="Control who gets in, and see what they did."
       id="sec-company-title"
-      lede="Single sign-on, SCIM provisioning and an audit log come with the self-hosted licence. On cetra Cloud, audit logs and SCIM come with Enterprise, and single sign-on with OpenID Connect with the Teams add-on."
+      lede="SSO, SCIM provisioning and audit logs come with the self-hosted licence. On cetra Cloud, OIDC SSO comes with the Teams add-on, and SCIM and audit logs with Enterprise."
     />
     <div class="cards cards--three">
-      <Card title="Single sign-on" href="/docs/platform/enterprise-sso-and-audit/#oidc-single-sign-on">
-        <p>Each org brings its own identity provider, over OpenID Connect or SAML 2.0, and proves its email domains with a DNS record. Enforce single sign-on for those domains: their passwords and personal access tokens stop working at once.</p>
+      <Card
+        title="Single sign-on (OIDC & SAML 2.0)"
+        href="/docs/platform/enterprise-sso-and-audit/#oidc-single-sign-on"
+      >
+        <p>
+          Bring your identity provider over OIDC or SAML 2.0 and prove email domains via DNS.
+          Enforce SSO for verified domains so passwords and personal access tokens stop working at
+          once.
+        </p>
       </Card>
-      <Card title="SCIM provisioning" href="/docs/platform/enterprise-sso-and-audit/#scim-20-provisioning-okta--entra-id">
-        <p>Okta, Entra ID or another identity provider adds and removes members over SCIM 2.0 and sets their roles from its groups. Deprovisioning removes the person from the org and ends their sessions and tokens.</p>
+      <Card
+        title="SCIM 2.0 provisioning"
+        href="/docs/platform/enterprise-sso-and-audit/#scim-20-provisioning-okta--entra-id"
+      >
+        <p>
+          Okta, Entra ID or any SCIM 2.0 provider adds and removes members and maps groups to roles.
+          Deprovisioning removes the user and revokes sessions and tokens immediately.
+        </p>
       </Card>
-      <Card title="Audit log" href="/docs/platform/enterprise-sso-and-audit/#audit-log-and-siem-streaming">
-        <p>Sign-ins, members and roles, keys, single sign-on, exports, SQL runs and deletions are recorded on every plan, as ids, never prompts or secrets. Read the log, export it as CSV or NDJSON, or stream it to your SIEM over signed HTTPS.</p>
+      <Card
+        title="Audit log & SIEM streaming"
+        href="/docs/platform/enterprise-sso-and-audit/#audit-log-and-siem-streaming"
+      >
+        <p>
+          Sign-ins, role changes, keys, exports, SQL runs and deletions are recorded as IDs, never
+          prompts or secrets. Export as CSV/NDJSON or stream to your SIEM over signed HTTPS.
+        </p>
       </Card>
     </div>
-    <div class="actions">
-      <Button href={`mailto:${CONTACT_EMAIL}`}>Talk to us</Button>
+    <div class="actions section-actions">
+      <Button href="/contact/?topic=security-review">Talk to us</Button>
       <Button href="/pricing/#self-hosted" variant="secondary">See pricing</Button>
     </div>
   </Section>
 
-  <Section tone="teal" divider labelledby="sec-delete-title">
-    <SectionHeading title="Deletion and retention" id="sec-delete-title" />
-    <div class="prose">
-      <p>Delete by user, by trace, by filter, by project or by org. Deleted data disappears from every view within seconds and, by default, leaves live storage within 24 hours. The bytes are then removed from old files when cetra cleans them up.</p>
-      <p>Set retention per project. Days past it are removed.</p>
-      <p><a href="/docs/platform/data-retention-and-deletion/">How deletion works</a></p>
+  <Section tone="raised" pad="md" divider labelledby="sec-subprocessors-title">
+    <SectionHeading
+      eyebrow="Sub-processors & deletion"
+      title="Transparent infrastructure and fast deletion."
+      id="sec-subprocessors-title"
+      lede="Delete by user, trace, filter, project or org. Deleted data vanishes from views within seconds and leaves live storage within 24 hours by default."
+    />
+
+    <div class="table-card">
+      <div class="table-head">
+        <span>cetra Cloud sub-processors</span>
+        <span class="table-note">Self-hosted uses none of these</span>
+      </div>
+      <div class="table-wrap" tabindex="0" role="region" aria-label="cetra Cloud sub-processors">
+        <table class="fact-table">
+          <thead>
+            <tr>
+              <th scope="col">Sub-processor</th>
+              <th scope="col">Role</th>
+              <th scope="col">Location</th>
+            </tr>
+          </thead>
+          <tbody>
+            {
+              SUBPROCESSORS.map((row) => (
+                <tr>
+                  <th scope="row">{row.name}</th>
+                  <td>{row.role}</td>
+                  <td>{row.location}</td>
+                </tr>
+              ))
+            }
+          </tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="compliance-grid">
+      <article class="info-box">
+        <h3>Deletion &amp; per-project retention</h3>
+        <p>
+          Set retention windows per project so expired days drop automatically. On-demand deletes by
+          user, trace, filter, project or org take effect in seconds and physically purge at the
+          next file rewrite.{" "}
+          <a href="/docs/platform/data-retention-and-deletion/">How deletion works →</a>
+        </p>
+      </article>
+
+      <article class="info-box">
+        <h3>Compliance, DPA &amp; vulnerability disclosure</h3>
+        <p>
+          cetra is not SOC 2 or ISO 27001 certified yet. For security questionnaires or a{" "}
+          <strong>Data Processing Agreement (DPA)</strong>,{" "}
+          <a href="/contact/?topic=security-review">write to us</a>. Report vulnerabilities to{" "}
+          <a href={`mailto:${SECURITY_EMAIL}`}>{SECURITY_EMAIL}</a> (
+          <a href="/.well-known/security.txt">/.well-known/security.txt</a>).
+        </p>
+      </article>
     </div>
   </Section>
 
-  <Section tone="ink" divider labelledby="sec-compliance-title">
-    <SectionHeading title="Compliance" id="sec-compliance-title" />
-    <div class="prose">
-      <p>cetra is not SOC 2 or ISO 27001 certified yet. If you need a security review, <a href={`mailto:${CONTACT_EMAIL}`}>write to us</a> and we will answer your questionnaire.</p>
-    </div>
-  </Section>
+  <ClosingCta ref="security-bottom" />
 </MarketingLayout>
 
 <style>
-  .cards {
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+    justify-content: center;
+  }
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+  }
+
+  .residency-grid {
+    margin-top: var(--space-6);
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-5);
-    margin-top: var(--space-7);
+    gap: var(--space-4);
+  }
+  .res-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .res-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 8%, var(--c-ink-0)),
+      var(--c-ink-0) 65%
+    );
+  }
+  .res-pill {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--fg-muted);
+    padding: 0.18rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+  }
+  .res-pill--ours {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .res-card h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+  }
+  .res-card p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    color: var(--c-stone-300);
+  }
+
+  .protections-grid {
+    list-style: none;
+    margin: var(--space-6) 0 0;
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4) var(--space-6);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+    color: var(--c-stone-300);
+  }
+  .protections-grid li {
+    display: grid;
+    grid-template-columns: 1.15rem minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+  }
+  .check {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--accent);
+  }
+
+  .cards {
+    margin-top: var(--space-6);
+    display: grid;
+    gap: var(--space-4);
   }
   .cards--three {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .actions {
+  .section-actions {
+    margin-top: var(--space-6);
+  }
+
+  .table-card {
+    margin-top: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-0);
+    overflow: hidden;
+  }
+  .table-head {
     display: flex;
     flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-top: var(--space-6);
+    justify-content: space-between;
+    gap: var(--space-2);
+    padding: 0.7rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg);
   }
-  .protections {
-    margin-top: var(--space-7);
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-3) var(--space-6);
-  }
-  .prose {
-    margin-top: var(--space-6);
-    max-width: 46rem;
-    font-size: var(--text-lg);
-    color: var(--fg-muted);
-  }
-  .prose p + p {
-    margin-top: var(--space-4);
-  }
-  .prose a {
+  .table-note {
     color: var(--accent);
   }
+  .table-wrap {
+    overflow-x: auto;
+  }
+  .table-wrap .fact-table {
+    min-width: 560px;
+  }
+  .table-wrap :global(.fact-table tbody tr:last-child th),
+  .table-wrap :global(.fact-table tbody tr:last-child td) {
+    border-bottom: 0;
+  }
+
+  .compliance-grid {
+    margin-top: var(--space-4);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .info-box {
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+  }
+  .info-box h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+  }
+  .info-box p {
+    margin: var(--space-3) 0 0;
+    font-size: var(--text-sm);
+    line-height: 1.6;
+    color: var(--c-stone-300);
+  }
+
   @media (max-width: 960px) {
     .cards--three {
       grid-template-columns: minmax(0, 1fr);
     }
   }
   @media (max-width: 720px) {
-    .cards,
-    .cards--three,
-    .protections {
+    .residency-grid,
+    .protections-grid,
+    .compliance-grid {
       grid-template-columns: minmax(0, 1fr);
     }
   }

@@ -5,7 +5,7 @@ description: Configure cetra with cetra.toml or CETRA_* environment variables, s
 
 import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 
-cetra loads defaults → optional TOML (`--config <PATH>` or `CETRA_CONFIG`) → `CETRA_*` env vars (`__` separates nested tables, e.g. `CETRA_STORAGE__FLUSH__MAX_AGE`; short aliases like `CETRA_DATA_DIR` win last). Unknown keys fail startup immediately — leave unused variables commented out in `.env` files.
+cetra loads defaults → optional TOML (`--config <PATH>` or `CETRA_CONFIG`) → `CETRA_*` env vars (`__` separates nested tables, e.g. `CETRA_STORAGE__FLUSH__MAX_AGE`; short aliases like `CETRA_DATA_DIR` win last). Unknown keys fail startup immediately, so leave unused variables commented out in `.env` files.
 
 ## Core settings
 
@@ -25,8 +25,8 @@ cetra loads defaults → optional TOML (`--config <PATH>` or `CETRA_CONFIG`) →
 
 Set two things whenever cetra runs behind TLS termination:
 
-1. **`CETRA_PUBLIC_URL=https://cetra.example.com`** — cetra does not read `X-Forwarded-Proto`; this enables `Secure` cookies, builds HTTPS callbacks, and sets the allowed CSRF `Origin` (a mismatch causes `403 origin check failed`).
-2. **`CETRA_TRUSTED_PROXIES`** — proxy CIDRs for `X-Forwarded-For` IP parsing. Disable proxy buffering and set read timeouts ≥ 60 s (900 s for Live SSE streams), with body limit ≥ `ingest.max_request_bytes`.
+1. **`CETRA_PUBLIC_URL=https://cetra.example.com`:** cetra does not read `X-Forwarded-Proto`; this enables `Secure` cookies, builds HTTPS callbacks, and sets the allowed CSRF `Origin` (a mismatch causes `403 origin check failed`).
+2. **`CETRA_TRUSTED_PROXIES`:** proxy CIDRs for `X-Forwarded-For` IP parsing. Disable proxy buffering and set read timeouts ≥ 60 s (900 s for Live SSE streams), with body limit ≥ `ingest.max_request_bytes`.
 
 <Tabs>
   <TabItem label="Caddy">
@@ -100,7 +100,7 @@ Percent-encode special characters in SMTP credentials and test delivery from **A
 
 ## S3-compatible object storage
 
-Offload flushed columnar files and media blobs to AWS S3, Cloudflare R2, MinIO, or Garage (credentials come from standard AWS env vars / IMDS / ECS / IRSA — never `cetra.toml`):
+Offload flushed columnar files and media blobs to AWS S3, Cloudflare R2, MinIO, or Garage (credentials come from standard AWS env vars, IMDS, ECS, or IRSA, never `cetra.toml`):
 
 ```toml
 [storage]
@@ -120,10 +120,10 @@ read_cache_bytes = "20GiB"
 SQLite (`meta.db`, `catalog.db`), active WAL segments (`wal/`), `secret.key`, and the S3 read cache always remain on persistent local disk (`<data_dir>/`).
 
 <Aside type="caution">
-  **Choose local disk or S3 before first start** (migrating an existing data dir between them is not supported). Add an S3 lifecycle rule to abort incomplete multipart uploads, and **never** add an S3 object-expiration rule under cetra's prefix — let cetra's retention and GC manage object lifetimes.
+  **Choose local disk or S3 before first start** (migrating an existing data dir between them is not supported). Add an S3 lifecycle rule to abort incomplete multipart uploads, and **never** add an S3 object-expiration rule under cetra's prefix; let cetra's retention and GC manage object lifetimes.
 </Aside>
 
 ## Next steps
 
-- [Operate](/docs/self-hosting/operate/) — backups, upgrades, Prometheus/OTLP monitoring, and memory sizing.
-- [Security & telemetry](/docs/self-hosting/security-and-telemetry/) — SSRF rules, encryption at rest, and telemetry opt-out.
+- [Operate](/docs/self-hosting/operate/): backups, upgrades, Prometheus/OTLP monitoring, and memory sizing.
+- [Security & telemetry](/docs/self-hosting/security-and-telemetry/): SSRF rules, encryption at rest, and telemetry opt-out.

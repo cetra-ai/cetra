@@ -1,6 +1,7 @@
 import { DEMO_ORG_NAME, DEMO_ORG_SLUG } from "@/lib/demo-org";
 import { LINK_ORG_HEADER } from "./assistant";
-import { createEmbedDispatcher, type EmbedDispatch } from "./embed-fetch";
+import { createEmbedDispatcherCore, type EmbedDispatch } from "./embed-fetch-core";
+import { createFullMockModules } from "./embed-fetch-full";
 import { MOCK_ORG } from "./projects";
 
 const ORG_PATH = `/api/v1/orgs/${DEMO_ORG_SLUG}`;
@@ -41,7 +42,10 @@ let dispatch: EmbedDispatch | undefined;
  * at the first call. A path no mock answers gets `404 not_found`: nothing reaches the server.
  */
 export async function demoFetch(request: Request): Promise<Response> {
-  dispatch ??= createEmbedDispatcher(Date.now());
+  if (!dispatch) {
+    const now = Date.now();
+    dispatch = createEmbedDispatcherCore(now, () => Promise.resolve(createFullMockModules(now)));
+  }
   const dispatcher = dispatch;
   const url = new URL(request.url);
   url.pathname = mockPathOf(url.pathname);

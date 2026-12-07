@@ -1,0 +1,464 @@
+---
+import { getCollection, render } from "astro:content";
+import Button from "../../marketing/components/Button.astro";
+import Section from "../../marketing/components/Section.astro";
+import { estimateReadingMinutes, loadBlogPosts } from "../../marketing/data/blog.mjs";
+import { formatDate } from "../../marketing/data/compare.mjs";
+import ClosingCta from "../../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
+import { blogPostingSchema, breadcrumbSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
+
+export async function getStaticPaths() {
+  const entries = await getCollection("blog");
+  return entries.map((entry) => ({
+    params: { slug: entry.id },
+    props: { entry },
+  }));
+}
+
+const { entry } = Astro.props;
+const { Content, headings } = await render(entry);
+const slug = entry.id;
+const readingMinutes = estimateReadingMinutes(entry.body ?? "");
+const tocHeadings = headings.filter((h) => h.depth === 2);
+const relatedPosts = loadBlogPosts().filter((p) => p.slug !== slug);
+
+const jsonLd = [
+  blogPostingSchema({
+    headline: entry.data.title,
+    description: entry.data.description,
+    path: `/blog/${slug}/`,
+    datePublished: entry.data.date,
+    image: `/og/blog-${slug}.png`,
+    authorName: entry.data.author,
+  }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Blog", path: "/blog/" },
+    { name: entry.data.title, path: `/blog/${slug}/` },
+  ]),
+];
+---
+
+<MarketingLayout
+  title={entry.data.title}
+  description={entry.data.description}
+  route={`/blog/${slug}/`}
+  ogType="article"
+  ogImage={`/og/blog-${slug}.png`}
+  ogAlt={`${entry.data.title}: ${entry.data.ogTagline}`}
+  jsonLd={jsonLd}
+>
+  <div class="blog-article">
+    <Section tone="ink" pad="md" labelledby="article-title">
+      <header class="article-header">
+        <a class="back-link" href="/blog/">← All articles</a>
+        <div class="article-meta">
+          <span class="category-pill">{entry.data.category}</span>
+          <time datetime={entry.data.date}>{formatDate(entry.data.date)}</time>
+          <span aria-hidden="true">·</span>
+          <span>{readingMinutes} min read</span>
+          <span aria-hidden="true">·</span>
+          <span>{entry.data.author}</span>
+        </div>
+        <h1 id="article-title" class="article-title">{entry.data.title}</h1>
+        <p class="article-lede">{entry.data.description}</p>
+      </header>
+
+      <div class="article-layout">
+        <article class="prose-article">
+          <Content />
+        </article>
+
+        <aside class="article-sidebar">
+          {
+            tocHeadings.length > 0 && (
+              <nav class="toc" aria-label="On this page">
+                <p class="toc-title">On this page</p>
+                <ul class="toc-list">
+                  {tocHeadings.map((h) => (
+                    <li>
+                      <a href={`#${h.slug}`}>{h.text}</a>
+                    </li>
+                  ))}
+                </ul>
+              </nav>
+            )
+          }
+
+          <div class="sidebar-cta">
+            <p class="eyebrow">Try cetra</p>
+            <p class="sidebar-cta-title">One Rust binary or Cloud</p>
+            <p class="sidebar-cta-body muted">
+              Send OpenTelemetry traces in under a minute. Free on Cloud or MIT self-hosted.
+            </p>
+            <div class="sidebar-cta-actions">
+              <Button href={signupUrl(`blog-${slug}`)} size="md" external>Start free</Button>
+              <Button href="/self-hosting/" variant="secondary" size="md">Self-host</Button>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" divider labelledby="blog-more-title">
+    <div class="more-head">
+      <h2 id="blog-more-title">More from the blog</h2>
+      <a class="rss-link" href="/rss.xml">Subscribe via RSS</a>
+    </div>
+    <div class="related-grid">
+      {
+        relatedPosts.map((post) => (
+          <article class="related-card">
+            <div class="related-meta">
+              <span class="category-pill">{post.category}</span>
+              <time datetime={post.date}>{formatDate(post.date)}</time>
+              <span aria-hidden="true">·</span>
+              <span>{post.readingMinutes} min read</span>
+            </div>
+            <h3>
+              <a href={`/blog/${post.slug}/`}>{post.title}</a>
+            </h3>
+            <p class="related-desc">{post.description}</p>
+          </article>
+        ))
+      }
+    </div>
+  </Section>
+
+  <ClosingCta ref={`blog-${slug}-bottom`} />
+</MarketingLayout>
+
+<style>
+  .blog-article :global(.section) {
+    overflow: clip;
+  }
+  .article-header {
+    max-width: 48rem;
+  }
+  .back-link {
+    display: inline-block;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    text-decoration: none;
+    margin-bottom: var(--space-4);
+  }
+  .back-link:hover {
+    color: var(--accent);
+  }
+  .article-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .category-pill {
+    color: var(--accent);
+    padding: 0.12rem 0.5rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+  }
+  .article-title {
+    font-size: var(--text-3xl);
+    margin-top: var(--space-4);
+  }
+  .article-lede {
+    font-size: var(--text-lg);
+    color: var(--fg-muted);
+    margin-top: var(--space-4);
+    line-height: var(--leading-body);
+  }
+  .article-layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 280px;
+    gap: var(--space-8);
+    align-items: start;
+    margin-top: var(--space-7);
+    padding-top: var(--space-7);
+    border-top: 1px solid var(--line);
+  }
+  @media (max-width: 960px) {
+    .article-layout {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-6);
+    }
+  }
+  .article-sidebar {
+    position: sticky;
+    top: 5.5rem;
+    display: grid;
+    gap: var(--space-5);
+  }
+  @media (max-width: 960px) {
+    .article-sidebar {
+      position: static;
+    }
+  }
+  .toc {
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .toc-title {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+    margin-bottom: var(--space-3);
+  }
+  .toc-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: var(--space-2);
+  }
+  .toc-list a {
+    display: block;
+    font-size: var(--text-sm);
+    line-height: var(--leading-snug);
+    color: var(--fg-muted);
+    text-decoration: none;
+  }
+  .toc-list a:hover {
+    color: var(--accent);
+  }
+  .sidebar-cta {
+    padding: var(--space-5);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: var(--surface);
+  }
+  .sidebar-cta-title {
+    font-family: var(--font-display);
+    font-weight: 600;
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+    color: var(--fg);
+    margin-top: var(--space-2);
+  }
+  .sidebar-cta-body {
+    font-size: var(--text-sm);
+    margin-top: var(--space-2);
+  }
+  .sidebar-cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    margin-top: var(--space-4);
+  }
+  .prose-article {
+    min-width: 0;
+    color: var(--fg);
+    font-size: var(--text-base);
+    line-height: 1.72;
+  }
+  .prose-article :global(> :first-child) {
+    margin-top: 0;
+  }
+  .prose-article :global(h2) {
+    font-size: var(--text-xl);
+    margin-top: var(--space-8);
+    margin-bottom: var(--space-3);
+    scroll-margin-top: 5.5rem;
+  }
+  .prose-article :global(h3) {
+    font-size: var(--text-lg);
+    margin-top: var(--space-6);
+    margin-bottom: var(--space-2);
+    scroll-margin-top: 5.5rem;
+  }
+  .prose-article :global(p) {
+    margin-block: var(--space-4);
+    color: var(--c-stone-300);
+  }
+  .prose-article :global(ul),
+  .prose-article :global(ol) {
+    margin-block: var(--space-4);
+    padding-left: var(--space-5);
+    color: var(--c-stone-300);
+    display: grid;
+    gap: var(--space-2);
+  }
+  .prose-article :global(li > p) {
+    margin-block: 0;
+  }
+  .prose-article :global(strong) {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .prose-article :global(a) {
+    color: var(--link);
+    text-decoration-thickness: 1px;
+    text-underline-offset: 0.2em;
+  }
+  .prose-article :global(a:hover) {
+    color: var(--fg);
+  }
+  .prose-article :global(blockquote) {
+    margin: var(--space-5) 0;
+    padding: var(--space-3) var(--space-5);
+    border-left: 3px solid var(--accent);
+    background: var(--surface);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  }
+  .prose-article :global(blockquote p) {
+    margin-block: var(--space-2);
+    color: var(--fg);
+  }
+  .prose-article :global(:not(pre) > code) {
+    font-family: var(--font-mono);
+    font-size: 0.875em;
+    padding: 0.14em 0.4em;
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    border: 1px solid var(--line);
+    color: var(--fg);
+  }
+  .prose-article :global(table) {
+    display: block;
+    overflow-x: auto;
+    max-width: 100%;
+    width: max-content;
+    min-width: 100%;
+    border-collapse: collapse;
+    margin-block: var(--space-6);
+    font-size: var(--text-sm);
+  }
+  .prose-article :global(th),
+  .prose-article :global(td) {
+    text-align: left;
+    vertical-align: top;
+    padding: var(--space-3) var(--space-4);
+    border-bottom: 1px solid var(--line);
+  }
+  .prose-article :global(thead th) {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+    border-bottom-color: var(--line-strong);
+  }
+  .prose-article :global(tbody tr:hover) {
+    background: color-mix(in srgb, var(--surface) 50%, transparent);
+  }
+  .prose-article :global(.expressive-code) {
+    margin-block: var(--space-5);
+    --ec-codeBg: var(--c-ink-0);
+    --ec-frm-edBg: var(--c-ink-0);
+    --ec-frm-trmBg: var(--c-ink-0);
+    --ec-frm-edTabBarBg: var(--c-ink-2);
+    --ec-frm-edTabBarBrdCol: var(--line-strong);
+    --ec-frm-edTabBarBrdBtmCol: var(--line);
+    --ec-frm-edActTabBg: var(--c-ink-0);
+    --ec-frm-edActTabFg: var(--fg);
+    --ec-frm-edActTabIndTopCol: var(--accent);
+    --ec-frm-trmTtbBg: var(--c-ink-2);
+    --ec-frm-trmTtbFg: var(--fg-muted);
+    --ec-frm-trmTtbDotsFg: var(--fg-muted);
+    --ec-frm-trmTtbBrdBtmCol: var(--line);
+    --ec-brdCol: var(--line-strong);
+    --ec-brdRad: var(--radius);
+    --ec-codeFontFml: var(--font-mono);
+    --ec-codeFontSize: var(--text-sm);
+    --ec-codeLineHt: 1.65;
+    --ec-uiFontFml: var(--font-body);
+    --ec-frm-inlBtnFg: var(--fg-muted);
+    --ec-frm-inlBtnBg: var(--fg);
+    --ec-frm-inlBtnBrd: var(--line-strong);
+    --ec-frm-shdCol: transparent;
+  }
+  .more-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-4);
+  }
+  .more-head h2 {
+    font-size: var(--text-2xl);
+  }
+  .rss-link {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+    text-decoration: none;
+  }
+  .rss-link:hover {
+    text-decoration: underline;
+  }
+  .related-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-6);
+  }
+  @media (max-width: 960px) {
+    .related-grid {
+      grid-template-columns: 1fr;
+    }
+  }
+  .related-card {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    transition: border-color 0.15s ease;
+  }
+  .related-card:hover {
+    border-color: var(--line-strong);
+  }
+  .related-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .related-card h3 {
+    font-size: var(--text-lg);
+    line-height: var(--leading-snug);
+    margin-top: var(--space-3);
+  }
+  .related-card h3 a {
+    color: var(--fg);
+    text-decoration: none;
+  }
+  .related-card:hover h3 a {
+    color: var(--accent);
+  }
+  .related-card h3 a::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+  }
+  .related-card:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+  .related-card h3 a:focus-visible {
+    outline: none;
+  }
+  .related-desc {
+    color: var(--fg-muted);
+    font-size: var(--text-sm);
+    margin-top: var(--space-3);
+  }
+</style>

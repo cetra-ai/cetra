@@ -1,0 +1,553 @@
+---
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { CONTACT_EMAIL, SECURITY_EMAIL } from "../marketing/site";
+
+const description =
+  "Contact the cetra team for self-hosted licences, cetra Cloud Enterprise, volume pricing, security reviews or DPAs.";
+const jsonLd = [
+  webPageSchema({ name: "Contact · cetra", description, path: "/contact/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Contact", path: "/contact/" },
+  ]),
+];
+
+const turnstileSiteKey =
+  typeof import.meta.env.PUBLIC_TURNSTILE_SITE_KEY === "string"
+    ? import.meta.env.PUBLIC_TURNSTILE_SITE_KEY.trim()
+    : "";
+
+const TOPICS = [
+  { value: "self-hosted-licence", label: "Self-hosted commercial licence" },
+  { value: "cloud-enterprise", label: "cetra Cloud Enterprise or volume pricing" },
+  { value: "security-review", label: "Security review or DPA request" },
+  { value: "general", label: "General question" },
+] as const;
+---
+
+<MarketingLayout
+  title="Contact"
+  description={description}
+  route="/contact/"
+  ogImage="/og/contact.png"
+  ogAlt="Contact the cetra team for licences, Cloud Enterprise, security reviews and general questions."
+  jsonLd={jsonLd}
+>
+  {
+    turnstileSiteKey !== "" && (
+      <script
+        src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit"
+        async
+        defer
+        is:inline
+        slot="head"
+      />
+    )
+  }
+
+  <Section tone="ink" pad="md" labelledby="contact-title">
+    <SectionHeading
+      level={1}
+      eyebrow="Contact"
+      title="Talk to us."
+      id="contact-title"
+      lede="Ask about a self-hosted commercial licence, cetra Cloud Enterprise, volume pricing, a security review or a DPA."
+    />
+
+    <div class="contact-grid">
+      <div class="contact-card">
+        <form id="contact-form" data-site-key={turnstileSiteKey} novalidate>
+          <div class="field">
+            <label for="contact-topic">Topic</label>
+            <select id="contact-topic" name="topic">
+              {TOPICS.map((t) => <option value={t.value}>{t.label}</option>)}
+            </select>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label for="contact-name">Name</label>
+              <input
+                id="contact-name"
+                name="name"
+                type="text"
+                required
+                maxlength="120"
+                autocomplete="name"
+              />
+            </div>
+
+            <div class="field">
+              <label for="contact-email">Work email</label>
+              <input
+                id="contact-email"
+                name="email"
+                type="email"
+                required
+                maxlength="254"
+                autocomplete="email"
+              />
+            </div>
+          </div>
+
+          <div class="field">
+            <label for="contact-company">
+              Company <span class="optional">(optional)</span>
+            </label>
+            <input
+              id="contact-company"
+              name="company"
+              type="text"
+              maxlength="120"
+              autocomplete="organization"
+            />
+          </div>
+
+          <div class="field">
+            <label for="contact-message">Message</label>
+            <textarea
+              id="contact-message"
+              name="message"
+              required
+              minlength="10"
+              maxlength="4000"
+              rows="6"
+              placeholder="Tell us about your deployment, expected trace volume, or what you need."
+            ></textarea>
+          </div>
+
+          <div class="visually-hidden" aria-hidden="true">
+            <label for="contact-website">Website</label>
+            <input
+              id="contact-website"
+              name="website"
+              type="text"
+              tabindex="-1"
+              autocomplete="off"
+            />
+          </div>
+
+          {turnstileSiteKey !== "" && <div id="turnstile-widget" class="turnstile-wrap" />}
+
+          <div class="form-actions">
+            <button type="submit" class="submit-btn" data-contact-submit>Send message</button>
+          </div>
+
+          <p class="form-status" role="status" aria-live="polite" data-contact-status />
+        </form>
+      </div>
+
+      <aside class="info-card">
+        <h2>Direct email</h2>
+        <p class="muted info-body">
+          Prefer your own mail client? Write to us directly and we will reply by email.
+        </p>
+
+        <div class="email-box">
+          <code class="email-code">{CONTACT_EMAIL}</code>
+          <button
+            type="button"
+            class="copy-btn"
+            data-copy-email={CONTACT_EMAIL}
+            aria-label={`Copy ${CONTACT_EMAIL}`}
+          >
+            Copy
+          </button>
+        </div>
+        <p class="mail-link">
+          <a href={`mailto:${CONTACT_EMAIL}`}>Open in mail app</a>
+        </p>
+
+        <div class="info-section">
+          <h2>Vulnerability disclosure</h2>
+          <p class="muted info-body">
+            To report a security issue, email{" "}
+            <a href={`mailto:${SECURITY_EMAIL}`}>{SECURITY_EMAIL}</a> or see{" "}
+            <a href="/.well-known/security.txt">/.well-known/security.txt</a>.
+          </p>
+        </div>
+
+        <div class="info-section">
+          <h2>Helpful links</h2>
+          <ul class="bullets info-links">
+            <li><a href="/pricing/">Pricing and Cloud plans</a></li>
+            <li><a href="/self-hosting/">Self-hosting and offline licences</a></li>
+            <li><a href="/security/">Security, sub-processors and DPA</a></li>
+          </ul>
+        </div>
+      </aside>
+    </div>
+  </Section>
+</MarketingLayout>
+
+<script>
+  interface TurnstileRenderOptions {
+    sitekey: string;
+    action: string;
+    theme: "dark" | "light" | "auto";
+    callback: (token: string) => void;
+    "expired-callback": () => void;
+    "error-callback": () => void;
+  }
+  interface TurnstileApi {
+    render: (container: HTMLElement, options: TurnstileRenderOptions) => string;
+    reset: (widgetId?: string) => void;
+  }
+  type WindowWithTurnstile = Window & { turnstile?: TurnstileApi };
+
+  const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
+  const VALID_TOPICS = new Set([
+    "self-hosted-licence",
+    "cloud-enterprise",
+    "security-review",
+    "general",
+  ]);
+
+  const form = document.getElementById("contact-form") as HTMLFormElement | null;
+  const topicSelect = document.getElementById("contact-topic") as HTMLSelectElement | null;
+  const nameInput = document.getElementById("contact-name") as HTMLInputElement | null;
+  const emailInput = document.getElementById("contact-email") as HTMLInputElement | null;
+  const companyInput = document.getElementById("contact-company") as HTMLInputElement | null;
+  const messageInput = document.getElementById("contact-message") as HTMLTextAreaElement | null;
+  const websiteInput = document.getElementById("contact-website") as HTMLInputElement | null;
+  const submitBtn = document.querySelector<HTMLButtonElement>("[data-contact-submit]");
+  const statusEl = document.querySelector<HTMLElement>("[data-contact-status]");
+  const widgetContainer = document.getElementById("turnstile-widget");
+  const copyBtn = document.querySelector<HTMLButtonElement>("[data-copy-email]");
+
+  function setStatus(text: string, state: "idle" | "error" | "success" = "idle") {
+    if (!statusEl) return;
+    statusEl.textContent = text;
+    if (state === "idle") {
+      delete statusEl.dataset.state;
+    } else {
+      statusEl.dataset.state = state;
+    }
+  }
+
+  const topicParam = new URLSearchParams(window.location.search).get("topic");
+  if (topicParam && topicSelect) {
+    const matches = Array.from(topicSelect.options).some((opt) => opt.value === topicParam);
+    if (matches) topicSelect.value = topicParam;
+  }
+
+  const startedAt = Date.now();
+
+  if (copyBtn) {
+    const defaultLabel = copyBtn.textContent ?? "Copy";
+    let copyTimer: number | undefined;
+    copyBtn.addEventListener("click", async () => {
+      const email = copyBtn.dataset.copyEmail ?? "";
+      try {
+        await navigator.clipboard.writeText(email);
+        copyBtn.textContent = "Copied";
+      } catch {
+        copyBtn.textContent = "Copy failed";
+      }
+      window.clearTimeout(copyTimer);
+      copyTimer = window.setTimeout(() => {
+        copyBtn.textContent = defaultLabel;
+      }, 2000);
+    });
+  }
+
+  const siteKey = form?.dataset.siteKey ?? "";
+  let turnstileToken = "";
+  let widgetId: string | undefined;
+
+  function renderTurnstile(api: TurnstileApi, container: HTMLElement, key: string) {
+    widgetId = api.render(container, {
+      sitekey: key,
+      action: "contact",
+      theme: "dark",
+      callback: (token: string) => {
+        turnstileToken = token;
+        if (statusEl?.dataset.state === "error") {
+          setStatus("");
+        }
+      },
+      "expired-callback": () => {
+        turnstileToken = "";
+      },
+      "error-callback": () => {
+        turnstileToken = "";
+      },
+    });
+  }
+
+  if (siteKey !== "" && widgetContainer) {
+    const win = window as WindowWithTurnstile;
+    if (win.turnstile?.render) {
+      renderTurnstile(win.turnstile, widgetContainer, siteKey);
+    } else {
+      const deadline = Date.now() + 10_000;
+      const pollTimer = window.setInterval(() => {
+        if (win.turnstile?.render) {
+          window.clearInterval(pollTimer);
+          renderTurnstile(win.turnstile, widgetContainer, siteKey);
+        } else if (Date.now() >= deadline) {
+          window.clearInterval(pollTimer);
+          setStatus(
+            "Verification widget could not load. Please disable content blockers or email hello@cetra.sh directly.",
+            "error",
+          );
+        }
+      }, 150);
+    }
+  }
+
+  form?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (!topicSelect || !nameInput || !emailInput || !companyInput || !messageInput || !submitBtn) {
+      return;
+    }
+
+    const topic = topicSelect.value;
+    const name = nameInput.value.trim();
+    const email = emailInput.value.trim();
+    const company = companyInput.value.trim();
+    const message = messageInput.value.trim();
+    const website = websiteInput?.value ?? "";
+
+    const nameLen = Array.from(name).length;
+    if (nameLen < 1 || nameLen > 120) {
+      setStatus("Please enter your name (1 to 120 characters).", "error");
+      nameInput.focus();
+      return;
+    }
+
+    if (email.length < 3 || email.length > 254 || !EMAIL_RE.test(email)) {
+      setStatus("Please enter a valid email address.", "error");
+      emailInput.focus();
+      return;
+    }
+
+    if (!VALID_TOPICS.has(topic)) {
+      setStatus("Please choose a valid topic.", "error");
+      topicSelect.focus();
+      return;
+    }
+
+    const msgLen = Array.from(message).length;
+    if (msgLen < 10 || msgLen > 4000) {
+      setStatus("Message must be between 10 and 4000 characters.", "error");
+      messageInput.focus();
+      return;
+    }
+
+    if (siteKey !== "" && !turnstileToken) {
+      setStatus("Please complete the verification check first.", "error");
+      return;
+    }
+
+    submitBtn.disabled = true;
+    setStatus("Sending...");
+
+    try {
+      const res = await fetch("/api/contact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          email,
+          company,
+          topic,
+          message,
+          website,
+          startedAt,
+          "cf-turnstile-response": turnstileToken,
+        }),
+      });
+      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
+
+      if (res.ok && data?.ok) {
+        setStatus("Message sent. We will reply by email.", "success");
+        form.reset();
+      } else {
+        const err = typeof data?.error === "string" ? data.error : "Could not send your message.";
+        const fallback = err.includes("hello@cetra.sh")
+          ? err
+          : `${err} You can also email hello@cetra.sh directly.`;
+        setStatus(fallback, "error");
+      }
+    } catch {
+      setStatus("Network error while sending. You can also email hello@cetra.sh directly.", "error");
+    } finally {
+      submitBtn.disabled = false;
+      if (widgetId !== undefined) {
+        turnstileToken = "";
+        (window as WindowWithTurnstile).turnstile?.reset(widgetId);
+      }
+    }
+  });
+</script>
+
+<style>
+  .contact-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 0.85fr);
+    gap: var(--space-6);
+    margin-top: var(--space-7);
+    align-items: start;
+  }
+  .contact-card,
+  .info-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  #contact-form {
+    display: grid;
+    gap: var(--space-5);
+  }
+  .field-row {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .field {
+    display: grid;
+    gap: var(--space-2);
+  }
+  .field label {
+    font-size: var(--text-sm);
+    font-weight: 500;
+    color: var(--fg);
+  }
+  .optional {
+    color: var(--fg-muted);
+    font-weight: 400;
+    font-size: var(--text-xs);
+  }
+  .field input,
+  .field select,
+  .field textarea {
+    width: 100%;
+    background: var(--c-ink);
+    color: var(--fg);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    padding: 0.6rem 0.8rem;
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+  .field textarea {
+    resize: vertical;
+    min-height: 8.5rem;
+  }
+  .field input::placeholder,
+  .field textarea::placeholder {
+    color: var(--fg-muted);
+    opacity: 0.7;
+  }
+  .turnstile-wrap {
+    min-height: 65px;
+  }
+  .form-actions {
+    display: flex;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .submit-btn {
+    background: var(--accent);
+    color: var(--accent-fg);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    border: 1px solid transparent;
+    border-radius: var(--radius);
+    padding: 0.75rem 1.25rem;
+    cursor: pointer;
+    transition: opacity 0.15s ease;
+  }
+  .submit-btn:hover:not(:disabled) {
+    opacity: 0.9;
+  }
+  .submit-btn:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
+  }
+  .submit-btn:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .form-status {
+    min-height: 1.4em;
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .form-status[data-state="error"] {
+    color: #fda4af;
+  }
+  .form-status[data-state="success"] {
+    color: var(--accent);
+  }
+  .info-card h2 {
+    font-size: var(--text-lg);
+    color: var(--fg);
+  }
+  .info-body {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+  .email-box {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-3);
+    margin-top: var(--space-4);
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink);
+  }
+  .email-code {
+    color: var(--fg);
+    font-size: var(--text-sm);
+  }
+  .copy-btn {
+    background: var(--surface-2);
+    border: 1px solid var(--line-strong);
+    color: var(--fg);
+    border-radius: var(--radius-sm);
+    padding: 0.35rem 0.75rem;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .copy-btn:hover {
+    border-color: var(--fg-muted);
+  }
+  .mail-link {
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
+  }
+  .info-section {
+    margin-top: var(--space-6);
+    padding-top: var(--space-5);
+    border-top: 1px solid var(--line);
+  }
+  .info-links {
+    margin-top: var(--space-3);
+    font-size: var(--text-sm);
+  }
+  @media (max-width: 860px) {
+    .contact-grid,
+    .field-row {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (max-width: 560px) {
+    .contact-card,
+    .info-card {
+      padding: var(--space-5);
+    }
+  }
+</style>

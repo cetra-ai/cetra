@@ -52,7 +52,7 @@ test("every href has a docs page", () => {
 test("order follows the page", () => {
   const items = loadIntegrations();
   assert.equal(items[0].title, "Amazon Bedrock");
-  assert.equal(items.at(-1).title, "From Langfuse");
+  assert.equal(items.at(-1).title, "From Opik");
 });
 
 test("a card without a row throws", () => {

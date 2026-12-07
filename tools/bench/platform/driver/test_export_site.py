@@ -214,7 +214,7 @@ class ExportSiteTest(unittest.TestCase):
             )
             self.assertEqual(
                 by_id["post-hold-visibility"]["cetra"],
-                {"value": 50.0, "min": 45.0, "max": 60.0},
+                {"value": 50.0, "min": 45.0, "max": 60.0, "context": "at 40.3k/s"},
             )
             self.assertEqual(
                 by_id["visibility-lag"]["cetra"],

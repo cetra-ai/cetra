@@ -1,11 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { useNavigate } from "@tanstack/react-router";
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect } from "react";
 import { $api } from "@/api/client";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
 import { evaluatorQuery } from "@/api/queries-evaluation";
 import { connectionsInit } from "@/api/queries-settings";
+import { loadDashboardView } from "@/components/dashboard/lazy-dashboard-view";
 import { DisabledReason } from "@/components/disabled-reason";
 import { checkStateOf } from "@/components/evaluators/check-fields";
 import { Markdown } from "@/components/payload/markdown";
@@ -240,6 +241,9 @@ function DashboardCard({ draft }: { draft: DashboardDraft }) {
   const navigate = useNavigate();
   const narrow = useIsMobile();
   const ref = projectRef(org, project);
+  useEffect(() => {
+    void loadDashboardView();
+  }, []);
   const reason = !canManageDashboards(data.role)
     ? NO_DASHBOARD_PERMISSION
     : narrow

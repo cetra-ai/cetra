@@ -1,0 +1,90 @@
+---
+title: Migrating from LangSmith
+description: "Switch from LangSmith to cetra using the cetra SDK or OpenTelemetry OTLP export: setup for Python and TypeScript, what carries over and what changes."
+---
+
+import { Tabs, TabItem } from "@astrojs/starlight/components";
+
+Move LLM and agent traces from LangSmith to cetra either by swapping in the cetra SDK for LangChain and LangGraph or by redirecting LangSmith's OpenTelemetry exporter to cetra.
+
+## Option A: Switch to the cetra SDK
+
+Unset `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2`, and set `CETRA_API_KEY` and `CETRA_BASE_URL` (e.g. `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` self-hosted).
+
+<Tabs syncKey="lang">
+  <TabItem label="Python">
+
+```bash
+pip install "cetra-sdk[langchain]" langchain langchain-openai
+```
+
+{/* untested: requires cetra-sdk[langchain] and an OpenAI API key */}
+```python
+import cetra
+from langchain_openai import ChatOpenAI
+
+cetra.init(instrument=["langchain"])
+
+model = ChatOpenAI(model="gpt-4o-mini")
+model.invoke("What is the weather in Paris?")
+
+cetra.flush()
+```
+
+  </TabItem>
+  <TabItem label="TypeScript">
+
+```bash
+npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-langchain @langchain/core @langchain/openai
+```
+
+{/* untested: requires @langchain/openai and an OpenAI API key */}
+```ts
+import { flush, init } from "@cetra-ai/sdk";
+import { langchain } from "@cetra-ai/sdk/langchain";
+import * as callbacksManager from "@langchain/core/callbacks/manager";
+import { ChatOpenAI } from "@langchain/openai";
+
+init({ apiKey: process.env.CETRA_API_KEY, instrument: [langchain(callbacksManager)] });
+
+const model = new ChatOpenAI({ model: "gpt-4o-mini" });
+await model.invoke("What is the weather in Paris?");
+await flush();
+```
+
+  </TabItem>
+</Tabs>
+
+For custom functions outside LangChain, replace `@traceable` / `traceable(...)` with `@cetra.observe` in Python or `observe(...)` / `withSpan(...)` in TypeScript. See [LangChain](/docs/integrations/langchain/) for framework details.
+
+## Option B: Redirect existing OpenTelemetry spans
+
+If you already enabled `LANGSMITH_OTEL_ENABLED=true` or emit standard OpenTelemetry (`gen_ai.*`, OpenInference, or OpenLLMetry) spans, point your OTLP exporter at cetra's base URL and pass your project API key as a bearer token:
+
+```bash
+# cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+```
+
+Replace `<CETRA_URL>` with your cetra server base URL (OTLP/HTTP SDKs append `/v1/traces` automatically) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
+
+## What carries over
+
+- LangChain chains, LangGraph nodes, model calls, and tool calls become nested `chain`, `llm`, and `tool` spans with prompts, completions, tool definitions, token counts, and USD cost.
+- Run metadata such as `langgraph_node` and `langgraph_step` stays on span metadata.
+- Standard OpenTelemetry GenAI (`gen_ai.*`), OpenInference, and OpenLLMetry attributes normalize automatically into cetra's span schema.
+
+## What changes
+
+- **Proprietary LangSmith tracing protocol:** `LANGSMITH_TRACING` / `LANGCHAIN_TRACING_V2` exports to LangSmith's proprietary endpoint, not OTLP. Use the cetra SDK (`instrument=["langchain"]` or `langchain(callbacksManager)`) or standard OpenTelemetry export instead.
+- **Datasets and experiments:** LangSmith datasets and evaluations do not move over span export. Recreate datasets from CSV/JSONL, production traces, or the SDK and run `cetra.evaluate()` / `evaluate()` (see [Datasets & experiments](/docs/evaluation/datasets-and-experiments/)).
+- **Feedback scores and online evaluators:** Replace `client.create_feedback` with `cetra.score()` / `score()` ([Scores & human annotation](/docs/evaluation/scores-and-annotation/)) and configure server-side deterministic checks or LLM judges under [Online rules](/docs/evaluation/online-evaluation-and-issues/).
+- **Prompts:** Store versioned prompts in cetra and fetch them with `cetra.get_prompt()` / `getPrompt()` (see [Prompts & Playground](/docs/evaluation/prompts-and-playground/)).
+- **Queries:** Query traces and scores with Filter DSL or full read-only SQL in the UI, CLI, REST API, and `/mcp` server ([SQL analytics](/docs/tracing/sql-analytics/)).
+
+## Next
+
+- [Compare cetra vs LangSmith](/compare/langsmith/): architecture, pricing and feature comparison.
+- [Traces](/docs/tracing/inspecting-traces/): read the trace as a tree and a timeline.
+- [Online rules](/docs/evaluation/online-evaluation-and-issues/): score production traces automatically with spend caps.

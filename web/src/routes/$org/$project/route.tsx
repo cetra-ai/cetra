@@ -6,7 +6,7 @@ import {
   useMatch,
   useRouterState,
 } from "@tanstack/react-router";
-import { Activity, useEffect, useRef } from "react";
+import { Activity, Suspense, useEffect, useRef } from "react";
 import { $api } from "@/api/client";
 import { problemOf } from "@/api/problem";
 import { projectRef } from "@/api/project-ref";
@@ -18,7 +18,10 @@ import { AssistantPanel } from "@/components/assistant/assistant-panel";
 import { AssistantWindow } from "@/components/assistant/assistant-window";
 import { openTraceId } from "@/components/command/recent-traces";
 import { useShortcut } from "@/components/command/use-shortcut";
-import { DashboardView } from "@/components/dashboard/dashboard-view";
+import {
+  getLoadedDashboardView,
+  LazyDashboardView,
+} from "@/components/dashboard/lazy-dashboard-view";
 import { ScoreDefinitionsProvider } from "@/components/score-badge";
 import { isProjectSettingsPath } from "@/components/settings/settings-nav";
 import { SettingsSidebar } from "@/components/settings/settings-sidebar";
@@ -134,14 +137,26 @@ function KeptDashboard() {
     return null;
   }
   const { search, dashboardId } = kept.current;
+  const LoadedDashboard = getLoadedDashboardView();
   return (
     <Activity mode={match ? "visible" : "hidden"}>
-      <DashboardView
-        key={`${org}/${project}/${dashboardId ?? "overview"}`}
-        search={search}
-        dashboardId={dashboardId}
-        active={match !== undefined}
-      />
+      {LoadedDashboard ? (
+        <LoadedDashboard
+          key={`${org}/${project}/${dashboardId ?? "overview"}`}
+          search={search}
+          dashboardId={dashboardId}
+          active={match !== undefined}
+        />
+      ) : (
+        <Suspense fallback={null}>
+          <LazyDashboardView
+            key={`${org}/${project}/${dashboardId ?? "overview"}`}
+            search={search}
+            dashboardId={dashboardId}
+            active={match !== undefined}
+          />
+        </Suspense>
+      )}
     </Activity>
   );
 }

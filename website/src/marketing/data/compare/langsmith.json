@@ -2,7 +2,7 @@
   "slug": "langsmith",
   "name": "LangSmith",
   "url": "https://www.langchain.com/langsmith",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "LangChain's hosted platform for tracing, evaluating and deploying LLM applications; self-hosting is an Enterprise add-on.",
   "facts": {
     "selfHostStack": {

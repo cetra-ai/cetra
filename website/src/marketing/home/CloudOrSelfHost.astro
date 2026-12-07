@@ -2,7 +2,8 @@
 import Button from "../components/Button.astro";
 import Section from "../components/Section.astro";
 import SectionHeading from "../components/SectionHeading.astro";
-import { CLOUD, CONTACT_EMAIL } from "../site";
+import { formatMoney, formatUnits, PLANS } from "../data/pricing.mjs";
+import { signupUrl } from "../site";
 
 const GUARANTEES = [
   {
@@ -42,12 +43,12 @@ const GUARANTEES = [
         <h3>cetra Cloud</h3>
       </div>
       <ul class="points bullets">
-        <li>100,000 free spans and scores a month</li>
-        <li>Paid plans from $30 a month</li>
-        <li>EU or US region—you pick where data lives</li>
+        <li>{formatUnits(PLANS[0].includedUnits)} free spans and scores a month</li>
+        <li>Paid plans from {formatMoney(PLANS[1].priceMonthly)} a month</li>
+        <li>EU or US region: you pick where data lives</li>
       </ul>
       <div class="actions">
-        <Button href={CLOUD.signup} external>Start free</Button>
+        <Button href={signupUrl("home-deploy")} external>Start free</Button>
       </div>
     </article>
 
@@ -63,7 +64,7 @@ const GUARANTEES = [
       </ul>
       <div class="actions">
         <Button href="/docs/self-hosting/deploy/" variant="secondary">Install in 60s</Button>
-        <Button href={`mailto:${CONTACT_EMAIL}`} variant="ghost">Talk to us</Button>
+        <Button href="/contact/?topic=self-hosted-licence" variant="ghost">Talk to us</Button>
       </div>
     </article>
   </div>

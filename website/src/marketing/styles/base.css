@@ -151,13 +151,28 @@ pre {
   font-weight: 600;
 }
 @media (max-width: 720px) {
-  .fact-table tbody th,
+  .fact-table tbody th {
+    position: sticky;
+    left: 0;
+    background: var(--table-sticky-bg, var(--band-bg));
+    z-index: 1;
+  }
   .fact-table thead th:first-child {
     position: sticky;
     left: 0;
-    background: var(--band-bg);
+    background: var(--table-head-sticky-bg, var(--table-sticky-bg, var(--band-bg)));
     z-index: 1;
   }
+}
+/* Ambient hero spotlight: top-center radial glow on every marketing page's opening band. */
+#main > .section:first-child,
+#main > .pricing-hero:first-child > .section:first-child,
+#main > .bench-page:first-child > .section:first-child,
+#main > .hero-wrap:first-child > .section:first-child,
+#main > .integrations-hero:first-child > .section:first-child,
+#main > .blog-article:first-child > .section:first-child {
+  background:
+    radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%), var(--band-bg);
 }
 .visually-hidden {
   position: absolute;

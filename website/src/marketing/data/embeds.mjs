@@ -1,9 +1,9 @@
 /**
- * Where the embedded previews load the mock UI from: the `cetra-web-demo` Worker (D-C-22),
- * opened only with `?embed=1` inside the site's iframes. The site never links to it (D-W-30).
- * `PUBLIC_DEMO_URL` overrides it at build time (LiveEmbed.astro).
+ * Where the embedded previews load the mock UI from: same-origin `/demo` bundled into the site
+ * build (`website/dist/demo/`), opened only with `?embed=1` inside the site's iframes. The site
+ * never links to it (D-W-30). `PUBLIC_DEMO_URL` can override it at build time (LiveEmbed.astro).
  */
-export const DEFAULT_DEMO_ORIGIN = "https://demo.cetra.sh";
+export const DEFAULT_DEMO_BASE = "/demo";
 export const EMBED_NAVIGATE_EVENT = "cetra:navigate";
 export const EMBED_VISIBLE_EVENT = "cetra:embed-visible";
 export const EMBED_READY_EVENT = "cetra:embed-ready";
@@ -140,17 +140,31 @@ function parseHttpOrigin(value) {
 }
 
 /**
- * Resolves the demo origin (`parsed.origin`, never a trailing slash or path) for an embed host.
- * Allows `?demo=<origin>` override ONLY when `pageUrl` is served on `localhost` or `127.0.0.1`
- * and the override parses as an `http:` or `https:` URL. Otherwise returns `parsed.origin` of
- * `buildDefault` (if valid `http:`/`https:`) or `DEFAULT_DEMO_ORIGIN`.
+ * @param {string | undefined} value
+ * @returns {string | null}
+ */
+function parseSafeRelativeBase(value) {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null;
+  const normalized = trimmed.replace(/\/+$/, "");
+  return normalized === "" ? null : normalized;
+}
+
+/**
+ * Resolves the demo base URL for an embed host:
+ * - Allows `?demo=<origin>` override ONLY when `pageUrl` is served on `localhost` or `127.0.0.1`
+ *   and the override parses as an `http:` or `https:` URL.
+ * - Otherwise honors `buildDefault` if it is a valid `http:`/`https:` origin (e.g. `PUBLIC_DEMO_URL`)
+ *   or a same-origin relative path (default `"/demo"`, resolved against `pageUrl` when parseable).
  * @param {string} pageUrl
  * @param {string} [buildDefault]
  * @returns {string}
  */
-export function resolveDemoOrigin(pageUrl, buildDefault = DEFAULT_DEMO_ORIGIN) {
+export function resolveDemoBase(pageUrl, buildDefault = DEFAULT_DEMO_BASE) {
+  let page = null;
   try {
-    const page = new URL(pageUrl);
+    page = new URL(pageUrl);
     if (page.hostname === "localhost" || page.hostname === "127.0.0.1") {
       const override = parseHttpOrigin(page.searchParams.get("demo") ?? undefined);
       if (override !== null) return override;
@@ -158,17 +172,51 @@ export function resolveDemoOrigin(pageUrl, buildDefault = DEFAULT_DEMO_ORIGIN) {
   } catch {
     // Fall through to buildDefault when pageUrl cannot be parsed.
   }
-  return parseHttpOrigin(buildDefault) ?? DEFAULT_DEMO_ORIGIN;
+  const externalOrigin = parseHttpOrigin(buildDefault);
+  if (externalOrigin !== null) return externalOrigin;
+  const relative = parseSafeRelativeBase(buildDefault) ?? DEFAULT_DEMO_BASE;
+  return page !== null ? `${page.origin}${relative}` : relative;
 }
 
 /**
- * Appends `embed=1` to `origin + path` cleanly without clobbering existing search params.
- * @param {string} origin
+ * Builds the iframe `src` for `base + path` with `embed=1`:
+ * - For path-prefixed bases (such as `"/demo"` or `"https://cetra.sh/demo"`), routes through the
+ *   static HTML entry (`embed-trace.html`, `embed.html`, or `index.html`) with `?to=<path>&embed=1`
+ *   so every embed hits a real static file under `/demo/` with zero SPA 404 fallback.
+ * - For root origins (such as `"https://demo.cetra.sh"`), routes `lite: "trace"` through
+ *   `/embed-trace.html`, `lite: true` through `/embed.html`, and full routes directly.
+ * @param {string} base
  * @param {string} path
+ * @param {{ lite?: boolean | "trace" }} [options]
  * @returns {string}
  */
-export function buildEmbedSrc(origin, path) {
-  const url = new URL(path, origin);
+export function buildEmbedSrc(base, path, options) {
+  const relativeBase = parseSafeRelativeBase(base);
+  if (relativeBase !== null) {
+    const parsedTarget = new URL(path, "https://cetra.invalid");
+    const target = `${parsedTarget.pathname}${parsedTarget.search}${parsedTarget.hash}`;
+    const entry =
+      options?.lite === "trace" ? "embed-trace.html" : options?.lite ? "embed.html" : "index.html";
+    const params = new URLSearchParams();
+    params.set("to", target);
+    params.set("embed", "1");
+    return `${relativeBase}/${entry}?${params.toString()}`;
+  }
+
+  const baseUrl = new URL(base);
+  const basePath = baseUrl.pathname.replace(/\/+$/, "");
+  const url = new URL(path, baseUrl.origin);
+  const target = `${url.pathname}${url.search}${url.hash}`;
+
+  if (basePath !== "" || options?.lite) {
+    const entry =
+      options?.lite === "trace" ? "embed-trace.html" : options?.lite ? "embed.html" : "index.html";
+    const entryUrl = new URL(`${basePath}/${entry}`, baseUrl.origin);
+    entryUrl.searchParams.set("to", target);
+    entryUrl.searchParams.set("embed", "1");
+    return entryUrl.toString();
+  }
+
   url.searchParams.set("embed", "1");
   return url.toString();
 }

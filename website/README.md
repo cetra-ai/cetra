@@ -56,7 +56,7 @@ The UI screenshots under `src/assets/screenshots/` are generated from the web UI
 
 The site is a Cloudflare Worker with static assets, `cetra-site`, configured in `wrangler.jsonc` (D-W-3). Its script answers only `/mcp`, the docs MCP server (D-AO-13); Cloudflare serves every other path from `dist/`.
 
-- A push to `main` deploys production with `wrangler deploy`: `https://cetra.sh/` once the domain is attached, and `https://cetra-site.<subdomain>.workers.dev/`.
+- A push to `main` deploys production with `wrangler deploy` at `https://cetra.sh/` (`workers_dev: false` disables the `workers.dev` production host so only the custom domain is indexed).
 - A pull request authored and triggered by the repository owner, from a branch of this repository, deploys a Worker Preview named `pr-<number>` with `wrangler preview`, at `https://pr-<number>-cetra-site.<subdomain>.workers.dev/`. Other PRs are not deployed, because the job runs the PR's code with a deploy token. Cloudflare adds `X-Robots-Tag: noindex` to `workers.dev` Preview URLs, so they are not indexed.
 - The workflow is `.github/workflows/docs-deploy.yml`. It runs in the GitHub environments `docs-production` and `docs-preview`, which hold the secrets `CLOUDFLARE_API_TOKEN` (Account › Workers Scripts › Edit) and `CLOUDFLARE_ACCOUNT_ID`.
 - To deploy by hand, set those two variables and run `just docs-deploy <branch>`, where `<branch>` is `main` or `pr-<number>`.
@@ -65,7 +65,7 @@ The site is a Cloudflare Worker with static assets, `cetra-site`, configured in 
 
 ## Releases
 
-At the first release, delete the `NOT_RELEASED` banner default in `src/content.config.ts`, and use `<Since v="x.y.z" />` for features added after it. `just release-prep` dates the changelog section that the badge compares against.
+Use `<Since v="x.y.z" />` for features added after a release. `just release-prep` dates the changelog section that the badge compares against.
 
 ## Versioning
 

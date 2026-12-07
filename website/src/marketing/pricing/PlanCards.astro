@@ -8,7 +8,7 @@ import {
   PLANS,
   TEAMS_ADDON,
 } from "../data/pricing.mjs";
-import { CLOUD, CONTACT_EMAIL } from "../site";
+import { signupUrl } from "../site";
 import Price from "./Price.astro";
 
 const PLAN_EXTRAS: Record<
@@ -28,7 +28,7 @@ const PLAN_EXTRAS: Record<
   starter: {
     leadBullet: "Everything in Free, plus:",
     seatsLabel: "Unlimited seats and projects",
-    extraBullets: ["Hard spend cap — no surprise bills"],
+    extraBullets: ["Hard spend cap: no surprise bills"],
   },
   pro: {
     badge: "For production",
@@ -74,7 +74,7 @@ const TRUST_POINTS = [
           <p class="plan-blurb muted">{plan.blurb}</p>
           <div class="actions">
             <Button
-              href={`${CLOUD.signup}${plan.signupQuery}`}
+              href={signupUrl("pricing-card", plan.signupQuery)}
               variant={isPro ? "primary" : "secondary"}
               external
             >
@@ -119,7 +119,7 @@ const TRUST_POINTS = [
       {TEAMS_ADDON.features.map((feature) => <li>{feature}</li>)}
     </ul>
     <div class="actions actions--bottom">
-      <Button href={`${CLOUD.signup}${TEAMS_ADDON.signupQuery}`} variant="secondary" external>
+      <Button href={signupUrl("pricing-teams", TEAMS_ADDON.signupQuery)} variant="secondary" external>
         {TEAMS_ADDON.cta}
       </Button>
     </div>
@@ -134,7 +134,7 @@ const TRUST_POINTS = [
       {ENTERPRISE.features.map((feature) => <li>{feature}</li>)}
     </ul>
     <div class="actions actions--bottom">
-      <Button href={`mailto:${CONTACT_EMAIL}`} variant="secondary">Talk to us</Button>
+      <Button href="/contact/?topic=cloud-enterprise" variant="secondary">Talk to us</Button>
     </div>
   </article>
 </div>

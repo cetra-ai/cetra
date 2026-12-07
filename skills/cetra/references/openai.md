@@ -4,7 +4,7 @@
 
 Trace OpenAI calls with cetra: chat completions, the Responses API and embeddings, from Python and TypeScript.
 
-cetra traces OpenAI chat completions, Responses API calls, and embeddings — including messages, tool calls, streaming `TTFT`, cached tokens, and USD cost.
+cetra traces OpenAI chat completions, Responses API calls, and embeddings, including messages, tool calls, streaming `TTFT`, cached tokens, and USD cost.
 
 ## Install
 
@@ -22,7 +22,7 @@ npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-openai openai
 
 ## Set up
 
-Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then initialize cetra once at startup — all OpenAI calls are traced automatically:
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then initialize cetra once at startup. All OpenAI calls are traced automatically:
 
 **Python**
 
@@ -71,6 +71,6 @@ Spans nest automatically under your own `@observe` / `span` blocks and inherit t
 
 ## Next
 
-- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/) — built-in model prices and custom overrides.
-- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/) — score production traces automatically.
+- [Inspecting traces](https://cetra.sh/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [Cost & tokens](https://cetra.sh/docs/tracing/cost-and-tokens/): built-in model prices and custom overrides.
+- [Online evaluation & issues](https://cetra.sh/docs/evaluation/online-evaluation-and-issues/): score production traces automatically.

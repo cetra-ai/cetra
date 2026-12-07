@@ -1,0 +1,702 @@
+---
+import { getImage } from "astro:assets";
+import { Code } from "astro:components";
+import supportPoster from "../assets/screenshots/embed-hero-support.png";
+import evaluatePoster from "../assets/screenshots/embed-showcase-evaluate.png";
+import sessionPoster from "../assets/screenshots/embed-showcase-trace-support.png";
+import voicePoster from "../assets/screenshots/embed-showcase-trace-voice.png";
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
+import Button from "../marketing/components/Button.astro";
+import Card from "../marketing/components/Card.astro";
+import LiveEmbed from "../marketing/components/LiveEmbed.astro";
+import Section from "../marketing/components/Section.astro";
+import SectionHeading from "../marketing/components/SectionHeading.astro";
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { HERO_EMBED_ROUTES, SHOWCASE_EMBED_ROUTES } from "../marketing/data/embeds.mjs";
+import { formatMoney, formatUnits, PLANS } from "../marketing/data/pricing.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
+import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { signupUrl } from "../marketing/site";
+
+const benchmarks = loadBenchmarks();
+const ingestRate = formatEntry(findResult(benchmarks, "ingest-rate").values.cetra, "spans/s");
+const searchTime = formatEntry(findResult(benchmarks, "search-phrase").values.cetra, "ms");
+const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
+const freePlan = PLANS.find((p) => p.id === "free");
+const starterPlan = PLANS.find((p) => p.id === "starter");
+if (!freePlan || !starterPlan) throw new Error("ai-agents: missing free or starter plan");
+const freeUnits = formatUnits(freePlan.includedUnits);
+const starterMonthly = formatMoney(starterPlan.priceMonthly);
+
+const optimizedSupport = await getImage({ src: supportPoster, width: 1200, format: "webp" });
+const optimizedVoice = await getImage({ src: voicePoster, width: 1200, format: "webp" });
+const optimizedSession = await getImage({ src: sessionPoster, width: 1200, format: "webp" });
+const optimizedEvaluate = await getImage({ src: evaluatePoster, width: 1200, format: "webp" });
+
+const PREVIEW_TABS = [
+  {
+    key: "support",
+    tab: "Support fallback",
+    label: "support-bot · 429 rate-limit fallback (+2.2 s silent latency)",
+    caption:
+      "Spot a silent Anthropic 429 rate-limit fallback to GPT-4.1 inside a multi-step support agent trace, with full tool arguments, tokens and cost.",
+    path: HERO_EMBED_ROUTES.support.path,
+    alt: "cetra timeline waterfall for a support-bot trace showing an Anthropic 429 rate-limit error triggering a GPT-4.1 fallback.",
+  },
+  {
+    key: "voice",
+    tab: "Voice latency",
+    label: "voice-desk · 3.1 s turn waterfall & conversation",
+    caption:
+      "Pinpoint which speech-to-text, calendar tool call or LLM draft pushed a live voice turn over your 3-second latency budget.",
+    path: SHOWCASE_EMBED_ROUTES.trace.voice.path,
+    alt: "cetra timeline and chat view for a voice-desk agent trace breaking down speech, tool and LLM latency.",
+  },
+  {
+    key: "session",
+    tab: "Session replay",
+    label: "support-bot · Multi-turn session sess-0142",
+    caption:
+      "Follow a full multi-turn customer conversation from first message to resolution with aggregated tokens, cost and scores.",
+    path: SHOWCASE_EMBED_ROUTES.trace.support.path,
+    alt: "cetra multi-turn session view showing conversation history, tool calls and cost across turns.",
+  },
+  {
+    key: "extraction",
+    tab: "Invoice pipeline",
+    label: "invoice-pipeline · Compare extraction runs (changed rows)",
+    caption:
+      "Verify structured extraction agents against golden datasets so schema changes never trigger silent retry storms in production.",
+    path: SHOWCASE_EMBED_ROUTES.evaluate.path,
+    alt: "cetra experiment comparison diffing invoice-pipeline runs on accuracy, latency and cost.",
+  },
+] as const;
+
+const previewPosterMap: Record<string, { src: string; alt: string }> = {
+  support: { src: optimizedSupport.src, alt: PREVIEW_TABS[0].alt },
+  voice: { src: optimizedVoice.src, alt: PREVIEW_TABS[1].alt },
+  session: { src: optimizedSession.src, alt: PREVIEW_TABS[2].alt },
+  extraction: { src: optimizedEvaluate.src, alt: PREVIEW_TABS[3].alt },
+};
+
+const PAIN_POINTS = [
+  "Traditional APMs report HTTP 200 while your agent hallucinates a refund policy, retries a tool 5× or falls back silently.",
+  "No per-feature or per-tenant cost attribution: you find out a retry loop burned thousands only when the model invoice arrives.",
+  "Debugging multi-turn sessions across LangGraph, Pydantic AI, Vercel AI SDK or CrewAI means grepping raw JSON logs.",
+  "Self-hosting competing LLM observability platforms takes 7–8 containers (ClickHouse, Postgres, Redis, S3) before your first trace lands.",
+] as const;
+
+const CETRA_OUTCOMES = [
+  "Full nested agent, LLM, tool, retriever and guardrail timelines with TTFT, cache tokens and exact USD cost on every span.",
+  "Per-feature, per-model and per-user SQL analytics with built-in trigram full-text search across 1M spans in milliseconds.",
+  "Budgeted online judges, automatic error/issue clustering and rolling 1m–24h Slack, email and HMAC webhook alerts.",
+  `One MIT Rust binary (${idleRam} idle RAM, ${ingestRate} ingest) or EU/US cetra Cloud, plus read-only MCP so Claude Code can debug prod.`,
+] as const;
+
+const SQL_SNIPPET = `SELECT
+  metadata['feature'] AS feature,
+  count(*) AS runs,
+  round(count(*) FILTER (WHERE status = 'error') * 100.0 / count(*), 2) AS error_pct,
+  round(approx_percentile_cont(duration_ms, 0.95), 0) AS p95_ms,
+  round(sum(cost_total), 2) AS total_usd
+FROM traces
+WHERE start_time > now() - INTERVAL '7 days'
+GROUP BY feature
+ORDER BY total_usd DESC
+LIMIT 20;`;
+
+const FAQS = [
+  {
+    question: "Which AI agent frameworks and languages does cetra support?",
+    answerText:
+      "cetra ships native Python and TypeScript SDKs plus 80+ integration guides (including LangGraph, LangChain, CrewAI, Pydantic AI, OpenAI Agents SDK, Claude Agent SDK, Vercel AI SDK, Google ADK, Mastra, VoltAgent, Strands, LiveKit and Pipecat), and ingests any OpenTelemetry OTLP/HTTP or OTLP/gRPC exporter across Go, Java, Rust and .NET.",
+  },
+  {
+    question: "How does cetra track cost per customer, feature or multi-turn session?",
+    answerText:
+      "Attach user_id, session_id and custom metadata keys (such as metadata['feature'] or metadata['tenant']) to your traces. cetra prices every llm span from its 3,200+ model catalog, including cache read/write and reasoning tokens, so you can slice cost in dashboards or SQL.",
+  },
+  {
+    question: "How is this different from the Coding agents page?",
+    answerText:
+      "This page covers production AI agents your team builds and ships to customers (support bots, voice agents, document extractors, internal workflows). Our Coding agents page covers observing the developer coding tools your engineers run locally (Claude Code, Codex CLI, Gemini CLI, Copilot and 10 more).",
+  },
+] as const;
+
+const title = "AI agent observability";
+const description =
+  "Trace multi-step AI agents, tool calls, sessions and per-feature LLM cost with SQL, budgeted online evals and real-time alerts in one MIT Rust binary.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/ai-agents/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "AI agents", path: "/ai-agents/" },
+  ]),
+  faqPageSchema(FAQS),
+];
+---
+
+<MarketingLayout
+  title={title}
+  description={description}
+  route="/ai-agents/"
+  ogImage="/og/solution-ai-agents.png"
+  ogAlt="cetra AI agent observability: multi-step tool traces, session replay, cost attribution and real-time alerts."
+  jsonLd={jsonLd}
+>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="aa-hero-title">
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Solution · Production AI agents
+        </p>
+        <h1 id="aa-hero-title" class="hero-title">
+          See why your AI agents fail<br />
+          <span class="hero-accent">and what every turn costs.</span>
+        </h1>
+        <p class="hero-lede">
+          Trace multi-step tool calls, silent provider fallbacks, multi-turn sessions and
+          per-feature LLM spend across support bots, voice agents and extraction pipelines in one
+          MIT Rust binary or cetra Cloud.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("solution-ai-agents")} size="lg" external>Start free</Button>
+          <Button href="/self-hosting/" size="lg" variant="secondary">Self-host free</Button>
+          <Button href="/coding-agents/" size="lg" variant="ghost">
+            Observing Claude Code / Codex? →
+          </Button>
+        </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>{ingestRate}</strong> sustained ingest</li>
+          <li><strong>{searchTime}</strong> 1M-span full-text search</li>
+          <li><strong>$0</strong> MIT self-hosted or <strong>{starterMonthly}/mo</strong> Cloud</li>
+        </ul>
+
+        <div class="hero-visual">
+          <div class="preview-tabs" role="tablist" aria-label="Production AI agent views">
+            {
+              PREVIEW_TABS.map((item, i) => (
+                <button
+                  type="button"
+                  role="tab"
+                  id={`aa-tab-${item.key}`}
+                  class="preview-tab"
+                  data-aa-tab={item.key}
+                  aria-controls="aa-live-panel"
+                  aria-selected={i === 0 ? "true" : "false"}
+                  tabindex={i === 0 ? 0 : -1}
+                >
+                  {item.tab}
+                </button>
+              ))
+            }
+          </div>
+          <div
+            class="preview-stage"
+            id="aa-live-panel"
+            role="tabpanel"
+            aria-labelledby={`aa-tab-${PREVIEW_TABS[0].key}`}
+          >
+            <LiveEmbed
+              id="aa-live-embed"
+              iframeTitle="Interactive cetra production AI agent traces"
+              label={PREVIEW_TABS[0].label}
+              caption={PREVIEW_TABS[0].caption}
+              height={520}
+              mobileHeight={460}
+              mobileMinWidth={760}
+              poster={supportPoster}
+              posterAlt={PREVIEW_TABS[0].alt}
+              posterPriority={true}
+              posterMap={previewPosterMap}
+              eagerPath={PREVIEW_TABS[0].path}
+              ref="solution-ai-agents-embed"
+            />
+          </div>
+        </div>
+      </div>
+    </Section>
+  </div>
+
+  <Section tone="raised" pad="md" divider labelledby="aa-why-title">
+    <SectionHeading
+      eyebrow="Built for non-deterministic systems"
+      title="HTTP 200 doesn't mean your agent did the right thing."
+      id="aa-why-title"
+      lede="When an agent loops on a failing tool, falls back to a slower model or drops a retrieved citation, traditional logs stay green. cetra makes every turn, tool argument and dollar inspectable in real time."
+    />
+
+    <div class="contrast-grid">
+      <article class="contrast-card contrast-card--pain">
+        <p class="contrast-kicker">Without cetra</p>
+        <h3>Silent failures and blind unit economics</h3>
+        <ul class="contrast-list contrast-list--pain">
+          {
+            PAIN_POINTS.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--pain" aria-hidden="true">–</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+
+      <article class="contrast-card contrast-card--ours">
+        <p class="contrast-kicker contrast-kicker--ours">With cetra</p>
+        <h3>Full execution visibility in one binary</h3>
+        <ul class="contrast-list contrast-list--ours">
+          {
+            CETRA_OUTCOMES.map((point) => (
+              <li>
+                <span class="contrast-mark contrast-mark--ours" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+      </article>
+    </div>
+
+    <div class="code-card">
+      <div class="code-bar">
+        <span class="code-caption">
+          SQL analytics · Error rate, p95 latency and USD spend by agent feature (last 7 days)
+        </span>
+      </div>
+      <div class="code">
+        <Code code={SQL_SNIPPET} lang="sql" theme="css-variables" />
+      </div>
+    </div>
+  </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="aa-pillars-title">
+    <SectionHeading
+      eyebrow="End-to-end agent lifecycle"
+      title="From live trace debugging to CI regression gates."
+      id="aa-pillars-title"
+      lede="One connected workspace replaces separate tracing, prompt, evaluation and SQL tools without locking you into a proprietary SDK."
+    />
+
+    <div class="cards cards--three">
+      <Card title="Traces, timelines & multi-turn sessions" href="/docs/tracing/inspecting-traces/">
+        <p>
+          Step through agent, LLM, tool, retriever and guardrail spans as a tree, Gantt timeline or
+          conversation transcript, with exact TTFT, cache tokens and media previews.
+        </p>
+      </Card>
+      <Card title="Online evals, issues & CI gates" href="/llm-evaluation/">
+        <p>
+          Score live traffic with zero-cost deterministic checks and USD-capped LLM judges, cluster
+          failures into issues and run <code>evaluate()</code> regressions before shipping.
+        </p>
+      </Card>
+      <Card title="Zero-lock-in OTLP & MCP debugging" href="/opentelemetry/">
+        <p>
+          Ingest OpenTelemetry GenAI, OpenInference, OpenLLMetry, Vercel AI SDK, Langfuse or Laminar
+          spans directly, and let Claude Code or Cursor query prod over read-only MCP.
+        </p>
+      </Card>
+    </div>
+  </Section>
+
+  <Section tone="teal" pad="md" divider labelledby="aa-deploy-title">
+    <SectionHeading
+      eyebrow="Cloud or self-hosted"
+      title="Start on cetra Cloud in 30 seconds, or self-host in one binary."
+      id="aa-deploy-title"
+      lede="Get managed EU or US observability with unlimited seats on paid plans and hard monthly spend caps, or run the exact same MIT Rust binary inside your own VPC."
+    />
+
+    <div class="deploy-grid">
+      <article class="deploy-card deploy-card--ours">
+        <span class="deploy-pill deploy-pill--ours">
+          Recommended · EU &amp; US Cloud · {starterMonthly}/mo Starter
+        </span>
+        <h3>Managed cetra Cloud</h3>
+        <p>
+          Zero infrastructure to manage. Pick EU (<code>eu1</code>) or US (<code>us1</code>) data
+          residency, invite your entire team with unlimited seats on paid plans, and cap monthly
+          bills automatically. Start free with {freeUnits} units/month and no credit card.
+        </p>
+        <div class="actions">
+          <Button href={signupUrl("solution-ai-agents-cloud")} external>Start free on Cloud</Button>
+          <Button href="/pricing/" variant="ghost">See pricing →</Button>
+        </div>
+      </article>
+
+      <article class="deploy-card">
+        <span class="deploy-pill">MIT · {idleRam} idle RAM</span>
+        <h3>Self-host in one binary</h3>
+        <p>
+          Need full VPC residency? Run one static MIT Rust binary with one data directory. No
+          ClickHouse, Postgres, Kafka or Redis to operate. Scales to {ingestRate} on a single host,
+          with optional offline-verified SSO, SCIM and audit licences.
+        </p>
+        <div class="actions">
+          <Button href="/self-hosting/" variant="secondary">Self-hosting guide</Button>
+          <Button href="/contact/?topic=self-hosted-licence" variant="ghost">Enterprise licences →</Button>
+        </div>
+      </article>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="aa-faq-title"
+    eyebrow="Questions"
+    title="Questions about AI agent observability"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="solution-ai-agents-bottom" />
+</MarketingLayout>
+
+<script define:vars={{ PREVIEW_TABS }}>
+  window.__CETRA_AA_TABS__ = PREVIEW_TABS;
+</script>
+
+<script>
+  import { type EmbedTarget, mountEmbedHost } from "../marketing/lib/embed-host";
+
+  type TabItem = EmbedTarget & { tab: string; alt: string };
+  const tabs = (window as unknown as { __CETRA_AA_TABS__?: TabItem[] }).__CETRA_AA_TABS__ ?? [];
+  const root = document.getElementById("aa-live-embed");
+  const panel = document.getElementById("aa-live-panel");
+  if (root && tabs.length > 0) {
+    const host = mountEmbedHost(root, tabs[0]);
+    const buttons = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-aa-tab]"));
+    function selectTab(btn: HTMLButtonElement) {
+      const key = btn.dataset.aaTab;
+      const next = tabs.find((item) => item.key === key);
+      if (!next) return;
+      for (const other of buttons) {
+        const selected = other === btn;
+        other.setAttribute("aria-selected", selected ? "true" : "false");
+        other.tabIndex = selected ? 0 : -1;
+      }
+      if (panel && btn.id) panel.setAttribute("aria-labelledby", btn.id);
+      host.select(next);
+    }
+    for (const btn of buttons) {
+      btn.addEventListener("click", () => selectTab(btn));
+      btn.addEventListener("keydown", (event) => {
+        const idx = buttons.indexOf(btn);
+        let nextIdx = -1;
+        if (event.key === "ArrowRight") nextIdx = (idx + 1) % buttons.length;
+        else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + buttons.length) % buttons.length;
+        else if (event.key === "Home") nextIdx = 0;
+        else if (event.key === "End") nextIdx = buttons.length - 1;
+        if (nextIdx === -1) return;
+        event.preventDefault();
+        const nextBtn = buttons[nextIdx];
+        if (!nextBtn) return;
+        nextBtn.focus();
+        selectTab(nextBtn);
+      });
+    }
+  }
+</script>
+
+<style>
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
+      var(--band-bg);
+  }
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+    justify-content: center;
+  }
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-visual {
+    width: 100%;
+    max-width: 1120px;
+    margin-top: var(--space-7);
+    text-align: left;
+  }
+  .preview-tabs {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    padding: 0.3rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+    margin: 0 auto var(--space-4);
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+  }
+  .preview-tab {
+    font: inherit;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+    background: transparent;
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 0.45rem 1rem;
+    cursor: pointer;
+    transition:
+      background-color 0.15s ease,
+      color 0.15s ease,
+      border-color 0.15s ease;
+  }
+  .preview-tab:hover {
+    color: var(--fg);
+  }
+  .preview-tab[aria-selected="true"] {
+    background: color-mix(in srgb, var(--accent) 16%, var(--c-ink));
+    border-color: var(--accent);
+    color: var(--accent);
+    font-weight: 600;
+  }
+  .preview-stage {
+    width: 100%;
+  }
+
+  .contrast-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .contrast-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+  }
+  .contrast-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 7%, var(--c-ink-0)),
+      var(--c-ink-0) 60%
+    );
+  }
+  .contrast-kicker {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .contrast-kicker--ours {
+    color: var(--accent);
+  }
+  .contrast-card h3 {
+    margin-top: var(--space-2);
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.25;
+  }
+  .contrast-list {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.75rem;
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+  .contrast-list li {
+    display: grid;
+    grid-template-columns: 1.25rem minmax(0, 1fr);
+    gap: 0.5rem;
+    align-items: start;
+  }
+  .contrast-list--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-list--ours {
+    color: var(--c-stone-300);
+  }
+  .contrast-mark {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    line-height: 1.45;
+  }
+  .contrast-mark--pain {
+    color: var(--fg-muted);
+  }
+  .contrast-mark--ours {
+    color: var(--accent);
+  }
+
+  .code-card {
+    margin-top: var(--space-5);
+    background: var(--c-ink-0);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    box-shadow: var(--shadow-panel);
+    overflow: hidden;
+  }
+  .code-bar {
+    padding: 0.55rem var(--space-4);
+    background: var(--c-ink-2);
+    border-bottom: 1px solid var(--line);
+  }
+  .code-caption {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .code :global(pre) {
+    margin: 0;
+    padding: var(--space-4);
+    background: transparent !important;
+    font-size: 0.84rem;
+    line-height: 1.55;
+    overflow-x: auto;
+  }
+
+  .cards {
+    display: grid;
+    gap: var(--space-4);
+    margin-top: var(--space-6);
+  }
+  .cards--three {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .deploy-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .deploy-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+  }
+  .deploy-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 8%, var(--c-ink-0)),
+      var(--c-ink-0) 65%
+    );
+  }
+  .deploy-pill {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--fg-muted);
+    padding: 0.18rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+  }
+  .deploy-pill--ours {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .deploy-card h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+  }
+  .deploy-card p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .deploy-card .actions {
+    margin-top: auto;
+    padding-top: var(--space-2);
+  }
+
+  @media (max-width: 960px) {
+    .contrast-grid,
+    .deploy-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .cards--three {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .cards--three {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .preview-tab {
+      transition: none;
+    }
+  }
+</style>

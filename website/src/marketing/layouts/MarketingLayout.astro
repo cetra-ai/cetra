@@ -6,7 +6,6 @@ import "../styles/tokens.css";
 import "../styles/base.css";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
-import ReleaseBanner from "../components/ReleaseBanner.astro";
 import { isNoindex } from "../routes.mjs";
 import { SITE_URL } from "../site";
 
@@ -17,40 +16,88 @@ interface Props {
   description: string;
   /** The route with a trailing slash, e.g. "/pricing/". */
   route: string;
+  /** Site-relative OG image path, e.g. "/og/benchmarks.png". Defaults to "/og.png". */
+  ogImage?: string;
+  /** Open Graph type (`"website"` or `"article"`). Defaults to `"website"`. */
+  ogType?: "website" | "article";
+  /** Alt text for the OG image. Defaults to "cetra: LLM observability you run yourself." */
+  ogAlt?: string;
+  /** Optional JSON-LD object or array of objects emitted in <head>. */
+  jsonLd?: Record<string, unknown> | readonly Record<string, unknown>[];
+  /** Force noindex regardless of routes.mjs (used by 404.astro). */
+  noindex?: boolean;
+  /** Omit <link rel="canonical"> (used by 404.astro). */
+  omitCanonical?: boolean;
 }
-const { title, description, route } = Astro.props;
-const fullTitle = title === "cetra" ? "cetra: open-source LLM observability" : `${title} · cetra`;
+const {
+  title,
+  description,
+  route,
+  ogImage = "/og.png",
+  ogType = "website",
+  ogAlt = "cetra: LLM observability you run yourself.",
+  jsonLd,
+  noindex = false,
+  omitCanonical = false,
+} = Astro.props;
+const fullTitle =
+  title === "cetra" ? "cetra: open-source LLM and AI agent observability" : `${title} · cetra`;
 const canonical = new URL(route, SITE_URL).href;
+const ogImageUrl = new URL(ogImage, SITE_URL).href;
+const serializedJsonLd =
+  jsonLd !== undefined ? JSON.stringify(jsonLd).replaceAll("<", "\\u003c") : null;
+const robotsNoindex = noindex || isNoindex(route);
+const cfAnalyticsToken =
+  typeof import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN === "string"
+    ? import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN.trim()
+    : "";
+const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsToken }) : null;
 ---
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>{fullTitle}</title>
     <meta name="description" content={description} />
-    <link rel="canonical" href={canonical} />
-    {isNoindex(route) && <meta name="robots" content="noindex" />}
+    {!omitCanonical && <link rel="canonical" href={canonical} />}
+    {robotsNoindex && <meta name="robots" content="noindex" />}
     <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+    <link rel="icon" href="/favicon-48x48.png" type="image/png" sizes="48x48" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" sizes="180x180" />
+    <link rel="alternate" type="application/rss+xml" title="cetra blog" href="/rss.xml" />
     <meta name="theme-color" content="#141414" />
     <!-- The site is dark by design: Dark Reader turns itself off, and browsers' automatic dark mode skips the page. -->
     <meta name="darkreader-lock" />
     <meta name="color-scheme" content="dark" />
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={ogType} />
     <meta property="og:site_name" content="cetra" />
     <meta property="og:title" content={fullTitle} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
-    <meta property="og:image" content={new URL("/og.png", SITE_URL).href} />
+    <meta property="og:image" content={ogImageUrl} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
-    <meta property="og:image:alt" content="cetra: LLM observability you run yourself." />
+    <meta property="og:image:alt" content={ogAlt} />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={fullTitle} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={ogImageUrl} />
+    {serializedJsonLd && <script type="application/ld+json" is:inline set:html={serializedJsonLd} />}
+    {
+      cfBeacon && (
+        <script
+          defer
+          is:inline
+          src="https://static.cloudflareinsights.com/beacon.min.js"
+          data-cf-beacon={cfBeacon}
+        />
+      )
+    }
     <slot name="head" />
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
-    <ReleaseBanner />
     <Header />
     <main id="main" tabindex="-1">
       <slot />

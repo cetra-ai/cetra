@@ -15,10 +15,21 @@
   --c-teal-light: #2dd4bf;
   --c-teal-deep: #0a2e2b;
   --c-teal-ink: #042f2e;
-  /* Code highlighting, on --c-ink-2 (the integrations page's setup snippets) */
+  /* Code highlighting, on --c-ink-2 / --c-ink-0 (Shiki css-variables theme across marketing pages) */
   --c-code-string: #e6c88f;
   --c-code-constant: #f2a58e;
   --c-code-function: #a7d8d1;
+  --astro-code-foreground: var(--c-paper);
+  --astro-code-background: transparent;
+  --astro-code-token-keyword: var(--c-teal-light);
+  --astro-code-token-string: var(--c-code-string);
+  --astro-code-token-string-expression: var(--c-code-string);
+  --astro-code-token-constant: var(--c-code-constant);
+  --astro-code-token-function: var(--c-code-function);
+  --astro-code-token-parameter: var(--c-stone-300);
+  --astro-code-token-punctuation: var(--c-stone-400);
+  --astro-code-token-comment: var(--c-stone-400);
+  --astro-code-token-link: var(--c-teal-light);
 
   /* Semantic tokens (re-mapped by .tone-* bands) */
   --bg: var(--c-ink);

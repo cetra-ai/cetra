@@ -1,69 +1,194 @@
 ---
+import CompareFaq from "../marketing/compare/CompareFaq.astro";
 import Button from "../marketing/components/Button.astro";
 import Card from "../marketing/components/Card.astro";
 import CopyCommand from "../marketing/components/CopyCommand.astro";
 import Section from "../marketing/components/Section.astro";
 import SectionHeading from "../marketing/components/SectionHeading.astro";
-import { SELF_HOSTED } from "../marketing/data/pricing.mjs";
+import { findResult, formatEntry, loadBenchmarks } from "../marketing/data/benchmarks.mjs";
+import { formatMoney, formatUnits, PLANS, SELF_HOSTED } from "../marketing/data/pricing.mjs";
+import ClosingCta from "../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../marketing/layouts/MarketingLayout.astro";
-import { CONTACT_EMAIL, INSTALL_COMMANDS } from "../marketing/site";
+import { breadcrumbSchema, faqPageSchema, webPageSchema } from "../marketing/lib/seo.mjs";
+import { INSTALL_COMMANDS, signupUrl } from "../marketing/site";
 
-const needs = [
+const benchmarks = loadBenchmarks();
+const ingestResult = findResult(benchmarks, "ingest-rate");
+const ingestRate = formatEntry(ingestResult.values.cetra, ingestResult.unit);
+const idleRam = formatEntry(findResult(benchmarks, "idle-memory").values.cetra, "MiB");
+const diskSize = formatEntry(findResult(benchmarks, "disk").values.cetra, "MiB");
+
+const freePlan = PLANS.find((p) => p.id === "free");
+const starterPlan = PLANS.find((p) => p.id === "starter");
+if (!freePlan || !starterPlan) throw new Error("self-hosting: missing free or starter plan");
+const freeUnits = formatUnits(freePlan.includedUnits);
+const starterMonthly = formatMoney(starterPlan.priceMonthly);
+
+const RIVAL_SERVICES = [
+  "Web UI container",
+  "Worker container",
+  "ClickHouse cluster",
+  "PostgreSQL",
+  "Redis / queue",
+  "MinIO / S3",
+  "Kafka / ZooKeeper",
+] as const;
+
+const NEEDS = [
+  { label: "Memory", value: "8 GiB default · 2–4 GiB small-machine mode" },
+  { label: "Disk", value: "Local SSD or NVMe for the single data folder" },
+  { label: "Object storage", value: "Optional S3-compatible bucket for storage & media" },
+  { label: "Ports", value: "8080 (UI & API) · 4317 (OTLP/gRPC) · 4318 (OTLP/HTTP)" },
+] as const;
+
+const CLOUD_POINTS = [
+  "EU (eu1) or US (us1) data residency with regional backups",
+  `${freeUnits} free spans & scores/month, with Starter from ${starterMonthly}/mo`,
+  "Unlimited seats on paid plans and hard monthly spend caps",
+  "Identical OTLP protocol and SQL schema: move to self-hosted anytime",
+] as const;
+
+const FAQS = [
   {
-    label: "Memory",
-    value: "8 GiB with the default settings; 2 to 4 GiB with the small-machine settings",
+    question: "Does the self-hosted binary phone home or require internet access?",
+    answerText:
+      "No. Traces and metadata stay strictly inside your infrastructure. Commercial self-hosted licence keys are cryptographically signed and verified offline with zero call-home, and the optional anonymous daily heartbeat can be disabled in configuration.",
   },
-  { label: "Disk", value: "A local SSD or NVMe for the data folder" },
-  { label: "Object storage", value: "Optional: keep Parquet files and media in S3" },
-  { label: "Ports", value: "8080 for the UI and API, 4317 and 4318 for OTLP" },
+  {
+    question: "What is included in the MIT core vs. a commercial self-hosted licence?",
+    answerText:
+      "The MIT core includes full OTLP ingestion, columnar storage, SQL analytics, online evaluation rules with USD caps, deterministic checks, LLM judges, issue clustering, annotation queues, versioned prompts, alerts and the read-only MCP server, with zero volume, seat or retention limits. A commercial licence adds SAML/OIDC SSO with verified domains, project-level roles, SCIM 2.0 provisioning, audit logs with SIEM streaming and email support within 2 business days.",
+  },
+  {
+    question: "Can we start on cetra Cloud and move to self-hosted later (or vice versa)?",
+    answerText:
+      "Yes. Both run the exact same Rust engine, OTLP endpoints and SQL schema. Switching between cetra Cloud and a self-hosted VPC binary only requires changing your OTEL_EXPORTER_OTLP_ENDPOINT and project API key.",
+  },
+] as const;
+
+const title = "Self-hosted LLM observability";
+const description =
+  "Self-host LLM observability in one MIT Rust binary: no ClickHouse or 7-container stack. Offline-verified Enterprise licences or EU/US Cloud.";
+const jsonLd = [
+  webPageSchema({ name: `${title} · cetra`, description, path: "/self-hosting/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Self-hosting", path: "/self-hosting/" },
+  ]),
+  faqPageSchema(FAQS),
 ];
 ---
 
 <MarketingLayout
-  title="Self-hosting"
-  description="Run cetra on one machine: one binary, Docker or Helm. What it needs, how to upgrade and back up, and what a licence adds."
+  title={title}
+  description={description}
   route="/self-hosting/"
+  ogImage="/og/self-hosting.png"
+  ogAlt="Self-host cetra: one Rust binary on one machine, Docker or Helm."
+  jsonLd={jsonLd}
 >
-  <Section tone="ink" labelledby="sh-hero-title">
-    <SectionHeading
-      level={1}
-      eyebrow="Self-hosting"
-      title="One binary on one machine."
-      id="sh-hero-title"
-      lede="cetra runs as a single process with one data folder. No database server, no queue, no cache to run next to it."
-    />
-    <div class="install">
-      <CopyCommand id="sh-install" commands={INSTALL_COMMANDS} note="Install guide" noteHref="/docs/self-hosting/deploy/" />
-    </div>
-  </Section>
+  <div class="hero-wrap">
+    <Section tone="ink" pad="md" labelledby="sh-hero-title">
+      <div class="hero-centered">
+        <p class="hero-badge">
+          <span class="hero-badge-dot" aria-hidden="true"></span>
+          Self-hosting · One MIT Rust binary
+        </p>
+        <h1 id="sh-hero-title" class="hero-title">
+          Self-host LLM observability.<br />
+          <span class="hero-accent">One binary. Zero container sprawl.</span>
+        </h1>
+        <p class="hero-lede">
+          Run OTLP ingestion, columnar storage, SQL, online judges, alerts and the UI in a single
+          process with one data folder: no ClickHouse, PostgreSQL, Redis or Kafka to operate.
+        </p>
+        <div class="actions hero-actions">
+          <Button href={signupUrl("self-hosting-hero")} size="lg" external>
+            Start free on Cloud
+          </Button>
+          <Button href="/contact/?topic=self-hosted-licence" size="lg" variant="secondary">
+            Enterprise VPC licence
+          </Button>
+          <Button href="/docs/self-hosting/deploy/" size="lg" variant="ghost">
+            Deploy docs →
+          </Button>
+        </div>
+        <ul class="hero-proof" role="list">
+          <li><strong>{idleRam}</strong> idle RAM</li>
+          <li><strong>{ingestRate}</strong> sustained ingest</li>
+          <li><strong>{diskSize}</strong> per 1M spans</li>
+          <li><strong>MIT</strong> core · offline Enterprise keys</li>
+        </ul>
 
-  <Section tone="raised" divider labelledby="sh-ways-title">
-    <SectionHeading title="Ways to run it" id="sh-ways-title" />
-    <div class="cards cards--four">
-      <Card title="Binary" href="/docs/self-hosting/deploy/">
-        <p>An install script for Linux and macOS on Apple silicon, or a tarball with checksums.</p>
-      </Card>
-      <Card title="Docker" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
-        <p>A multi-arch image that runs as a non-root user on a read-only file system.</p>
-      </Card>
-      <Card title="docker-compose" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
-        <p>One server, optionally with a local S3-compatible store.</p>
-      </Card>
-      <Card title="Kubernetes" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
-        <p>A Helm chart for clusters.</p>
-      </Card>
-    </div>
-  </Section>
+        <div class="hero-install">
+          <CopyCommand
+            id="sh-install"
+            commands={INSTALL_COMMANDS}
+            note="Full deploy guide"
+            noteHref="/docs/self-hosting/deploy/"
+          />
+        </div>
+      </div>
+    </Section>
+  </div>
 
-  <Section tone="ink" divider labelledby="sh-needs-title">
+  <Section tone="raised" pad="md" divider labelledby="sh-arch-title">
     <SectionHeading
-      title="What it needs"
-      id="sh-needs-title"
-      lede="From the resources guide. Budgets are configurable."
+      eyebrow="Architecture"
+      title="Replace a seven-container stack with one process."
+      id="sh-arch-title"
+      lede="Other open-source LLM observability tools ask you to size, secure and back up ClickHouse, PostgreSQL, Redis, workers and object storage before your first trace lands."
     />
-    <dl class="needs">
+
+    <div class="arch-grid">
+      <article class="arch-card arch-card--them">
+        <p class="arch-kicker">Typical open-source stack</p>
+        <h3>7–8 services to deploy, patch &amp; monitor</h3>
+        <ul class="service-tray" role="list">
+          {RIVAL_SERVICES.map((svc) => <li>{svc}</li>)}
+        </ul>
+        <ul class="arch-notes arch-notes--them">
+          <li>
+            <span aria-hidden="true">–</span>
+            <span>Separate RAM tuning, backups and upgrades across 3+ stateful datastores.</span>
+          </li>
+          <li>
+            <span aria-hidden="true">–</span>
+            <span>Queue lag and dropped spans under OTLP burst traffic.</span>
+          </li>
+        </ul>
+      </article>
+
+      <article class="arch-card arch-card--ours">
+        <p class="arch-kicker arch-kicker--ours">cetra</p>
+        <h3>1 Rust binary · 1 data folder</h3>
+        <div class="single-box">
+          <div class="single-box-node">
+            <strong>cetra</strong>
+            <span>OTLP · Storage · SQL · UI · MCP · Evals</span>
+          </div>
+          <span class="single-box-arrow" aria-hidden="true">→</span>
+          <div class="single-box-disk">
+            <code>./data/</code>
+            <span>(+ optional S3)</span>
+          </div>
+        </div>
+        <ul class="arch-notes arch-notes--ours">
+          <li>
+            <span aria-hidden="true">✓</span>
+            <span>{idleRam} idle RAM, {ingestRate} sustained ingest, {diskSize} per 1M spans.</span>
+          </li>
+          <li>
+            <span aria-hidden="true">✓</span>
+            <span>Automatic schema migrations on upgrade and live one-command backups.</span>
+          </li>
+        </ul>
+      </article>
+    </div>
+
+    <dl class="needs-strip">
       {
-        needs.map((need) => (
+        NEEDS.map((need) => (
           <div>
             <dt class="eyebrow">{need.label}</dt>
             <dd>{need.value}</dd>
@@ -71,53 +196,431 @@ const needs = [
         ))
       }
     </dl>
-    <div class="more">
-      <Button href="/docs/self-hosting/operate/#memory-budgets-and-host-sizing" variant="ghost">Sizing guide →</Button>
-    </div>
   </Section>
 
-  <Section tone="teal" divider labelledby="sh-day2-title">
-    <SectionHeading title="Day two" id="sh-day2-title" />
-    <div class="cards cards--three">
-      <Card title="Upgrades" href="/docs/self-hosting/operate/#upgrading">
-        <p>Replace the binary or the image. Database migrations run on start, and an upgrade never rewrites your Parquet files.</p>
-      </Card>
-      <Card title="Backups" href="/docs/self-hosting/operate/#backup-and-restore">
-        <p>Back up a running server with one command, keep the secret key with it, and rehearse the restore.</p>
-      </Card>
-      <Card title="Monitoring" href="/docs/self-hosting/operate/#health-checks-prometheus-and-self-monitoring">
-        <p>Health and readiness endpoints, and Prometheus metrics on a private port.</p>
-      </Card>
-    </div>
-  </Section>
-
-  <Section tone="ink" divider labelledby="sh-licence-title">
+  <Section tone="teal" pad="md" divider labelledby="sh-commercial-title">
     <SectionHeading
-      eyebrow="For companies"
-      title="Add a licence for your company."
-      id="sh-licence-title"
-      lede="The core is MIT and free. A licence key, checked offline with no call home, unlocks the enterprise features in the same binary, and comes with email support. Paste it in the admin settings: it applies at once, with no restart."
+      eyebrow="Enterprise VPC or Managed Cloud"
+      title="Two ways to run cetra in production."
+      id="sh-commercial-title"
+      lede="Keep everything inside your VPC with an offline-verified Enterprise licence, or skip servers and backups altogether on EU/US cetra Cloud."
     />
-    <ul class="points bullets">
-      {SELF_HOSTED.licence.features.map((feature) => <li>{feature}</li>)}
-      <li>{SELF_HOSTED.licence.support}</li>
-    </ul>
-    <div class="actions">
-      <Button href={`mailto:${CONTACT_EMAIL}`}>Talk to us</Button>
-      <Button href="/pricing/#self-hosted" variant="secondary">See pricing</Button>
+
+    <div class="commercial-grid">
+      <article class="comm-card comm-card--ours">
+        <span class="comm-pill comm-pill--ours">
+          Managed cetra Cloud · {starterMonthly}/mo Starter
+        </span>
+        <h3>Skip ops: start on cetra Cloud in 30s</h3>
+        <p>
+          Don't want to manage disks, TLS or upgrades? Run on our managed EU or US cells with hard
+          monthly spend caps and unlimited seats on paid plans, and switch to self-hosted anytime
+          with zero code changes.
+        </p>
+        <ul class="comm-list">
+          {
+            CLOUD_POINTS.map((point) => (
+              <li>
+                <span class="comm-check" aria-hidden="true">✓</span>
+                <span>{point}</span>
+              </li>
+            ))
+          }
+        </ul>
+        <div class="actions">
+          <Button href={signupUrl("self-hosting-cloud")} external>Start free on Cloud</Button>
+          <Button href="/pricing/" variant="ghost">See Cloud pricing →</Button>
+        </div>
+      </article>
+
+      <article class="comm-card comm-card--ent">
+        <span class="comm-pill">Enterprise self-hosted licence · Offline-verified</span>
+        <h3>Full VPC governance in the same binary</h3>
+        <p>
+          The MIT core is free forever with no volume, seat or retention limits. Paste a signed
+          licence key in admin settings (checked offline, zero call-home, no restart) to unlock
+          enterprise compliance controls:
+        </p>
+        <ul class="comm-list">
+          {
+            SELF_HOSTED.licence.features.map((feature) => (
+              <li>
+                <span class="comm-check" aria-hidden="true">✓</span>
+                <span>{feature}</span>
+              </li>
+            ))
+          }
+          <li>
+            <span class="comm-check" aria-hidden="true">✓</span>
+            <span>{SELF_HOSTED.licence.support}</span>
+          </li>
+        </ul>
+        <div class="actions">
+          <Button href="/contact/?topic=self-hosted-licence" variant="secondary">
+            Request Enterprise licence
+          </Button>
+          <Button href="/pricing/#self-hosted" variant="ghost">Compare tiers →</Button>
+        </div>
+      </article>
     </div>
   </Section>
+
+  <Section tone="ink" pad="md" divider labelledby="sh-ways-title">
+    <SectionHeading
+      eyebrow="Deploy & Day two"
+      title="Runs anywhere Linux or Apple silicon runs."
+      id="sh-ways-title"
+      lede="Start with a single binary on a VM or deploy on Kubernetes, with zero external datastore dependencies."
+    />
+
+    <div class="cards cards--four">
+      <Card title="Binary & tarball" href="/docs/self-hosting/deploy/">
+        <p>Install script for Linux and macOS on Apple silicon, or signed tarballs with SHA-256 checksums.</p>
+      </Card>
+      <Card title="Docker" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
+        <p>Multi-arch container image running as a non-root user on a read-only root filesystem.</p>
+      </Card>
+      <Card title="docker-compose" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
+        <p>Single service definition, optionally paired with an S3-compatible bucket for long-term storage.</p>
+      </Card>
+      <Card title="Kubernetes Helm" href="/docs/self-hosting/deploy/#choose-a-deployment-method">
+        <p>Production Helm chart with persistent volume, health probes and Prometheus scrape annotations.</p>
+      </Card>
+    </div>
+
+    <div class="cards cards--three day2">
+      <Card title="In-place upgrades" href="/docs/self-hosting/operate/#upgrading">
+        <p>Replace the binary or image and restart. Database migrations run automatically without rewriting stored data files.</p>
+      </Card>
+      <Card title="One-command live backups" href="/docs/self-hosting/operate/#backup-and-restore">
+        <p>Snapshot a running server cleanly with one command, keep the secret key alongside it and verify restores.</p>
+      </Card>
+      <Card title="Health & Prometheus" href="/docs/self-hosting/operate/#health-checks-prometheus-and-self-monitoring">
+        <p>Built-in <code>/healthz</code>, <code>/readyz</code> and Prometheus <code>/metrics</code> on a private port plus OTLP self-export.</p>
+      </Card>
+    </div>
+  </Section>
+
+  <CompareFaq
+    tone="raised"
+    id="sh-faq-title"
+    eyebrow="Questions"
+    title="Questions about self-hosting"
+    faqs={FAQS}
+  />
+
+  <ClosingCta ref="self-hosting-bottom" />
 </MarketingLayout>
 
 <style>
-  .install {
-    margin-top: var(--space-7);
-    max-width: 46rem;
+  .hero-wrap :global(.section) {
+    background:
+      radial-gradient(60% 55% at 50% 0%, rgb(45 212 191 / 0.12), transparent 70%),
+      var(--band-bg);
   }
+  .hero-centered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+  }
+  .hero-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.3rem 0.85rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+    background: color-mix(in srgb, var(--accent) 8%, var(--c-ink-2));
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    letter-spacing: 0.04em;
+    color: var(--accent);
+  }
+  .hero-badge-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--accent);
+    box-shadow: 0 0 8px var(--accent);
+  }
+  .hero-title {
+    margin-top: var(--space-4);
+    font-family: var(--font-display);
+    font-size: clamp(2.2rem, 1.35rem + 3.1vw, 3.85rem);
+    font-weight: 700;
+    line-height: 1.06;
+    letter-spacing: -0.035em;
+    max-width: 24ch;
+    color: var(--fg);
+  }
+  .hero-accent {
+    color: var(--accent);
+  }
+  .hero-lede {
+    margin-top: var(--space-4);
+    max-width: 60ch;
+    font-size: var(--text-lg);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .hero-actions {
+    margin-top: var(--space-6);
+    justify-content: center;
+  }
+  .hero-proof {
+    list-style: none;
+    margin: var(--space-5) 0 0;
+    padding: var(--space-4) 0 0;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--space-2) var(--space-6);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .hero-proof strong {
+    color: var(--fg);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .hero-install {
+    width: 100%;
+    max-width: 740px;
+    margin-top: var(--space-6);
+    text-align: left;
+  }
+
+  .arch-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    align-items: stretch;
+  }
+  .arch-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .arch-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 8%, var(--c-ink-0)),
+      var(--c-ink-0) 65%
+    );
+  }
+  .arch-kicker {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--fg-muted);
+  }
+  .arch-kicker--ours {
+    color: var(--accent);
+  }
+  .arch-card h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.2;
+  }
+  .service-tray {
+    list-style: none;
+    margin: 0;
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    border: 1px dashed var(--line-strong);
+    background: var(--c-ink);
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .service-tray li {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--fg-muted);
+    padding: 0.25rem 0.6rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line);
+    background: var(--c-ink-2);
+  }
+  .single-box {
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+    background: color-mix(in srgb, var(--accent) 7%, var(--c-ink));
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
+  .single-box-node {
+    display: flex;
+    flex-direction: column;
+    gap: 0.15rem;
+  }
+  .single-box-node strong {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    color: var(--accent);
+  }
+  .single-box-node span {
+    font-family: var(--font-mono);
+    font-size: 0.76rem;
+    color: var(--c-stone-300);
+  }
+  .single-box-arrow {
+    font-family: var(--font-mono);
+    color: var(--accent);
+    font-weight: 700;
+  }
+  .single-box-disk {
+    display: flex;
+    align-items: baseline;
+    gap: 0.4rem;
+    font-family: var(--font-mono);
+    font-size: 0.8rem;
+    color: var(--fg-muted);
+  }
+  .single-box-disk code {
+    color: var(--fg);
+    font-weight: 600;
+  }
+  .arch-notes {
+    list-style: none;
+    margin: auto 0 0;
+    padding: 0;
+    display: grid;
+    gap: 0.55rem;
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+  .arch-notes li {
+    display: grid;
+    grid-template-columns: 1.15rem minmax(0, 1fr);
+    gap: 0.45rem;
+  }
+  .arch-notes--them {
+    color: var(--fg-muted);
+  }
+  .arch-notes--ours {
+    color: var(--c-stone-300);
+  }
+  .arch-notes--ours li > span:first-child {
+    color: var(--accent);
+    font-weight: 700;
+  }
+
+  .needs-strip {
+    margin: var(--space-5) 0 0;
+    padding: var(--space-5);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .needs-strip dt {
+    margin: 0;
+  }
+  .needs-strip dd {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    color: var(--c-stone-300);
+  }
+
+  .commercial-grid {
+    margin-top: var(--space-6);
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-4);
+    align-items: stretch;
+  }
+  .comm-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line);
+    background: var(--c-ink-0);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-4);
+  }
+  .comm-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 48%, var(--line));
+    background: linear-gradient(
+      180deg,
+      color-mix(in srgb, var(--accent) 9%, var(--c-ink-0)),
+      var(--c-ink-0) 60%
+    );
+  }
+  .comm-pill {
+    align-self: flex-start;
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    font-weight: 600;
+    color: var(--fg-muted);
+    padding: 0.18rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid var(--line-strong);
+    background: var(--c-ink-2);
+  }
+  .comm-pill--ours {
+    color: var(--accent);
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+  }
+  .comm-card h3 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--text-xl);
+    line-height: 1.2;
+  }
+  .comm-card p {
+    margin: 0;
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--c-stone-300);
+  }
+  .comm-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 0.6rem;
+    font-size: var(--text-sm);
+    color: var(--c-stone-300);
+  }
+  .comm-list li {
+    display: grid;
+    grid-template-columns: 1.15rem minmax(0, 1fr);
+    gap: 0.45rem;
+    align-items: start;
+  }
+  .comm-check {
+    font-family: var(--font-mono);
+    font-weight: 700;
+    color: var(--accent);
+  }
+  .comm-card .actions {
+    margin-top: auto;
+    padding-top: var(--space-2);
+  }
+
   .cards {
     display: grid;
-    gap: var(--space-5);
-    margin-top: var(--space-7);
+    gap: var(--space-4);
+    margin-top: var(--space-6);
   }
   .cards--four {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -125,40 +628,24 @@ const needs = [
   .cards--three {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
-  .needs {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: var(--space-6) var(--space-7);
-    margin: var(--space-7) 0 0;
+  .day2 {
+    margin-top: var(--space-4);
   }
-  .needs dt {
-    margin: 0;
-  }
-  .needs dd {
-    margin: var(--space-2) 0 0;
-    font-size: var(--text-lg);
-  }
-  .more {
-    margin-top: var(--space-6);
-  }
-  .points {
-    margin: var(--space-6) 0 0;
-  }
-  .actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-top: var(--space-6);
-  }
+
   @media (max-width: 960px) {
+    .arch-grid,
+    .commercial-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .needs-strip,
     .cards--four {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }
   }
-  @media (max-width: 720px) {
+  @media (max-width: 640px) {
+    .needs-strip,
     .cards--four,
-    .cards--three,
-    .needs {
+    .cards--three {
       grid-template-columns: minmax(0, 1fr);
     }
   }

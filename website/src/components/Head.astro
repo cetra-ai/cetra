@@ -1,0 +1,87 @@
+---
+import { readFileSync } from "node:fs";
+import {
+  breadcrumbSchema,
+  docsBreadcrumbs,
+  integrationSeoTitle,
+  parseIntegrationGroups,
+  serializeJsonLd,
+  techArticleSchema,
+} from "../marketing/lib/seo.mjs";
+
+const integrationGroups = parseIntegrationGroups(
+  readFileSync("src/content/docs/docs/integrations/index.mdx", "utf8"),
+);
+
+const normalizedPath = Astro.url.pathname.endsWith("/")
+  ? Astro.url.pathname
+  : `${Astro.url.pathname}/`;
+const { head, entry } = Astro.locals.starlightRoute;
+const seoTitle = integrationSeoTitle(
+  normalizedPath,
+  entry.data.title,
+  integrationGroups.get(normalizedPath),
+);
+
+const transformedHead = seoTitle
+  ? head.map((item) => {
+      if (item.tag === "title") {
+        return { ...item, content: `${seoTitle} | cetra` };
+      }
+      if (item.tag === "meta" && item.attrs?.property === "og:title") {
+        return { ...item, attrs: { ...item.attrs, content: seoTitle } };
+      }
+      return item;
+    })
+  : head;
+
+const metaDesc = head.find((item) => item.tag === "meta" && item.attrs?.name === "description")
+  ?.attrs?.content;
+const resolvedDescription =
+  entry.data.description ?? (typeof metaDesc === "string" ? metaDesc : "");
+
+const hasOgImage = transformedHead.some(
+  (item) => item.tag === "meta" && item.attrs?.property === "og:image",
+);
+
+const docsJsonLd =
+  entry.id !== "404" && normalizedPath.startsWith("/docs/")
+    ? serializeJsonLd([
+        techArticleSchema({
+          headline: seoTitle ?? entry.data.title,
+          description: resolvedDescription,
+          path: normalizedPath,
+        }),
+        breadcrumbSchema(docsBreadcrumbs(normalizedPath, entry.data.title)),
+      ])
+    : null;
+const cfAnalyticsToken =
+  typeof import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN === "string"
+    ? import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN.trim()
+    : "";
+const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsToken }) : null;
+---
+
+{transformedHead.map(({ tag: Tag, attrs, content }) => (
+  <Tag {...attrs} set:html={content} />
+))}
+{!hasOgImage && (
+  <>
+    <meta property="og:image" content="https://cetra.sh/og/docs.png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="cetra documentation: open-source LLM observability and evaluation." />
+    <meta name="twitter:image" content="https://cetra.sh/og/docs.png" />
+  </>
+)}
+{docsJsonLd && <script type="application/ld+json" is:inline set:html={docsJsonLd} />}
+{
+  cfBeacon && (
+    <script
+      defer
+      is:inline
+      src="https://static.cloudflareinsights.com/beacon.min.js"
+      data-cf-beacon={cfBeacon}
+    />
+  )
+}

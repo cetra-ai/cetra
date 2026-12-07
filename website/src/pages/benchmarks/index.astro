@@ -22,8 +22,11 @@ import {
   MIN_HEADLINE_LEAD,
 } from "../../marketing/data/benchmarks.mjs";
 import { formatDate } from "../../marketing/data/compare.mjs";
+import ClosingCta from "../../marketing/home/ClosingCta.astro";
 import MarketingLayout from "../../marketing/layouts/MarketingLayout.astro";
 import { productColor } from "../../marketing/lib/bench-focus.mjs";
+import { breadcrumbSchema, webPageSchema } from "../../marketing/lib/seo.mjs";
+import { signupUrl } from "../../marketing/site";
 
 const b = loadBenchmarks();
 const featured = featuredProducts(b);
@@ -518,12 +521,22 @@ const pageDataJson = JSON.stringify({
 });
 
 const heroProfilesJson = JSON.stringify(HERO_PROFILES);
+const jsonLd = [
+  webPageSchema({ name: "Benchmarks · cetra", description: metaDescription, path: "/benchmarks/" }),
+  breadcrumbSchema([
+    { name: "Home", path: "/" },
+    { name: "Benchmarks", path: "/benchmarks/" },
+  ]),
+];
 ---
 
 <MarketingLayout
   title="Benchmarks"
   description={metaDescription}
   route="/benchmarks/"
+  ogImage="/og/benchmarks.png"
+  ogAlt={`cetra benchmarks: head-to-head against ${competitorCount} open-source LLM observability platforms.`}
+  jsonLd={jsonLd}
 >
   <div class="bench-page" data-bench-page>
     <Section tone="teal" pad="md" labelledby="bench-hero-title">
@@ -607,6 +620,23 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
       <div class="cards" data-bench-cards>
         {headline.map((r) => <BenchmarkCard result={r} products={featured} interactive={true} />)}
       </div>
+      {
+        b.whereOthersLead?.length > 0 && (
+          <div class="caveats" aria-labelledby="bench-caveats-title">
+            <h3 id="bench-caveats-title" class="caveats-title">
+              Where others lead &amp; caveats
+            </h3>
+            <ul class="caveat-grid" role="list">
+              {b.whereOthersLead.map((item) => (
+                <li class="caveat-card">
+                  <p class="caveat-head">{item.title}</p>
+                  <p class="caveat-detail muted">{item.detail}</p>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )
+      }
     </Section>
 
     <Section tone="raised" divider labelledby="visibility-sweep">
@@ -617,6 +647,16 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
         lede="Sustained load reveals where background queues fall behind."
       />
       <VisibilityCurve sweep={b.visibilitySweep} products={b.products} featuredIds={b.featuredProducts} />
+      <div class="mid-cta">
+        <div class="mid-cta-copy">
+          <p class="mid-cta-title">See these numbers on your own traces.</p>
+          <p class="muted">Start free on cetra Cloud or run the single binary on your machine.</p>
+        </div>
+        <div class="mid-cta-actions">
+          <Button href={signupUrl("benchmarks-mid")} external>Start free</Button>
+          <Button href="/self-hosting/" variant="secondary">Self-host in 60s</Button>
+        </div>
+      </div>
     </Section>
 
     {
@@ -641,7 +681,12 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
                 <p class="muted">
                   A candidate rate passes the 600-second hold only with 0 rejected spans or HTTP/transport errors, achieved throughput ≥ 95% of target, and the final trace visible within 60 s.
                 </p>
-                <div class="proof-table-wrap">
+                <div
+                  class="proof-table-wrap"
+                  tabindex="0"
+                  role="region"
+                  aria-label="600-second pass rules and failed next-rung probes"
+                >
                   <table class="fact-table">
                     <thead>
                       <tr>
@@ -670,7 +715,12 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
             <details class="proof-box">
               <summary class="proof-summary">Per-component disk breakdown on 1 million spans</summary>
               <div class="proof-body">
-                <div class="proof-table-wrap">
+                <div
+                  class="proof-table-wrap"
+                  tabindex="0"
+                  role="region"
+                  aria-label="Per-component disk breakdown on 1 million spans"
+                >
                   <table class="fact-table">
                     <thead>
                       <tr>
@@ -795,13 +845,22 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
       <div class="actions">
         <Button href={b.reproduce} variant="secondary" external>Browse tools/bench/platform on GitHub</Button>
       </div>
+
+      <p class="muted compare-links">
+        Detailed comparisons:{" "}
+        <a href="/compare/langfuse/">cetra vs Langfuse</a> ·{" "}
+        <a href="/compare/laminar/">cetra vs Laminar</a> ·{" "}
+        <a href="/compare/phoenix/">cetra vs Arize Phoenix</a> ·{" "}
+        <a href="/compare/">all 9 comparisons</a>
+      </p>
     </Section>
   </div>
+  <ClosingCta ref="benchmarks-bottom" />
 </MarketingLayout>
 
 <style>
   .bench-page :global([id]) {
-    scroll-margin-top: 4.5rem;
+    scroll-margin-top: 7.5rem;
   }
   .hero-top {
     display: flex;
@@ -887,8 +946,8 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
   /* Sticky Jump Bar */
   .jump-bar {
     position: sticky;
-    top: 0;
-    z-index: 25;
+    top: 64px;
+    z-index: 15;
     background: color-mix(in srgb, var(--c-ink-0) 90%, transparent);
     backdrop-filter: blur(10px);
     border-top: 1px solid var(--c-line);
@@ -970,6 +1029,44 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     transform: scaleX(1);
     transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
     transition-delay: var(--bar-delay, 0ms);
+  }
+  .caveats {
+    margin-top: var(--space-7);
+    padding-top: var(--space-6);
+    border-top: 1px solid var(--line);
+  }
+  .caveats-title {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    text-transform: uppercase;
+    letter-spacing: var(--tracking-label);
+    color: var(--fg-muted);
+    margin: 0;
+  }
+  .caveat-grid {
+    list-style: none;
+    margin: var(--space-4) 0 0;
+    padding: 0;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--space-4);
+  }
+  .caveat-card {
+    padding: var(--space-4) var(--space-5);
+    border-radius: var(--radius);
+    border: 1px solid var(--line);
+    background: var(--surface);
+  }
+  .caveat-head {
+    margin: 0;
+    font-size: var(--text-sm);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .caveat-detail {
+    margin: var(--space-2) 0 0;
+    font-size: var(--text-xs);
+    line-height: 1.55;
   }
 
   /* Competitor Focus spotlighting across tables */
@@ -1087,6 +1184,34 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     font-size: var(--text-xs);
     white-space: nowrap;
   }
+  .mid-cta {
+    margin-top: var(--space-6);
+    padding: var(--space-5) var(--space-6);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--space-4) var(--space-6);
+  }
+  .mid-cta-title {
+    font-family: var(--font-display);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    color: var(--fg);
+  }
+  .mid-cta-copy p + p {
+    margin-top: var(--space-1);
+    font-size: var(--text-sm);
+  }
+  .mid-cta-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--space-3);
+  }
   .repro-title {
     margin-top: var(--space-7);
     font-size: var(--text-lg);
@@ -1130,6 +1255,13 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
     flex-wrap: wrap;
     gap: var(--space-3);
     margin-top: var(--space-5);
+  }
+  .compare-links {
+    margin-top: var(--space-4);
+    font-size: var(--text-sm);
+  }
+  .compare-links a {
+    white-space: nowrap;
   }
   @media (max-width: 1120px) {
     .shock-grid {
@@ -1270,8 +1402,10 @@ const heroProfilesJson = JSON.stringify(HERO_PROFILES);
       );
       for (const el of animTargets) barObs.observe(el);
     }
+  }
 
-    // Active section highlight in sticky jump bar.
+  // Active section highlight in sticky jump bar (independent of reduced-motion preference).
+  if ("IntersectionObserver" in window) {
     const jumpLinks = Array.from(document.querySelectorAll<HTMLAnchorElement>("[data-jump-link]"));
     const sectionMap = new Map<Element, HTMLAnchorElement>();
     for (const link of jumpLinks) {

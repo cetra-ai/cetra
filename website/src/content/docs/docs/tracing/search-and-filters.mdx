@@ -7,14 +7,14 @@ import Screenshot from "../../../../components/Screenshot.astro";
 import { Aside } from "@astrojs/starlight/components";
 import tracesFilters from "../../../../assets/screenshots/traces-filters.png";
 
-**Traces**, **Spans**, **Sessions**, and **Users** share one filtering model. Use toolbar presets (**Errors**, **Slow**, **Expensive**, **Has score**, **Has issue**, or **LLM** on Spans), the collapsible **Filters** facet rail, click-to-filter, full-text search, or the Filter DSL — everything stays synced in the URL so you can copy the link to share an exact view.
+**Traces**, **Spans**, **Sessions**, and **Users** share one filtering model. Use toolbar presets (**Errors**, **Slow**, **Expensive**, **Has score**, **Has issue**, or **LLM** on Spans), the collapsible **Filters** facet rail, click-to-filter, full-text search, or the Filter DSL. Everything stays synced in the URL so you can copy the link to share an exact view.
 
 <Screenshot src={tracesFilters} label="Traces · Filters" alt="Traces list filtered to error traces, showing the expanded Filters facet rail on the left, active filter chip, stacked histogram, and matching rows." />
 
 ## Click-to-filter & full-text search
 
 - **Click-to-filter:** hover any filterable table cell (`Status`, `Name`, `Models`, `Session`, `User`, `Env`, `Tags`, etc.) or any row under **Attributes** inside a span and click `+` to filter by that exact value (right-click a table cell to **Exclude** or **Copy value**).
-- **Full-text search (`/`):** on **Traces** and **Spans**, performs a case-insensitive literal substring match across `input`, `output`, `name`, and `system_instructions` (on Traces, matches if *any* span matches). Wildcard characters (`%`, `_`, `\`) are escaped automatically — use `ILIKE` in the Filter DSL when you want wildcards.
+- **Full-text search (`/`):** on **Traces** and **Spans**, performs a case-insensitive literal substring match across `input`, `output`, `name`, and `system_instructions` (on Traces, matches if *any* span matches). Wildcard characters (`%`, `_`, `\`) are escaped automatically; use `ILIKE` in the Filter DSL when you want wildcards.
 
 ## Filter DSL
 
@@ -60,6 +60,6 @@ Save any recurring filter, search, sort, time range, and column layout from the 
 
 ## Next steps
 
-- [SQL analytics](/docs/tracing/sql-analytics/) — joins, percentiles, window functions, and CSV/Parquet exports.
-- [Dashboards](/docs/tracing/dashboards/) — pin filters onto recurring time-series and KPI widgets.
-- [Filter language reference](/docs/reference/filter-language/) — full operator and column list.
+- [SQL analytics](/docs/tracing/sql-analytics/): joins, percentiles, window functions, and CSV/Parquet exports.
+- [Dashboards](/docs/tracing/dashboards/): pin filters onto recurring time-series and KPI widgets.
+- [Filter language reference](/docs/reference/filter-language/): full operator and column list.

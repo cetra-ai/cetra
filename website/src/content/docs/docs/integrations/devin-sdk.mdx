@@ -48,9 +48,9 @@ Each session turn appears as an `agent` span, each model request as an `llm` spa
 
 - Cloud sessions do not emit token usage updates, so their traces include turn and tool spans without model spans.
 - Pass `tracing: false` on a session to disable tracing for that session (the SDK has no separate content-redaction flag).
-- No Langfuse span processor is needed — the standard OTLP exporter above is enough.
+- No Langfuse span processor is needed; the standard OTLP exporter above is enough.
 
 ## Next
 
-- [Inspecting traces](/docs/tracing/inspecting-traces/) — explore trace trees, timelines, and transcripts.
-- [API keys](/docs/platform/organizations-and-access/) — create an `ingest` project key.
+- [Inspecting traces](/docs/tracing/inspecting-traces/): explore trace trees, timelines, and transcripts.
+- [API keys](/docs/platform/organizations-and-access/): create an `ingest` project key.

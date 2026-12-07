@@ -135,6 +135,14 @@ if (rejectedFeatured.length === 1) {
     Results as of {formatDate(b.date)} · {b.machine} · full setup and scripts on the{" "}
     <a href="/benchmarks/">benchmarks page</a>
   </p>
+
+  <p class="muted compare-links">
+    Detailed comparisons:{" "}
+    <a href="/compare/langfuse/">cetra vs Langfuse</a> ·{" "}
+    <a href="/compare/laminar/">cetra vs Laminar</a> ·{" "}
+    <a href="/compare/phoenix/">cetra vs Phoenix</a> ·{" "}
+    <a href="/compare/">all 9 competitors →</a>
+  </p>
 </Section>
 
 <style>
@@ -320,6 +328,13 @@ if (rejectedFeatured.length === 1) {
   .run {
     margin-top: var(--space-5);
     font-size: var(--text-sm);
+  }
+  .compare-links {
+    margin-top: var(--space-2);
+    font-size: var(--text-sm);
+  }
+  .compare-links a {
+    white-space: nowrap;
   }
   @media (max-width: 1020px) {
     .cards {

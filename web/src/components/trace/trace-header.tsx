@@ -12,14 +12,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type ReactNode, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useRef, useState } from "react";
 import { $api } from "@/api/client";
 import { problemMessage } from "@/api/problem";
 import { traceDetailQuery } from "@/api/queries";
 import type { Schema } from "@/api/types";
 import { QueuesChip } from "@/components/annotation-queues/queues-chip";
 import { forgetTrace } from "@/components/command/recent-traces";
-import { ConfirmDialog } from "@/components/confirm-dialog";
 import { CopyButton } from "@/components/copy-button";
 import { DisabledReason } from "@/components/disabled-reason";
 import { IdText } from "@/components/id-text";
@@ -40,6 +39,10 @@ import { type ListReturn, useBackState, useOnSessionPage } from "@/lib/list-retu
 import { atLeast } from "@/lib/roles";
 import type { TraceMode } from "@/lib/search/traces";
 import type { StreamStatus } from "@/lib/sse";
+
+const LazyConfirmDialog = lazy(async () => ({
+  default: (await import("@/components/confirm-dialog")).ConfirmDialog,
+}));
 
 const LIVE_DOT: Record<StreamStatus, string> = {
   connecting: "bg-muted-foreground",
@@ -312,19 +315,25 @@ export function TraceHeader({
           {full ? <QueuesChip traceId={trace.trace_id} /> : null}
         </div>
       </section>
-      <ConfirmDialog
-        open={confirmOpen}
-        onOpenChange={setConfirmOpen}
-        title="Delete this trace?"
-        description="Its spans, scores and evaluation traces are hidden within seconds and removed within 24 hours; stored copies are purged after the storage grace period. This cannot be undone."
-        confirmLabel="Delete trace"
-        destructive
-        pending={deletion.isPending}
-        error={
-          deletion.error ? problemMessage(deletion.error, "Could not delete the trace.") : undefined
-        }
-        onConfirm={deleteTrace}
-      />
+      {full && confirmOpen ? (
+        <Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={confirmOpen}
+            onOpenChange={setConfirmOpen}
+            title="Delete this trace?"
+            description="Its spans, scores and evaluation traces are hidden within seconds and removed within 24 hours; stored copies are purged after the storage grace period. This cannot be undone."
+            confirmLabel="Delete trace"
+            destructive
+            pending={deletion.isPending}
+            error={
+              deletion.error
+                ? problemMessage(deletion.error, "Could not delete the trace.")
+                : undefined
+            }
+            onConfirm={deleteTrace}
+          />
+        </Suspense>
+      ) : null}
     </TooltipProvider>
   );
 }
@@ -403,7 +412,7 @@ function traceHref(
   const query = params.toString();
   return new URL(
     `/${encodeURIComponent(org)}/${encodeURIComponent(project)}/traces/${encodeURIComponent(traceId)}${query ? `?${query}` : ""}`,
-    window.location.origin,
+    typeof window !== "undefined" ? window.location.origin : "https://cetra.sh",
   ).href;
 }
 

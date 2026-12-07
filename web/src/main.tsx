@@ -34,6 +34,8 @@ async function main(): Promise<void> {
     import.meta.env.MODE === "demo" || (import.meta.env.DEV && import.meta.env.MODE !== "server");
   const embed = isMockBuild && isEmbedMode();
 
+  let installEmbedBridgeFn: ((router: ReturnType<typeof createAppRouter>) => void) | undefined;
+
   // The dev server mocks the API unless it proxies a real server; the `demo` build (D-C-22) always
   // does. Both conditions are constants at build time, so the production build has no mocks.
   if (
@@ -41,8 +43,20 @@ async function main(): Promise<void> {
     (import.meta.env.DEV && import.meta.env.MODE !== "server")
   ) {
     if (embed) {
-      const { installEmbedFetch } = await import("./mocks/embed-fetch");
+      document.documentElement.dataset.embed = "true";
+      const current = new URL(window.location.href);
+      const to = current.searchParams.get("to");
+      if (to?.startsWith("/") && !to.startsWith("//")) {
+        const target = new URL(to, window.location.origin);
+        target.searchParams.set("embed", "1");
+        window.history.replaceState(null, "", `${target.pathname}${target.search}${target.hash}`);
+      }
+      const [{ installEmbedFetch }, { installEmbedBridge }] = await Promise.all([
+        import("./mocks/embed-fetch"),
+        import("./lib/embed-bridge"),
+      ]);
       installEmbedFetch();
+      installEmbedBridgeFn = installEmbedBridge;
     } else {
       const { isCommonAssetRequest } = await import("msw");
       const { HttpNetworkFrame } = await import("msw/experimental");
@@ -103,13 +117,8 @@ async function main(): Promise<void> {
 
   const queryClient = createAppQueryClient();
   const router = createAppRouter({ queryClient });
-  if (
-    (import.meta.env.MODE === "demo" ||
-      (import.meta.env.DEV && import.meta.env.MODE !== "server")) &&
-    embed
-  ) {
-    const { installEmbedBridge } = await import("./lib/embed-bridge");
-    installEmbedBridge(router);
+  if (installEmbedBridgeFn) {
+    installEmbedBridgeFn(router);
   } else {
     void installAnalytics(router, queryClient);
   }

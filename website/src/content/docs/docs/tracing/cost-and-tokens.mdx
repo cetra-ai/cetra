@@ -49,7 +49,7 @@ withLlmSpan("chat", { provider: "openai", model: "gpt-4o-mini" }, (span) => {
   </TabItem>
 </Tabs>
 
-Sending raw OpenTelemetry? Set `gen_ai.request.model` (or `gen_ai.response.model`), `gen_ai.usage.input_tokens`, and `gen_ai.usage.output_tokens` — or `cetra.cost.total` to report cost directly. See the [attributes reference](/docs/reference/attributes/) for all accepted keys.
+Sending raw OpenTelemetry? Set `gen_ai.request.model` (or `gen_ai.response.model`), `gen_ai.usage.input_tokens`, and `gen_ai.usage.output_tokens`, or set `cetra.cost.total` to report cost directly. See the [attributes reference](/docs/reference/attributes/) for all accepted keys.
 
 ## Custom model prices
 
@@ -59,8 +59,8 @@ Add custom prices for negotiated enterprise rates, fine-tuned models, self-hoste
 
 Configure overrides in the UI or via the [REST API](/docs/reference/api/overview/) at two scopes:
 
-- **Organization** (**Org Settings → Models**) — applies to every project in the organization.
-- **Project** (**Project Settings → Models**) — overrides organization and built-in prices for one project.
+- **Organization** (**Org Settings → Models**): applies to every project in the organization.
+- **Project** (**Project Settings → Models**): overrides organization and built-in prices for one project.
 
 Each price row defines:
 
@@ -79,7 +79,7 @@ Use **Which price applies?** at the bottom of **Settings → Models** to test an
 
 A span shows `—` (`cost_source = "none"`, never `$0`) when no cost could be resolved. Common causes:
 
-- **Missing model or token counts:** check the span header — only `llm` and `embedding` spans with a model and token counts are priced.
+- **Missing model or token counts:** check the span header. Only `llm` and `embedding` spans with a model and token counts are priced.
 - **Exact model name mismatch:** built-in rows match exact model IDs (including dated snapshots); add a custom price or regex for fine-tunes and new snapshots.
 - **Self-hosted or custom provider:** a span naming a provider like `vllm` will not inherit OpenAI's public rates unless you add a matching custom price.
 
@@ -93,6 +93,6 @@ A span shows `—` (`cost_source = "none"`, never `$0`) when no cost could be re
 
 ## Next steps
 
-- [Dashboards](/docs/tracing/dashboards/) — monitor spend by model, user, and environment.
-- [SQL analytics](/docs/tracing/sql-analytics/) — run custom cost breakdowns and cache hit-rate queries.
-- [Metadata, tags & releases](/docs/tracing/metadata-tags-releases/) — attribute spend to customers or features.
+- [Dashboards](/docs/tracing/dashboards/): monitor spend by model, user, and environment.
+- [SQL analytics](/docs/tracing/sql-analytics/): run custom cost breakdowns and cache hit-rate queries.
+- [Metadata, tags & releases](/docs/tracing/metadata-tags-releases/): attribute spend to customers or features.

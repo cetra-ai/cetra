@@ -1,0 +1,291 @@
+---
+import type { loadProduct } from "../data/compare.mjs";
+import type { CompetitorEditorial } from "../data/compare-editorial.mjs";
+
+type Product = ReturnType<typeof loadProduct>;
+
+interface Props {
+  them: Product;
+  architecture: CompetitorEditorial["architecture"];
+}
+
+const { them, architecture } = Astro.props;
+const CETRA_MODULES = ["OTLP", "Storage", "SQL", "UI", "MCP", "Evals"] as const;
+---
+
+<div class="arch-grid">
+  <article class="arch-card arch-card--ours">
+    <div class="arch-head">
+      <div>
+        <h3>cetra</h3>
+        <p class="arch-sub">1 binary, 1 folder</p>
+      </div>
+      <span class="arch-badge">1 process</span>
+    </div>
+
+    <div class="topo-tray topo-tray--ours" aria-label="cetra single-binary architecture">
+      <div class="single-box">
+        <span class="single-box-name">cetra</span>
+        <span class="single-box-modules">{CETRA_MODULES.join(" · ")}</span>
+      </div>
+      <span class="topo-arrow" aria-hidden="true">→</span>
+      <span class="topo-folder">./data/</span>
+    </div>
+
+    <ul class="arch-list arch-list--ours">
+      {
+        architecture.cetraPoints.map((point) => (
+          <li>
+            <span class="list-mark list-mark--ours" aria-hidden="true">✓</span>
+            <span>{point}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </article>
+
+  <article class="arch-card">
+    <div class="arch-head">
+      <div>
+        <h3>{them.name}</h3>
+        <p class="arch-sub muted">{them.facts.selfHostStack.short}</p>
+      </div>
+      <span class="arch-badge arch-badge--muted">
+        {them.stack.length > 0 ? `${them.stack.length} services` : "Hosted"}
+      </span>
+    </div>
+
+    <div class="topo-tray topo-tray--them">
+      {
+        them.stack.length > 0 ? (
+          <ul class="chips" role="list" aria-label={`${them.name} services`}>
+            {them.stack.map((service) => (
+              <li class="chip">{service}</li>
+            ))}
+          </ul>
+        ) : (
+          <span class="chip">Vendor-hosted control plane</span>
+        )
+      }
+    </div>
+
+    <ul class="arch-list arch-list--them">
+      {
+        architecture.themPoints.map((point) => (
+          <li>
+            <span class="list-mark list-mark--them" aria-hidden="true">–</span>
+            <span>{point}</span>
+          </li>
+        ))
+      }
+    </ul>
+  </article>
+</div>
+
+<div class="day2-box">
+  <div class="day2-head">
+    <p class="eyebrow">Day-2 operations</p>
+    <p class="day2-sub">Upgrades, backups &amp; load</p>
+  </div>
+  <p class="day2-copy">{architecture.day2Ops}</p>
+</div>
+
+<style>
+  .arch-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--space-5);
+    margin-top: var(--space-7);
+  }
+  .arch-card {
+    padding: var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-panel);
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-5);
+  }
+  .arch-card--ours {
+    border-color: color-mix(in srgb, var(--accent) 42%, var(--line-strong));
+    background:
+      radial-gradient(65% 85% at 0% 0%, rgb(45 212 191 / 0.08), transparent 65%),
+      var(--surface);
+    box-shadow:
+      inset 0 2px 0 var(--accent),
+      var(--shadow-panel);
+  }
+  .arch-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: var(--space-3);
+  }
+  .arch-head h3 {
+    font-size: var(--text-xl);
+  }
+  .arch-sub {
+    margin-top: var(--space-1);
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--accent);
+  }
+  .arch-sub.muted {
+    color: var(--fg-muted);
+  }
+  .arch-badge {
+    flex-shrink: 0;
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 600;
+    padding: 0.2rem 0.65rem;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--line));
+    background: color-mix(in srgb, var(--accent) 12%, transparent);
+    color: var(--accent);
+  }
+  .arch-badge--muted {
+    border-color: var(--line-strong);
+    background: var(--surface-2);
+    color: var(--fg-muted);
+  }
+  .topo-tray {
+    min-height: 6.25rem;
+    padding: var(--space-4);
+    border-radius: var(--radius);
+    background: var(--c-ink);
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .topo-tray--ours {
+    border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  }
+  .topo-tray--them {
+    border: 1px dashed var(--line-strong);
+  }
+  .single-box {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.55rem;
+    padding: 0.55rem 0.85rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid color-mix(in srgb, var(--accent) 65%, var(--line));
+    background: color-mix(in srgb, var(--accent) 11%, transparent);
+  }
+  .single-box-name {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    font-weight: 700;
+    color: var(--accent);
+  }
+  .single-box-modules {
+    font-family: var(--font-mono);
+    font-size: 0.72rem;
+    color: var(--c-stone-300);
+  }
+  .topo-arrow {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg-muted);
+  }
+  .topo-folder {
+    font-family: var(--font-mono);
+    font-size: var(--text-xs);
+    color: var(--fg);
+    padding: 0.45rem 0.7rem;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--line-strong);
+    background: var(--surface-2);
+  }
+  .chips {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .chip {
+    padding: 0.25rem 0.65rem;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 0.75rem;
+    color: var(--fg-muted);
+    background: var(--surface-2);
+  }
+  .arch-list {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+  }
+  .arch-list li {
+    display: flex;
+    align-items: baseline;
+    gap: 0.6rem;
+  }
+  .arch-list--ours {
+    color: var(--fg);
+  }
+  .arch-list--them {
+    color: var(--fg-muted);
+  }
+  .list-mark {
+    flex-shrink: 0;
+    width: 1em;
+    text-align: center;
+    font-weight: 700;
+  }
+  .list-mark--ours {
+    color: var(--accent);
+  }
+  .list-mark--them {
+    color: var(--c-stone-600);
+  }
+  .day2-box {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: var(--space-6);
+    align-items: baseline;
+    margin-top: var(--space-5);
+    padding: var(--space-5) var(--space-6);
+    border-radius: var(--radius-lg);
+    border: 1px solid var(--line-strong);
+    background: var(--surface);
+    box-shadow: var(--shadow-panel);
+  }
+  .day2-sub {
+    margin-top: var(--space-1);
+    font-size: var(--text-sm);
+    color: var(--fg-muted);
+  }
+  .day2-copy {
+    margin: 0;
+    max-width: 78ch;
+    font-size: var(--text-sm);
+    line-height: 1.65;
+    color: var(--c-stone-300);
+  }
+  @media (max-width: 860px) {
+    .arch-grid {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .topo-tray {
+      min-height: 0;
+    }
+    .day2-box {
+      grid-template-columns: minmax(0, 1fr);
+      gap: var(--space-3);
+      padding: var(--space-5);
+    }
+  }
+</style>

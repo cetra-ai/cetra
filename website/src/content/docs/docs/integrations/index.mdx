@@ -273,14 +273,24 @@ Use this page to find how to connect your framework, provider or instrumentation
 
 | Integration | Python | TypeScript | How |
 |---|---|---|---|
+| [From Arize Phoenix](/docs/integrations/from-phoenix/) | ✓ | ✓ | point OpenInference's OTLP exporter at cetra |
+| [From Braintrust](/docs/integrations/from-braintrust/) | ✓ | ✓ | redirect OTLP export or swap in the cetra SDK |
+| [From Helicone](/docs/integrations/from-helicone/) | ✓ | ✓ | drop the proxy for the cetra SDK or redirect OpenLLMetry |
 | [From Laminar](/docs/integrations/from-laminar/) | ✓ | — | keep the Laminar SDK, export its spans to cetra |
 | [From Langfuse](/docs/integrations/from-langfuse/) | ✓ | — | keep the Langfuse SDK, export its spans to cetra |
+| [From LangSmith](/docs/integrations/from-langsmith/) | ✓ | ✓ | swap in the cetra SDK or redirect OpenTelemetry export |
+| [From Opik](/docs/integrations/from-opik/) | ✓ | ✓ | redirect OTLP export or swap in the cetra SDK |
 
 <CardGrid>
+  <LinkCard title="From Arize Phoenix" description="Keep OpenInference and point its OTLP exporter at cetra." href="/docs/integrations/from-phoenix/" />
+  <LinkCard title="From Braintrust" description="Redirect OTLP export or replace wrap_openai with the cetra SDK." href="/docs/integrations/from-braintrust/" />
+  <LinkCard title="From Helicone" description="Drop the inline proxy for the cetra SDK or redirect OpenLLMetry." href="/docs/integrations/from-helicone/" />
   <LinkCard title="From Laminar" description="Keep the Laminar SDK and send its spans to cetra." href="/docs/integrations/from-laminar/" />
   <LinkCard title="From Langfuse" description="Keep the Langfuse SDK and send its spans to cetra." href="/docs/integrations/from-langfuse/" />
+  <LinkCard title="From LangSmith" description="Move LangChain and LangGraph traces via the cetra SDK or OTLP." href="/docs/integrations/from-langsmith/" />
+  <LinkCard title="From Opik" description="Redirect OTLP export or replace track_openai with the cetra SDK." href="/docs/integrations/from-opik/" />
 </CardGrid>
 
-A ✓ for TypeScript means a helper in `@cetra-ai/sdk` or native OpenTelemetry support. A — means no SDK helper exists for that language: you can still use the library's own OpenTelemetry instrumentation with [Instrument your app](/docs/get-started/instrument/#sending-plain-opentelemetry). A dash in both language columns means the page is for another language, named in the How column (Java, Kotlin, .NET, Go, Ruby, Rust).
+A ✓ for TypeScript means a helper in `@cetra-ai/sdk` or native OpenTelemetry support. A dash means no SDK helper exists for that language: you can still use the library's own OpenTelemetry instrumentation with [Instrument your app](/docs/get-started/instrument/#sending-plain-opentelemetry). A dash in both language columns means the page is for another language, named in the How column (Java, Kotlin, .NET, Go, Ruby, Rust).
 
 Anything else that speaks OpenTelemetry works through [Instrument your app](/docs/get-started/instrument/#sending-plain-opentelemetry).

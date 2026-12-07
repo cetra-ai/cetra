@@ -16,13 +16,13 @@ Most LLM applications combine two layers of tracing: **auto-instrumentation** fo
 | **`cetra.llm_span` / `withLlmSpan()`** | Calling a custom, internal, or uninstrumented model endpoint. | Structured chat messages, system instructions, parameters, token usage, TTFT, and optional cost (`kind="llm"`). |
 | **Plain OpenTelemetry** | Your app already has an OTel setup, or runs in Go, Java, Rust, .NET, or Ruby. | Standard OTLP spans normalized automatically from `gen_ai.*`, OpenInference, and other conventions. |
 
-You can freely mix all of these in the same request — spans created while another span is active automatically become its children.
+You can freely mix all of these in the same request. Spans created while another span is active automatically become its children.
 
 ## Auto-instrumentation
 
-Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use — every call through those libraries is then traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically.
+Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use so every call through those libraries is traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically.
 
-For most apps, this is all you need — the sections below are optional when you want custom spans or are not using a cetra SDK. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
+For most apps, this is all you need. The sections below are optional when you want custom spans or are not using a cetra SDK. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
 
 **Python**
 
@@ -168,20 +168,20 @@ withLlmSpan(
 await flush();
 ```
 
-Notice that `withSpan` / `cetra.span` never auto-captures the block's return value — call `set_output` / `setOutput` explicitly when you want output recorded.
+Notice that `withSpan` / `cetra.span` never auto-captures the block's return value; call `set_output` / `setOutput` explicitly when you want output recorded.
 
 ## Async, streaming, and error handling
 
 Both SDKs handle modern async and streaming code out of the box, with a few details worth knowing:
 
 - **Async functions & promises:** `@cetra.observe` supports `async def`, and `observe()` / `withSpan()` / `withLlmSpan()` await returned Promises before ending the span. Active span and `context` / `withContext` state propagates automatically across `asyncio` tasks (Python `contextvars`) and `async`/`await` chains (Node `AsyncLocalStorage`).
-- **Generators & streaming:** When you decorate a generator or async generator (`yield` / `function*` / `async function*`), the span starts on the first `next()` call and stays open until iteration finishes. If every yielded item is a string, cetra joins them into one output string; otherwise it records the list of items (override this with `reduce_output` / `reduceOutput`). Closing a stream early (`close()` or `break`) ends the span with status `OK` and the chunks yielded so far — it is not treated as an error.
+- **Generators & streaming:** When you decorate a generator or async generator (`yield` / `function*` / `async function*`), the span starts on the first `next()` call and stays open until iteration finishes. If every yielded item is a string, cetra joins them into one output string; otherwise it records the list of items (override this with `reduce_output` / `reduceOutput`). Closing a stream early (`close()` or `break`) ends the span with status `OK` and the chunks yielded so far, and is not treated as an error.
 - **Exceptions:** Any uncaught `Exception` (Python) or thrown error (TypeScript) attaches an `exception` span event with type, message, and stack trace, sets the span status to `error`, and re-raises unchanged. Python `BaseException` exits like `KeyboardInterrupt` or `asyncio.CancelledError` end the span without marking it as an application error.
 - **Short-lived processes:** Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before exiting scripts, cron jobs, or serverless functions.
 
 ## Sending plain OpenTelemetry
 
-If your service is written in Go, Java, Rust, .NET, or already exports through an OpenTelemetry Collector, send OTLP directly to cetra — no cetra SDK needed.
+If your service is written in Go, Java, Rust, .NET, or already exports through an OpenTelemetry Collector, send OTLP directly to cetra without a cetra SDK.
 
 | Protocol | Endpoint | Authentication |
 |---|---|---|
@@ -190,7 +190,7 @@ If your service is written in Go, Java, Rust, .NET, or already exports through a
 
 cetra stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads). See the [OTLP reference](https://cetra.sh/docs/reference/otlp/) for accepted encodings and request limits.
 
-To make raw OpenTelemetry spans render as rich LLM calls (chat bubbles, tokens, and computed cost), set the standard `gen_ai.*` attributes — including `gen_ai.input.messages` and `gen_ai.output.messages`:
+To make raw OpenTelemetry spans render as rich LLM calls (chat bubbles, tokens, and computed cost), set the standard `gen_ai.*` attributes, including `gen_ai.input.messages` and `gen_ai.output.messages`:
 
 **Python**
 

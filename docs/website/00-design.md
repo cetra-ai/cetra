@@ -22,8 +22,8 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 5. **Be cheap to keep right.** Static, in the main repo, deployed with the docs, checked in CI.
 
 **Non-goals**
-- A blog, newsletter, changelog page or customer stories. The docs already have a changelog (track W). Stories come after the first customers.
-- Sign-up, login or any form on cetra.sh. Those live on the cloud. The site only links to them.
+- A newsletter, comments, changelog page on marketing, or customer stories. *(Amended 2026-12-05 by `docs/website/01-seo-growth-design.md`, `D-W-34`: the engineering `/blog/` and `/rss.xml` supersede the initial no-blog non-goal; newsletters, comments, and customer stories remain non-goals. The docs already have a changelog.)*
+- Sign-up or login on cetra.sh — those still live on `app.cetra.sh`. *(Amended 2026-12-05 by `docs/website/01-seo-growth-design.md`, `D-W-33`: `/contact/` + `POST /api/contact` supersedes the initial no-forms non-goal for general contact, sales, and security inquiries.)*
 - Localisation: English only.
 - A public demo instance, and since §9.11 any link to a standalone demo. The previews embed the web demo on sample data (D-C-22); the real demo is the in-app Demo org (D-C-35), after sign-up.
 - Building the benchmark itself. The site shows its results once they exist (§8, §10 M6).
@@ -45,6 +45,7 @@ The comparison with screenshots is in the Artifact https://claude.ai/artifact/G8
 | Licence and plans | Open core, MIT core plus `ee/` under ELv2. Plans Free / Starter $30 / Pro $150 / Teams add-on $300 / Enterprise. Units = spans + scores | D172–D178 |
 | Audiences | Developers are the way in; companies pay | User 2026-11-13, `positioning.md` §5 |
 | Product scope sold | **The whole MVP**, including what main added on 2026-11-20/21: prompts and playground (D191), annotation queues (D192), the in-app assistant (D193), issue clustering (D194), coding-agent tracing (D195), `cetra-cli` and the docs MCP (track AO). The site sells hard, and never past what the docs state | User 2026-11-22 (§9.7) |
+| SEO & growth extensions | Clean-slate comparisons (`/compare/` + 9 pages), `/blog/` + `/rss.xml`, `/contact/` + Worker `POST /api/contact`, 4 solution pages (`/coding-agents/`, `/opentelemetry/`, `/llm-evaluation/`, `/mcp-server/`), and a 6-link top-nav cap | `docs/website/01-seo-growth-design.md` (`D-W-31`–`D-W-36`) |
 
 ## 3. Architecture
 
@@ -64,6 +65,7 @@ website/                          (one Astro project, one Cloudflare Pages proje
 ```
 
 **Parts and contracts**
+*(For the SEO & growth extensions — clean-slate comparisons `/compare/` + 9 pages, `/blog/` + `/rss.xml`, `/contact/` + Worker `POST /api/contact`, 4 solution pages `/coding-agents/`, `/opentelemetry/`, `/llm-evaluation/`, `/mcp-server/`, and the 6-link top-nav cap — see `docs/website/01-seo-growth-design.md` §2 and `D-W-31`–`D-W-36`.)*
 - **Marketing layout:** its own header, footer and styles, separate from Starlight. The header links to the docs, the docs header links back to cetra.sh. Starlight's styles never load on marketing pages, and marketing styles never leak into the docs.
 - **Design tokens:** one CSS file of custom properties (colours, type scale, spacing, radii) used by every marketing component. The docs keep their own `custom.css`, aligned on the same brand colours.
 - **Content as data:** typed data files (Astro content collections or TypeScript modules with types) hold everything that repeats or must stay true:
@@ -118,11 +120,11 @@ website/                          (one Astro project, one Cloudflare Pages proje
 | Self-hosting | `/self-hosting/` | "One binary": install paths (binary, Docker, Compose, Helm), what one machine handles, upgrades, backups, the licence key for companies. Links to the docs for the how-to | Langfuse's self-host page, inverted: one box |
 | Security | `/security/` | For buyers: data flow, where data lives (self-host / cloud region), no telemetry, GDPR deletion and retention (D181 wording), auth (OIDC, SSO), audit log, compliance status. Only true, current statements | Tailscale, Langfuse |
 | Integrations | `/integrations/` | Since 2026-11-27 (the user): a hero with the setup code (Python, TypeScript, any OTLP exporter), then one searchable directory: search, group chips, language chips (Python, TypeScript, JVM, .NET) and small tiles with a lettered square, the name and language chips, each linking to its docs page; under a language filter, the integrations used from any language (coding agents, gateways) show in a "Works with any language" strip; what each is tested against is in the tile's tooltip | docs integration matrix |
-| Compare | `/compare/` + `/compare/<x>/` | **Off since 2026-11-26 (the user):** the pages are not built (`src/pages/_compare/`), the nav and footer links drop out with the route, and the homepage section 10 and the stack caption link are removed. One page per competitor: Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar, MLflow. Since 2026-11-26 (the user) a page leads with three areas where cetra is ahead (the first often the services they run against one binary), then a check-mark table of short labels, "when to choose them", and the full sourced table folded under "Full comparison, with sources"; migration notes and the "checked on" date stay | Langfuse vs LangSmith, PostHog, Supabase |
+| Compare | `/compare/` + `/compare/<x>/` | *(Re-enabled with clean-slate pages for all 9 competitors by `01-seo-growth-design.md`, `D-W-32`.)* **Off since 2026-11-26 (the user):** the pages are not built (`src/pages/_compare/`), the nav and footer links drop out with the route, and the homepage section 10 and the stack caption link are removed. One page per competitor: Langfuse, Arize Phoenix, LangSmith, Braintrust, Helicone, Opik, LangWatch, Laminar, MLflow. Since 2026-11-26 (the user) a page leads with three areas where cetra is ahead (the first often the services they run against one binary), then a check-mark table of short labels, "when to choose them", and the full sourced table folded under "Full comparison, with sources"; migration notes and the "checked on" date stay | Langfuse vs LangSmith, PostHog, Supabase |
 | Benchmarks | `/benchmarks/` | Named competitors on the same machine, versions, machine, dataset, method and a link to the scripts; no tradeoffs section (the user, 2026-12-01; §14, M6) | PlanetScale, Relax, Bun |
 | Docs | `/docs/` | Existing (track W) | — |
 
-The header holds Product (the homepage, at its top; the user, 2026-11-26), Pricing, Docs, Compare, GitHub with its star count, Log in, and the "Start free" button (no demo link since §9.11). The footer holds every page, the licence, the status page if one exists, and contact. The docs show the same header (the user, 2026-11-26): Starlight's `Header` is overridden with the site's bar, which keeps the docs' search and theme switch and stays dark in both themes; below 1,200 px wide the site links leave room for the search.
+The header holds Product (the homepage, at its top; the user, 2026-11-26), Pricing, Docs, Compare, GitHub with its star count, Log in, and the "Start free" button (no demo link since §9.11). The footer holds every page, the licence, the status page if one exists, and contact. The docs show the same header (the user, 2026-11-26): Starlight's `Header` is overridden with the site's bar, which keeps the docs' search and theme switch and stays dark in both themes; below 1,200 px wide the site links leave room for the search. *(Amended by `01-seo-growth-design.md`, `D-W-32` & `D-W-34`: top nav now holds 6 links — Product, Pricing, Integrations, Benchmarks, Compare, Docs — and the Footer adds a 4th Solutions column.)*
 
 ## 6. Homepage, section by section
 

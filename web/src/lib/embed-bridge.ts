@@ -1,3 +1,4 @@
+import type { AnyRouter } from "@tanstack/react-router";
 import {
   EMBED_BLOCKED_EVENT,
   EMBED_NAVIGATE_EVENT,
@@ -8,7 +9,6 @@ import {
   markEmbedVisible,
   shouldBlockEmbedNavigation,
 } from "@/lib/embed";
-import type { AppRouter } from "@/router";
 
 export type EmbedBridgeOptions = {
   /** Override parent window (defaults to `window.parent`). */
@@ -23,7 +23,7 @@ export type EmbedBridgeOptions = {
  *   posting `{ type: "cetra:embed-blocked" }` so the parent frame can show a subtle preview notice.
  * Returns a cleanup function that removes all listeners, unblocks history, and unsubscribes from router events.
  */
-export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptions): () => void {
+export function installEmbedBridge(router: AnyRouter, options?: EmbedBridgeOptions): () => void {
   const parentWindow = options?.parentWindow === undefined ? window.parent : options.parentWindow;
 
   const postToParent = (message: EmbedChildMessage) => {
@@ -38,7 +38,13 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
 
   const unblock = router.history.block({
     enableBeforeUnload: false,
-    blockerFn: ({ currentLocation, nextLocation }) => {
+    blockerFn: ({
+      currentLocation,
+      nextLocation,
+    }: {
+      currentLocation: { pathname: string; search: string };
+      nextLocation: { pathname: string; search: string };
+    }) => {
       if (shouldBlockEmbedNavigation(currentLocation, nextLocation)) {
         postToParent({ type: EMBED_BLOCKED_EVENT });
         return true;
@@ -57,6 +63,9 @@ export function installEmbedBridge(router: AppRouter, options?: EmbedBridgeOptio
     const data = event.data as { type?: unknown; to?: unknown };
     if (data.type === EMBED_VISIBLE_EVENT) {
       markEmbedVisible();
+      if (router.state.resolvedLocation !== undefined) {
+        postReady(router.state.resolvedLocation.href);
+      }
       return;
     }
     if (data.type === EMBED_NAVIGATE_EVENT && isSafeEmbedTarget(data.to)) {

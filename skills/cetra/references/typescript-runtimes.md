@@ -16,7 +16,7 @@ On **Cloudflare Workers**, enable Node compatibility so `AsyncLocalStorage` is a
 compatibility_flags = ["nodejs_compat"]
 ```
 
-In serverless environments (Workers, AWS Lambda, Vercel Functions), flush explicitly before the invocation ends — `beforeExit` does not fire when a runtime freezes or terminates a container:
+In serverless environments (Workers, AWS Lambda, Vercel Functions), flush explicitly before the invocation ends because `beforeExit` does not fire when a runtime freezes or terminates a container:
 
 ```ts
 import { flush } from "@cetra-ai/sdk";
@@ -51,4 +51,4 @@ const { ok } = await feedback({
 - **`bigint` and safe integers:** `bigint` values serialize as decimal strings in JSON payloads. `setUsage()` only accepts safe non-negative integers (`Number.isSafeInteger`); invalid values are skipped and logged at debug level.
 - **Resource attributes:** Only `OTEL_SERVICE_NAME` is read from the environment (`OTEL_RESOURCE_ATTRIBUTES` is not parsed).
 - **Abandoned generators:** A generator or async generator that is never exhausted or closed via `return()` leaves its span unexported.
-- **Explicit flushing:** The SDK installs no signal handlers and `beforeExit` does not run on `process.exit()` or frozen serverless invocations — call `await flush()` (or `ctx.waitUntil(flush())` on Workers).
+- **Explicit flushing:** The SDK installs no signal handlers and `beforeExit` does not run on `process.exit()` or frozen serverless invocations. Call `await flush()` (or `ctx.waitUntil(flush())` on Workers).

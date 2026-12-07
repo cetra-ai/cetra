@@ -2,17 +2,17 @@
   "slug": "langfuse",
   "name": "Langfuse",
   "url": "https://langfuse.com",
-  "checkedOn": "2026-11-20",
+  "checkedOn": "2026-12-05",
   "oneLine": "Open-source LLM observability, evaluation and prompt management platform, available as cloud or self-hosted.",
   "facts": {
     "selfHostStack": {
-      "value": "Web and worker containers plus PostgreSQL, ClickHouse, Redis/Valkey and S3-compatible blob storage",
+      "value": "7 containers: web, worker, AI gateway, PostgreSQL, ClickHouse, Redis/Valkey and S3-compatible storage",
       "sources": [
         "https://langfuse.com/self-hosting",
         "https://github.com/langfuse/langfuse/blob/main/docker-compose.yml"
       ],
       "status": "yes",
-      "short": "6 services incl. ClickHouse"
+      "short": "7 containers incl. ClickHouse"
     },
     "selfHostLicence": {
       "value": "MIT except ee/ (commercial licence); docs mark org creators, instance management API, UI customization as EE",
@@ -115,7 +115,15 @@
       "short": "Claude Code, Codex, Copilot, Cursor"
     }
   },
-  "stack": ["Web", "Worker", "PostgreSQL", "ClickHouse", "Redis/Valkey", "S3-compatible storage"],
+  "stack": [
+    "Web",
+    "Worker",
+    "AI gateway",
+    "PostgreSQL",
+    "ClickHouse",
+    "Redis/Valkey",
+    "MinIO / S3"
+  ],
   "strengths": ["selfHostStack", "sql", "otel"],
   "chooseThem": [
     "Large set of framework integrations and a documented feature set",
