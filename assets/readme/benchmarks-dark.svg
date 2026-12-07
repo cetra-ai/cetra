@@ -1,0 +1,139 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 466" width="920" height="466" role="img" aria-label="cetra 1M-span head-to-head benchmarks against Langfuse, Laminar and Phoenix">
+<style>
+  .sans { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+</style>
+<g transform="translate(0,0)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">Sustained ingest<tspan font-size="11" font-weight="400" fill="#8b949e">  higher ↑</tspan></text>
+  <rect x="350" y="11" width="86" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="393.0" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">40× faster</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="222.0" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">40,281 spans/s</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="5.5" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">1,000 spans/s</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="5.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">500 spans/s</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="5.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">150 spans/s</text>
+</g>
+<g transform="translate(468,0)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">1M-span search<tspan font-size="11" font-weight="400" fill="#8b949e">  lower ↓</tspan></text>
+  <rect x="350" y="11" width="86" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="393.0" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">26× faster</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="5.5" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">13.5 ms</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="222.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">541 ms</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="144.9" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">353 ms</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#7f1d1d" stroke="#b91c1c" stroke-width="1" stroke-dasharray="4 3"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="600" fill="#f87171">&gt; 120 s timeout</text>
+</g>
+<g transform="translate(0,148)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">4-user concurrency<tspan font-size="11" font-weight="400" fill="#8b949e">  higher ↑</tspan></text>
+  <rect x="350" y="11" width="86" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="393.0" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">16× faster</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="222.0" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">179 req/s</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="13.5" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">10.9 req/s</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="13.8" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">11.1 req/s</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="5.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">1.03 req/s</text>
+</g>
+<g transform="translate(468,148)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">Idle memory (cold start)<tspan font-size="11" font-weight="400" fill="#8b949e">  lower ↓</tspan></text>
+  <rect x="350" y="11" width="86" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="393.0" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">6–33× less</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="6.5" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">86.7 MiB</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="222.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">2.9 GiB</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="62.4" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">835 MiB</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="39.2" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">525 MiB</text>
+</g>
+<g transform="translate(0,296)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">Disk on 1M spans<tspan font-size="11" font-weight="400" fill="#8b949e">  lower ↓</tspan></text>
+  <rect x="322" y="11" width="114" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="379.0" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">10–27× smaller</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="7.9" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">870 MiB</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="99.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">10.7 GiB</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="222.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">24.0 GiB</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="79.5" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">8.6 GiB</text>
+</g>
+<g transform="translate(468,296)">
+  <rect x="0.5" y="0.5" width="451" height="135" rx="10" fill="#11161d" stroke="#242c37" stroke-width="1"/>
+  <text x="16" y="25" class="sans" font-size="13.5" font-weight="600" fill="#f0f6fc">Restart with 1M spans<tspan font-size="11" font-weight="400" fill="#8b949e">  lower ↓</tspan></text>
+  <rect x="329" y="11" width="107" height="20" rx="10" fill="#0f2e2b" stroke="#1f5e56" stroke-width="1"/>
+  <text x="382.5" y="24.5" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#5eead4">63–99× faster</text>
+  <text x="16" y="54.5" class="sans" font-size="12" font-weight="600" fill="#f0f6fc">cetra</text>
+  <rect x="88" y="44" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="44" width="5.0" height="12" rx="3" fill="#2dd4bf"/>
+  <text x="436" y="54.5" text-anchor="end" class="mono" font-size="11.5" font-weight="700" fill="#5eead4">0.5 s</text>
+  <text x="16" y="75.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Langfuse</text>
+  <rect x="88" y="65" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="65" width="212.1" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="75.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">47.3 s</text>
+  <text x="16" y="96.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Laminar</text>
+  <rect x="88" y="86" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="86" width="222.0" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="96.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">49.5 s</text>
+  <text x="16" y="117.5" class="sans" font-size="12" font-weight="400" fill="#9ca3af">Phoenix</text>
+  <rect x="88" y="107" width="222" height="12" rx="3" fill="#1b222c"/>
+  <rect x="88" y="107" width="143.1" height="12" rx="3" fill="#4b5563"/>
+  <text x="436" y="117.5" text-anchor="end" class="mono" font-size="11.5" font-weight="400" fill="#9ca3af">31.9 s</text>
+</g>
+<text x="460" y="456" text-anchor="middle" class="sans" font-size="11" fill="#8b949e">6-core Linux VM · 94 GiB RAM · 1M spans (7.4 KiB/span, oasst2) · median of 3 runs · cetra vs Langfuse 4.86, Laminar 2026-11-28, Phoenix 22.0.1</text>
+</svg>

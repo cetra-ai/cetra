@@ -50,7 +50,17 @@ Also built in: vectorized SQL console, prompt versioning & playground, budgeted 
 
 ## Benchmarks (1M spans)
 
-Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `oasst2`, median of 3 runs, 2026-12-02) comparing cetra, Langfuse 4.86, Laminar 2026-11-28 and Phoenix 22.0.1. Harness: [`tools/bench/platform`](tools/bench/platform).
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/benchmarks-dark.svg">
+  <img alt="cetra 1M-span head-to-head benchmarks against Langfuse, Laminar and Phoenix: 40,281 spans/s ingest, 13.5 ms search, 179 req/s concurrency, 86.7 MiB idle RAM, 870 MiB disk, 0.5 s restart." src="assets/readme/benchmarks-light.svg" width="900">
+</picture>
+
+<details>
+<summary>Full 1M-span numbers table (including live visibility lag and CJK search)</summary>
+
+<br>
+
+Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `oasst2`, median of 3 runs, 2026-12-02) comparing cetra, Langfuse 4.86, Laminar 2026-11-28 and Phoenix 22.0.1.
 
 | Metric | **cetra** | Langfuse | Laminar | Phoenix |
 |---|---:|---:|---:|---:|
@@ -64,7 +74,9 @@ Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `o
 | Disk on 1M spans (settled) | **870 MiB** | 10.7 GiB | 24.0 GiB | 8.6 GiB |
 | Restart with 1M spans | **0.5 s** | 47.3 s | 49.5 s | 31.9 s |
 
-Full methodology and charts: [cetra.sh/benchmarks](https://cetra.sh/benchmarks/) · [1M-span benchmark writeup](https://cetra.sh/blog/1m-span-llm-observability-benchmark/).
+</details>
+
+Reproducible harness: [`tools/bench/platform`](tools/bench/platform) · [Interactive charts](https://cetra.sh/benchmarks/) · [1M-span benchmark writeup](https://cetra.sh/blog/1m-span-llm-observability-benchmark/).
 
 ## Quickstart
 
@@ -108,14 +120,14 @@ cetra agents setup claude-code   # add --no-content for metadata-only telemetry
 
 | | **cetra** | Langfuse | Laminar | Phoenix | LangSmith |
 |---|---|---|---|---|---|
-| Self-hosted stack | **1 Rust binary** | 7 containers | 7 containers | 2 containers | Enterprise |
-| Core licence | **MIT** | MIT | Apache-2.0 | Elastic 2.0 | Proprietary |
-| OTLP (HTTP + gRPC) | **✓** | HTTP only | ✓ | ✓ | HTTP only |
-| Built-in SQL | **✓** | ✗ | ✓ | ✗ | ✗ |
-| Coding-agent CLI | **10 agents** | Manual | Manual | Manual | Manual |
-| Issue clustering | **✓ (MIT)** | ✗ | Paid add-on | ✗ | Paid |
-| Alerts | **Slack, email, webhook** | Slack, PagerDuty | Paid add-on | Arize AX | Slack, PagerDuty |
-| Free cloud tier | **100k/mo** | 50k/mo | 1 GB / 7d | Free tier | 5k/mo |
+| Self-hosted stack | 🟢 **1 Rust binary** | 7 containers | 7 containers | 2 containers | 🔴 Enterprise |
+| Core licence | 🟢 **MIT** | MIT | Apache-2.0 | Elastic 2.0 | 🔴 Proprietary |
+| OTLP (HTTP + gRPC) | ✅ **HTTP + gRPC** | 🟡 HTTP only | ✅ HTTP + gRPC | ✅ HTTP + gRPC | 🟡 HTTP only |
+| Built-in SQL | ✅ | ❌ | ✅ | ❌ | ❌ |
+| Coding-agent CLI | ✅ **10 agents** | 🟡 Manual | 🟡 Manual | 🟡 Manual | 🟡 Manual |
+| Issue clustering | ✅ **MIT** | ❌ | 🟡 Paid add-on | ❌ | 🟡 Paid |
+| Alerts | ✅ **Slack, email, webhook** | ✅ Slack, PagerDuty | 🟡 Paid add-on | 🟡 Arize AX | ✅ Slack, PagerDuty |
+| Free cloud tier | 🟢 **100k/mo** | 50k/mo | 1 GB / 7d | Free tier | 5k/mo |
 
 <sub>Also compare against Opik, Helicone, Datadog and Braintrust with cited sources: [cetra.sh/compare](https://cetra.sh/compare/).</sub>
 
