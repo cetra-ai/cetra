@@ -3,6 +3,7 @@ import type { Schema } from "@/api/types";
 import meFixture from "../../../fixtures/api/static/me.json";
 import {
   canonicalShowcaseQueryKey,
+  dispatchTraceIssueRequest,
   type EmbedDashboardsSnapshot,
   readGlobalEmbedDashboards,
 } from "./embed-dashboard-snapshot";
@@ -202,6 +203,17 @@ export function createEmbedDispatcherCore(
         }
       }
     }
+    const issueBody = dispatchTraceIssueRequest(
+      parsed.tail,
+      url.searchParams,
+      storyProject.story,
+      storyProject.id,
+      now,
+      dashboardSnapshot?.issues,
+    );
+    if (issueBody !== undefined) {
+      return jsonResponse(issueBody);
+    }
     if (parsed.tail === "/scores") {
       const traceId = url.searchParams.get("trace_id");
       if (!traceId) {
@@ -212,7 +224,9 @@ export function createEmbedDispatcherCore(
         return undefined;
       }
       if (url.searchParams.get("source") === "issue") {
-        return jsonResponse({ data: [], next_cursor: null });
+        return dashboardSnapshot?.issues
+          ? jsonResponse({ data: [], next_cursor: null })
+          : undefined;
       }
       const scores = buildTraceScores(
         showcase.detail,

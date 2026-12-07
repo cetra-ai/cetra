@@ -6,11 +6,13 @@ import { createEmbedTraceRouter, EmbedTraceApp, seedInitialShowcase } from "@/em
 import {
   canonicalShowcaseQueryKey,
   type EmbedDashboardsSnapshot,
+  type EmbedTraceIssuesSnapshot,
   modelRankingWidgetBody,
   SEVEN_DAYS_MS,
   showcaseWidgetBody,
 } from "@/mocks/embed-dashboard-snapshot";
 import { createDataset, type Dataset } from "@/mocks/generated/dataset";
+import { STORY_ISSUES, storyIssue, storyOccurrences } from "@/mocks/generated/stories";
 import { answerWidgetQuery } from "@/mocks/generated/widget-query";
 import { STORY_PROFILES, STORY_TRACE_COUNTS, type StoryId } from "@/mocks/projects-data";
 import {
@@ -28,14 +30,67 @@ const SHOWCASE_DASHBOARD_IDS: ReadonlySet<string> = new Set([
 ]);
 
 /**
+ * Build-time precomputation of every story's hero-trace issues and their 14-day sparkline
+ * buckets so `SpanIssues` renders the real issue banner card during SSR and in `embed-trace.html`
+ * / `embed.html` without bundling or running `createDataset` in the browser.
+ */
+export function buildEmbedTraceIssuesSnapshot(
+  now: number,
+  datasetCache: Map<StoryId, Dataset> = new Map(),
+): EmbedTraceIssuesSnapshot {
+  const datasetOf = (story: StoryId): Dataset => {
+    let cached = datasetCache.get(story);
+    if (!cached) {
+      cached = createDataset({
+        seed: 1,
+        now,
+        traces: STORY_TRACE_COUNTS[story],
+        profile: STORY_PROFILES[story],
+      });
+      datasetCache.set(story, cached);
+    }
+    return cached;
+  };
+
+  const byTrace: EmbedTraceIssuesSnapshot["byTrace"] = {};
+  const occurrences: EmbedTraceIssuesSnapshot["occurrences"] = {};
+
+  for (const def of STORY_ISSUES) {
+    const dataset = datasetOf(def.story);
+    const issue = storyIssue(dataset, def);
+    if (!issue) {
+      continue;
+    }
+    const heroIndex = def.hero.index(dataset);
+    const heroTrace = heroIndex >= 0 ? dataset.traces[heroIndex] : undefined;
+    if (!heroTrace) {
+      continue;
+    }
+    const spanId = def.hero.spanId?.(dataset, heroIndex);
+    const key = `${def.story}:${heroTrace.trace_id}`;
+    const list = byTrace[key] ?? [];
+    list.push({ issue, spanIds: spanId ? [spanId] : [] });
+    byTrace[key] = list;
+    const occ = storyOccurrences(dataset, def);
+    occurrences[issue.id] = { days: occ.days, examples: [] };
+  }
+
+  return { byTrace, occurrences };
+}
+
+/**
  * Build-time SSR renderer for `embed-trace.html` (`scripts/prerender-embed-trace.mjs`): renders
  * the real `TraceViewCore` into static HTML so the Hero iframe paints crisp real DOM immediately
  * before `embed-trace.js` finishes downloading and hydrates it in place.
  */
-export async function renderEmbedTraceHtml(path: string, now: number): Promise<string> {
+export async function renderEmbedTraceHtml(
+  path: string,
+  now: number,
+  issues?: EmbedTraceIssuesSnapshot,
+): Promise<string> {
   const queryClient = createAppQueryClient();
   const url = new URL(path, "https://cetra.sh");
-  seedInitialShowcase(queryClient, url, now);
+  seedInitialShowcase(queryClient, url, now, issues);
 
   const history = createMemoryHistory({
     initialEntries: [`${url.pathname}${url.search}${url.hash}`],
@@ -43,7 +98,20 @@ export async function renderEmbedTraceHtml(path: string, now: number): Promise<s
   const router = createEmbedTraceRouter({ queryClient, history });
   await router.load();
 
-  return renderToString(<EmbedTraceApp queryClient={queryClient} router={router} />);
+  const globalSsr = globalThis as {
+    __CETRA_EMBED_SSR__?: { path: string; now: number; issues?: EmbedTraceIssuesSnapshot };
+  };
+  const previous = globalSsr.__CETRA_EMBED_SSR__;
+  globalSsr.__CETRA_EMBED_SSR__ = { path, now, issues };
+  try {
+    return renderToString(<EmbedTraceApp queryClient={queryClient} router={router} />);
+  } finally {
+    if (previous === undefined) {
+      delete globalSsr.__CETRA_EMBED_SSR__;
+    } else {
+      globalSsr.__CETRA_EMBED_SSR__ = previous;
+    }
+  }
 }
 
 /**
@@ -52,7 +120,10 @@ export async function renderEmbedTraceHtml(path: string, now: number): Promise<s
  * so `AgentEra` and `/coding-agents/` paint real charts with zero `embed-fetch-full` download and
  * zero 5,000-trace client generation; changing the range or filter still falls back seamlessly.
  */
-export function buildEmbedDashboardsSnapshot(now: number): EmbedDashboardsSnapshot {
+export function buildEmbedDashboardsSnapshot(
+  now: number,
+  issues?: EmbedTraceIssuesSnapshot,
+): EmbedDashboardsSnapshot {
   const from = new Date(now - SEVEN_DAYS_MS).toISOString();
   const to = new Date(now).toISOString();
   const datasets = new Map<StoryId, Dataset>();
@@ -111,5 +182,6 @@ export function buildEmbedDashboardsSnapshot(now: number): EmbedDashboardsSnapsh
     queries,
     schema: schemaFixture as Schema<"SchemaResponse">,
     entitlements: entitlementsFixture as Schema<"OrgEntitlements">,
+    issues: issues ?? buildEmbedTraceIssuesSnapshot(now, datasets),
   };
 }

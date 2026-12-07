@@ -6,6 +6,18 @@ export const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
 /** Tolerance around 7 days when matching precomputed showcase dashboard queries. */
 const RANGE_TOLERANCE_MS = 2 * 60 * 60 * 1000;
 
+export interface EmbedTraceIssueEntry {
+  issue: Schema<"Issue">;
+  spanIds: string[];
+}
+
+export interface EmbedTraceIssuesSnapshot {
+  /** Issues attached to showcase traces, keyed by `${story}:${traceId}`. */
+  byTrace: Record<string, EmbedTraceIssueEntry[]>;
+  /** 14-day occurrence sparkline payloads keyed by issue ID. */
+  occurrences: Record<string, Schema<"IssueOccurrences">>;
+}
+
 export interface EmbedDashboardsSnapshot {
   /** Precomputed showcase dashboards keyed by `${story}:${dashboardId}`. */
   dashboards: Record<string, Dashboard>;
@@ -15,6 +27,8 @@ export interface EmbedDashboardsSnapshot {
   schema: Schema<"SchemaResponse">;
   /** Static org entitlements served to TimeRangePicker so full dashboards skip embed-fetch-full. */
   entitlements: Schema<"OrgEntitlements">;
+  /** Precomputed showcase trace issues and sparklines so span issue banners render without full mock. */
+  issues?: EmbedTraceIssuesSnapshot;
 }
 
 declare global {
@@ -124,4 +138,84 @@ export function showcaseWidgetBody(
     include_experiments: false,
     ...(shape === "total" && compare ? { compare: true } : {}),
   };
+}
+
+/**
+ * Answers the 3 read-only issue endpoints used by `SpanIssues` (`GET /scores?source=issue`,
+ * `GET /issues?ids=...`, and `GET /issues/:id/occurrences`) from a precomputed
+ * `EmbedTraceIssuesSnapshot`. Returns `undefined` when the snapshot does not cover the request.
+ */
+export function dispatchTraceIssueRequest(
+  tail: string,
+  searchParams: URLSearchParams,
+  story: StoryId,
+  projectId: string,
+  now: number,
+  snapshot: EmbedTraceIssuesSnapshot | undefined,
+): unknown | undefined {
+  if (!snapshot) {
+    return undefined;
+  }
+  if (tail === "/scores" && searchParams.get("source") === "issue") {
+    const traceId = searchParams.get("trace_id");
+    if (!traceId) {
+      return undefined;
+    }
+    const entries = snapshot.byTrace[`${story}:${traceId}`];
+    if (!entries) {
+      return undefined;
+    }
+    const ts = new Date(now).toISOString();
+    const scores: Schema<"Score">[] = [];
+    for (const { issue, spanIds } of entries) {
+      const targets = spanIds.length > 0 ? spanIds : [undefined];
+      for (const spanId of targets) {
+        scores.push({
+          score_id: `${issue.id.slice(0, 24)}${traceId.slice(-12)}`,
+          project_id: projectId,
+          target: { type: "trace", trace_id: traceId },
+          name: `issue:${issue.id}`,
+          value: { data_type: "boolean", value: true },
+          source: "issue",
+          metadata: {
+            "cetra.issue.source_id": issue.source_id,
+            ...(spanId === undefined ? {} : { "cetra.issue.span_id": spanId }),
+          },
+          created_at: ts,
+          updated_at: ts,
+          ingest_time: ts,
+          deleted: false,
+        });
+      }
+    }
+    return { data: scores, next_cursor: null };
+  }
+  if (tail === "/issues") {
+    const idsParam = searchParams.get("ids");
+    if (!idsParam) {
+      return undefined;
+    }
+    const wanted = new Set(idsParam.split(",").filter(Boolean));
+    const found: Schema<"Issue">[] = [];
+    const seen = new Set<string>();
+    for (const entries of Object.values(snapshot.byTrace)) {
+      for (const { issue } of entries) {
+        if (wanted.has(issue.id) && !seen.has(issue.id)) {
+          seen.add(issue.id);
+          found.push(issue);
+        }
+      }
+    }
+    if (found.length === wanted.size) {
+      return { data: found, next_cursor: null };
+    }
+    return undefined;
+  }
+  if (tail.startsWith("/issues/") && tail.endsWith("/occurrences")) {
+    const issueId = tail.slice("/issues/".length, -"/occurrences".length);
+    if (issueId && !issueId.includes("/") && issueId in snapshot.occurrences) {
+      return snapshot.occurrences[issueId];
+    }
+  }
+  return undefined;
 }
