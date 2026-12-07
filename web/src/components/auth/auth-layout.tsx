@@ -32,6 +32,7 @@ export function AuthLayout({
       >
         <div className="flex flex-col gap-5 rounded-xl border bg-card p-6 text-card-foreground card-elevated">
           <div className="flex flex-col gap-1">
+            <CetraMark className="mb-1 size-6" />
             <h1 className="text-heading font-medium">{title}</h1>
             {description ? (
               <div className="text-body text-muted-foreground">{description}</div>
