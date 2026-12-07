@@ -13,7 +13,20 @@ use super::AuthError;
 /// [`cetra_core::names::PRODUCT`].
 const NAME: &str = cetra_core::names::PRODUCT;
 
+/// Domain for Cloud cell URLs (`https://<cell>.cetra.sh`).
+pub(crate) const CLOUD_DOMAIN: &str = "cetra.sh";
+const MAX_CELL_LEN: usize = 63;
+
 const BASE62: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/// Whether `cell` is a valid Cloud cell label (`[a-z0-9]{1,63}`).
+pub(crate) fn is_valid_cell(cell: &str) -> bool {
+    !cell.is_empty()
+        && cell.len() <= MAX_CELL_LEN
+        && cell
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+}
 
 /// A project API key, a personal access token, or a SCIM bearer token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -48,21 +61,41 @@ pub(crate) struct OpaqueToken {
     pub(crate) hash: String,
 }
 
-/// Mints a key. The tail is base62 with no modulo bias.
+/// Mints a key without a cell prefix. The tail is base62 with no modulo bias.
 ///
 /// # Errors
 ///
 /// Returns [`AuthError::Rng`] when the OS random source fails.
 pub(crate) fn new_key(kind: KeyKind) -> Result<NewKey, AuthError> {
+    new_key_in_cell(kind, None)
+}
+
+/// Mints a key, optionally embedding a Cloud `cell` label (`<tag>-cetra-<cell>-<tail>`).
+///
+/// # Errors
+///
+/// Returns [`AuthError::InvalidCell`] when `cell` is `Some` for [`KeyKind::Scim`] or fails
+/// [`is_valid_cell`], or [`AuthError::Rng`] when the OS random source fails.
+pub(crate) fn new_key_in_cell(kind: KeyKind, cell: Option<&str>) -> Result<NewKey, AuthError> {
+    if let Some(c) = cell
+        && (matches!(kind, KeyKind::Scim) || !is_valid_cell(c))
+    {
+        return Err(AuthError::InvalidCell);
+    }
     let mut tail = String::with_capacity(tail_len(kind));
     for _ in 0..tail_len(kind) {
         tail.push(draw_base62()? as char);
     }
-    let mut plaintext = String::with_capacity(prefix_len(kind) + tail.len());
+    let mut plaintext =
+        String::with_capacity(prefix_len(kind) + cell.map_or(0, |c| c.len() + 1) + tail.len());
     plaintext.push_str(tag(kind));
     plaintext.push('-');
     plaintext.push_str(NAME);
     plaintext.push('-');
+    if let Some(c) = cell {
+        plaintext.push_str(c);
+        plaintext.push('-');
+    }
     plaintext.push_str(&tail);
     let prefix = display_prefix(&plaintext);
     let hash = hash_token(&plaintext);
@@ -78,7 +111,13 @@ pub(crate) fn new_key(kind: KeyKind) -> Result<NewKey, AuthError> {
 /// A wrong prefix returns [`None`] without allocating. The tail check scans every
 /// character, so a bad character does not stop the scan early.
 pub(crate) fn parse_key(bearer: &str) -> Option<KeyKind> {
-    let (kind, tail) = split_tail(bearer)?;
+    parse_key_cell(bearer).map(|(kind, _)| kind)
+}
+
+/// The key kind and optional Cloud cell label when `bearer` has the exact prefix,
+/// valid optional cell, exact tail length, and a base62 tail.
+pub(crate) fn parse_key_cell(bearer: &str) -> Option<(KeyKind, Option<&str>)> {
+    let (kind, cell, tail) = split_tail(bearer)?;
     if tail.len() != tail_len(kind) {
         return None;
     }
@@ -87,12 +126,19 @@ pub(crate) fn parse_key(bearer: &str) -> Option<KeyKind> {
         let ok = byte.is_ascii_digit() || byte.is_ascii_uppercase() || byte.is_ascii_lowercase();
         base62 &= ok;
     }
-    base62.then_some(kind)
+    base62.then_some((kind, cell))
+}
+
+/// Cloud base URL (`https://<cell>.cetra.sh`) encoded in `key`, if any.
+pub(crate) fn cloud_cell_url(key: &str) -> Option<String> {
+    parse_key_cell(key)
+        .and_then(|(_, cell)| cell)
+        .map(|c| format!("https://{c}.{CLOUD_DOMAIN}"))
 }
 
 /// Type prefix plus the first 6 tail characters (D140).
 pub(crate) fn display_prefix(plaintext: &str) -> String {
-    let Some((_, tail)) = split_tail(plaintext) else {
+    let Some((_, _, tail)) = split_tail(plaintext) else {
         return String::new();
     };
     let prefix_len = plaintext.len() - tail.len();
@@ -178,7 +224,7 @@ fn prefix_len(kind: KeyKind) -> usize {
     tag(kind).len() + 1 + NAME.len() + 1
 }
 
-fn split_tail(bearer: &str) -> Option<(KeyKind, &str)> {
+fn split_tail(bearer: &str) -> Option<(KeyKind, Option<&str>, &str)> {
     let (kind, rest) = [
         (KeyKind::Scim, "scim-"),
         (KeyKind::Personal, "pat-"),
@@ -188,7 +234,12 @@ fn split_tail(bearer: &str) -> Option<(KeyKind, &str)> {
     .into_iter()
     .find_map(|(kind, prefix)| bearer.strip_prefix(prefix).map(|rest| (kind, rest)))?;
     let rest = rest.strip_prefix(NAME)?.strip_prefix('-')?;
-    Some((kind, rest))
+    if kind != KeyKind::Scim
+        && let Some((cell, tail)) = rest.split_once('-')
+    {
+        return is_valid_cell(cell).then_some((kind, Some(cell), tail));
+    }
+    Some((kind, None, rest))
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -288,5 +339,77 @@ mod tests {
             seen.insert(draw_base62().unwrap());
         }
         assert_eq!(seen.len(), 62);
+    }
+
+    #[test]
+    fn cell_keys_round_trip_and_parse() {
+        for (kind, cell) in [
+            (KeyKind::Secret, "eu1"),
+            (KeyKind::Public, "us1"),
+            (KeyKind::Personal, "eu1"),
+        ] {
+            let key = new_key_in_cell(kind, Some(cell)).unwrap();
+            let expected_prefix_head = format!("{}-{NAME}-{cell}-", tag(kind));
+            assert!(key.plaintext.starts_with(&expected_prefix_head));
+            assert_eq!(
+                key.plaintext.len(),
+                expected_prefix_head.len() + tail_len(kind)
+            );
+            assert_eq!(parse_key(&key.plaintext), Some(kind));
+            assert_eq!(parse_key_cell(&key.plaintext), Some((kind, Some(cell))));
+            assert_eq!(key.prefix, display_prefix(&key.plaintext));
+            assert_eq!(key.prefix.len(), expected_prefix_head.len() + 6);
+            assert_eq!(key.hash, hash_token(&key.plaintext));
+            assert_eq!(
+                cloud_cell_url(&key.plaintext),
+                Some(format!("https://{cell}.{CLOUD_DOMAIN}"))
+            );
+        }
+        assert_eq!(
+            display_prefix("sk-cetra-eu1-abcdef…"),
+            "sk-cetra-eu1-abcdef"
+        );
+    }
+
+    #[test]
+    fn invalid_cell_keys_and_scim_cells_are_rejected() {
+        assert!(matches!(
+            new_key_in_cell(KeyKind::Scim, Some("eu1")),
+            Err(AuthError::InvalidCell)
+        ));
+        for bad_cell in ["", "EU1", "eu_1", "eu-1", &"a".repeat(64)] {
+            assert!(matches!(
+                new_key_in_cell(KeyKind::Secret, Some(bad_cell)),
+                Err(AuthError::InvalidCell)
+            ));
+        }
+
+        let tail32 = "a".repeat(32);
+        let tail24 = "a".repeat(24);
+        assert_eq!(parse_key(&format!("sk-cetra-EU1-{tail32}")), None);
+        assert_eq!(parse_key(&format!("sk-cetra-eu_1-{tail32}")), None);
+        assert_eq!(parse_key(&format!("sk-cetra--{tail32}")), None);
+        assert_eq!(
+            parse_key(&format!("sk-cetra-{}-{tail32}", "a".repeat(64))),
+            None
+        );
+        assert_eq!(
+            parse_key(&format!(
+                "sk-cetra-eu1-{}-{}",
+                "a".repeat(10),
+                "b".repeat(21)
+            )),
+            None
+        );
+        assert_eq!(parse_key(&format!("pk-cetra-eu1-{tail32}")), None);
+        assert_eq!(parse_key(&format!("sk-cetra-eu1-{tail24}")), None);
+        assert_eq!(parse_key(&format!("scim-cetra-eu1-{tail32}")), None);
+        assert_eq!(parse_key_cell(&format!("scim-cetra-eu1-{tail32}")), None);
+
+        let plain_sk = new_key(KeyKind::Secret).unwrap();
+        let plain_scim = new_key(KeyKind::Scim).unwrap();
+        assert_eq!(cloud_cell_url(&plain_sk.plaintext), None);
+        assert_eq!(cloud_cell_url(&plain_scim.plaintext), None);
+        assert_eq!(cloud_cell_url("sk-cetra-test"), None);
     }
 }

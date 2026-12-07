@@ -13,7 +13,7 @@ use crate::auth::AuthError;
 use crate::auth::password::{Hasher, PolicyError, check_policy};
 use crate::auth::roles::KeyScope;
 use crate::auth::secret::{
-    KeyKind, display_prefix, hash_token, new_key, new_opaque_token, parse_key,
+    KeyKind, display_prefix, hash_token, new_key_in_cell, new_opaque_token, parse_key,
 };
 use crate::config::InitConfig;
 use crate::http::AppState;
@@ -396,7 +396,7 @@ pub(crate) async fn create_setup(
     project_name: String,
     ctx: Option<audit::Ctx>,
 ) -> Result<Option<SetupCreated>, BootstrapError> {
-    let minted = new_key(KeyKind::Secret)?;
+    let minted = new_key_in_cell(KeyKind::Secret, state.config.cloud_cell())?;
     let secret_key_prefix = minted.prefix.clone();
     let password_hash = Hasher::new().await?.hash(password).await?;
     let created = provision(
@@ -426,8 +426,8 @@ pub(crate) async fn create_setup(
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_init, prepare};
-    use crate::auth::secret::{KeyKind, hash_token, new_key};
+    use super::{apply_init, create_setup, prepare};
+    use crate::auth::secret::{KeyKind, hash_token, new_key, new_key_in_cell};
     use crate::meta::users::count_users;
     use crate::test_support::{TestApp, capture_logs};
     use axum::http::{Method, StatusCode};
@@ -684,5 +684,66 @@ mod tests {
             assert!(!text.contains(&value), "{text}");
             assert_eq!(count_users(app.state.meta.reader()).await.unwrap(), 0);
         }
+    }
+
+    #[tokio::test]
+    async fn cloud_cell_setup_and_init_accept_cell_encoded_keys() {
+        let setup_app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url =
+                serde_json::from_value(serde_json::json!("https://eu1.cetra.sh")).unwrap();
+        })
+        .await;
+        let created = create_setup(
+            &setup_app.state,
+            "ada@example.com".to_owned(),
+            None,
+            "cetra-ok-1",
+            "Acme".to_owned(),
+            "Support bot".to_owned(),
+            None,
+        )
+        .await
+        .unwrap()
+        .expect("setup created");
+        assert!(
+            created.secret_key.starts_with("sk-cetra-eu1-"),
+            "{}",
+            created.secret_key
+        );
+        assert!(
+            created.secret_key_prefix.starts_with("sk-cetra-eu1-"),
+            "{}",
+            created.secret_key_prefix
+        );
+
+        let secret = new_key_in_cell(KeyKind::Secret, Some("eu1")).unwrap();
+        let read = new_key_in_cell(KeyKind::Secret, Some("eu1")).unwrap();
+        let init_app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url =
+                serde_json::from_value(serde_json::json!("https://eu1.cetra.sh")).unwrap();
+            c.init = init_with(serde_json::json!({
+                "secret_key": secret.plaintext.clone(),
+                "read_key": read.plaintext.clone(),
+            }));
+        })
+        .await;
+        apply_init(&init_app.state).await.unwrap();
+        let project = the_project(&init_app).await;
+        let traces = init_app
+            .request(Method::GET, &format!("/api/v1/projects/{project}/traces"))
+            .header("authorization", &bearer(&read.plaintext))
+            .send()
+            .await;
+        assert_eq!(traces.status, StatusCode::OK);
+        let full = init_app
+            .request(Method::POST, "/v1/traces")
+            .header("authorization", &bearer(&secret.plaintext))
+            .header("content-type", "application/json")
+            .body("{}")
+            .send()
+            .await;
+        assert_eq!(full.status, StatusCode::OK);
     }
 }

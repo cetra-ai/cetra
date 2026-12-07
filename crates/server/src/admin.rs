@@ -172,6 +172,9 @@ pub enum AdminError {
         /// Latest applied migration of the source.
         found: i64,
     },
+    /// A Cloud cell label was invalid for key generation.
+    #[error("invalid cloud cell label")]
+    InvalidCell,
 }
 
 /// Creates a verified user. Without `password`, the result carries a one-hour reset URL.
@@ -804,6 +807,7 @@ fn map_auth(error: &AuthError) -> AdminError {
     match error {
         AuthError::Rng => AdminError::Rng,
         AuthError::PasswordHash => AdminError::Hash,
+        AuthError::InvalidCell => AdminError::InvalidCell,
     }
 }
 

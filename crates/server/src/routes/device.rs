@@ -253,7 +253,8 @@ async fn mint(
                 plaintext,
                 hash,
                 prefix,
-            } = secret::new_key(KeyKind::Personal).map_err(internal)?;
+            } = secret::new_key_in_cell(KeyKind::Personal, state.config.cloud_cell())
+                .map_err(internal)?;
             let token = NewToken {
                 user_id: user.id,
                 name: token_name("CLI", host),
@@ -309,12 +310,14 @@ async fn mint(
                 plaintext: token_plain,
                 hash: token_hash,
                 prefix: token_prefix,
-            } = secret::new_key(KeyKind::Personal).map_err(internal)?;
+            } = secret::new_key_in_cell(KeyKind::Personal, state.config.cloud_cell())
+                .map_err(internal)?;
             let NewKey {
                 plaintext: key_plain,
                 hash: key_hash,
                 prefix: key_prefix,
-            } = secret::new_key(KeyKind::Secret).map_err(internal)?;
+            } = secret::new_key_in_cell(KeyKind::Secret, state.config.cloud_cell())
+                .map_err(internal)?;
             let token = NewToken {
                 user_id: user.id,
                 name: name.clone(),
@@ -1137,5 +1140,61 @@ mod tests {
         let grant: DeviceGrant = polled.json();
         assert_eq!(grant.server, app.state.config.public_url.origin());
         assert!(grant.token.starts_with("pat-cetra-"));
+    }
+
+    #[tokio::test]
+    async fn cloud_cell_device_grants_carry_cell_for_login_and_init() {
+        let app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url = serde_json::from_value(json!("https://eu1.cetra.sh")).unwrap();
+        })
+        .await;
+        let seeded = app.seed().await;
+
+        let login_code = code_for(&app, "login", "dev-laptop").await;
+        let approved = approve(&app, &seeded.cookie, &login_code.user_code, json!({})).await;
+        assert_eq!(approved.status, 204);
+        let login_grant: DeviceGrant = poll(&app, &login_code.device_code).await.json();
+        assert!(
+            login_grant.token.starts_with("pat-cetra-eu1-"),
+            "{}",
+            login_grant.token
+        );
+        let me = app
+            .request(Method::GET, "/api/auth/me")
+            .header(
+                header::AUTHORIZATION.as_str(),
+                &format!("Bearer {}", login_grant.token),
+            )
+            .send()
+            .await;
+        assert_eq!(me.status, 200);
+
+        let init_code = code_for(&app, "init", "dev-laptop").await;
+        let approved = approve(
+            &app,
+            &seeded.cookie,
+            &init_code.user_code,
+            json!({ "project_id": seeded.project.id }),
+        )
+        .await;
+        assert_eq!(approved.status, 204);
+        let init_grant: DeviceGrant = poll(&app, &init_code.device_code).await.json();
+        assert!(
+            init_grant.token.starts_with("pat-cetra-eu1-"),
+            "{}",
+            init_grant.token
+        );
+        let key = init_grant.ingest_key.as_deref().expect("ingest key");
+        assert!(key.starts_with("sk-cetra-eu1-"), "{key}");
+        let me_init = app
+            .request(Method::GET, "/api/auth/me")
+            .header(
+                header::AUTHORIZATION.as_str(),
+                &format!("Bearer {}", init_grant.token),
+            )
+            .send()
+            .await;
+        assert_eq!(me_init.status, 200);
     }
 }
