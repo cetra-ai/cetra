@@ -30,19 +30,19 @@
 
 - **Single Rust binary.** Ingestion, columnar storage, SQL engine, evals, alerts, MCP and UI in one process. Local disk or S3.
 - **OpenTelemetry native.** OTLP/HTTP and gRPC, normalizing `gen_ai.*`, OpenInference, OpenLLMetry and 80+ SDKs automatically.
-- **AI agents & coding agents.** Nested agent/tool timelines, plus `cetra agents setup` for 10 coding agents (with `--no-content` privacy).
+- **AI agents & coding agents.** Nested agent/tool timelines, plus `cetra agents setup` for 10 coding agents (metadata-only mode supported).
 - **Evals, issues & SQL built in.** Online LLM judges, experiment diffs, regression clustering, SQL console, alerts and read-only MCP.
 
 ## Inside cetra
 
 <table>
   <tr>
-    <td width="50%"><b>Coding-agent spend flow</b><br>Track 10 coding agents from CLI to repo and outcome with one command and optional metadata-only privacy.<br><br><a href="https://cetra.sh/coding-agents/"><img src="assets/readme/coding-agents.png" alt="Sankey flow chart tracing coding-agent spend across Claude Code, Codex and Gemini CLI through Git repositories to ok and error outcomes."></a></td>
-    <td width="50%"><b>Ask your traces in plain English</b><br>The built-in AI assistant runs SQL over your traces, surfaces root causes and links straight to the failing spans.<br><br><a href="https://cetra.sh/"><img src="assets/readme/ai-assistant.png" alt="cetra AI assistant answering which prompt got worse this week by running SQL, surfacing correctness drop and identifying the stale pricing document."></a></td>
+    <td width="50%" valign="top"><b>Coding-agent spend flow</b><br>Track 10 coding agents from CLI to repo and outcome with one command.<br><br><a href="https://cetra.sh/coding-agents/"><img src="assets/readme/coding-agents.png" alt="Sankey flow chart tracing coding-agent spend across Claude Code, Codex and Gemini CLI through Git repositories to ok and error outcomes."></a></td>
+    <td width="50%" valign="top"><b>Ask your traces in plain English</b><br>Built-in AI assistant runs SQL, surfaces root causes and links failing spans.<br><br><a href="https://cetra.sh/"><img src="assets/readme/ai-assistant.png" alt="cetra AI assistant answering which prompt got worse this week by running SQL, surfacing correctness drop and identifying the stale pricing document."></a></td>
   </tr>
   <tr>
-    <td><b>Side-by-side experiment comparison</b><br>Compare prompt and model runs against golden datasets with score deltas, latency and cost.<br><br><a href="https://cetra.sh/llm-evaluation/"><img src="assets/readme/experiments.png" alt="Experiment comparison showing score deltas (+2.0 pts, +5.0 pts), latency p50 and cost between baseline v3 and v4."></a></td>
-    <td><b>Automatic issue clustering and regressions</b><br>Group errors and low eval scores into triaged issues with affected users and regression markers.<br><br><a href="https://cetra.sh/ai-agents/"><img src="assets/readme/issues.png" alt="Issue detail view showing 14-day occurrences chart with Resolved and Regressed markers and failing examples."></a></td>
+    <td valign="top"><b>Side-by-side experiment comparison</b><br>Compare prompt and model runs with score deltas, latency and cost.<br><br><a href="https://cetra.sh/llm-evaluation/"><img src="assets/readme/experiments.png" alt="Experiment comparison showing score deltas (+2.0 pts, +5.0 pts), latency p50 and cost between baseline v3 and v4."></a></td>
+    <td valign="top"><b>Automatic issue clustering and regressions</b><br>Group errors and low eval scores into triaged issues with regression markers.<br><br><a href="https://cetra.sh/ai-agents/"><img src="assets/readme/issues.png" alt="Issue detail view showing 14-day occurrences chart with Resolved and Regressed markers and failing examples."></a></td>
   </tr>
 </table>
 
@@ -101,7 +101,7 @@ Next: instrument any app with [80+ integrations](https://cetra.sh/integrations/)
 |---|---|---|---|---|---|
 | Self-hosted stack | 🟢 **1 Rust binary** | 7 containers | 7 containers | 2 containers | 🔴 Enterprise |
 | Core licence | 🟢 **MIT** | MIT | Apache-2.0 | Elastic 2.0 | 🔴 Proprietary |
-| OTLP (HTTP + gRPC) | ✅ **HTTP + gRPC** | 🟡 HTTP only | ✅ HTTP + gRPC | ✅ HTTP + gRPC | 🟡 HTTP only |
+| OTLP (HTTP + gRPC) | ✅ | 🟡 HTTP only | ✅ | ✅ | 🟡 HTTP only |
 | Built-in SQL | ✅ | ❌ | ✅ | ❌ | ❌ |
 | Coding-agent CLI | ✅ **10 agents** | 🟡 Manual | 🟡 Manual | 🟡 Manual | 🟡 Manual |
 | Issue clustering | ✅ **MIT** | ❌ | 🟡 Paid add-on | ❌ | 🟡 Paid |
