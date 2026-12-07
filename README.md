@@ -33,6 +33,21 @@
 - **AI agents & coding agents.** Nested agent/tool timelines, plus `cetra agents setup` for 10 coding agents (with `--no-content` privacy).
 - **Evals, issues & SQL built in.** Online LLM judges, experiment diffs, regression clustering, SQL console, alerts and read-only MCP.
 
+## Inside cetra
+
+<table>
+  <tr>
+    <td width="50%"><b>Coding-agent spend by repo and model</b><br>Track 10 coding agents with one CLI command and optional <code>--no-content</code> privacy.<br><br><a href="https://cetra.sh/coding-agents/"><img src="assets/readme/coding-agents.png" alt="Coding agents dashboard showing 7-day cost per repository and cost by model donut chart."></a></td>
+    <td width="50%"><b>Vectorized SQL over every trace and span</b><br>Query tokens, costs, scores and metadata from the UI, REST API, Parquet export or MCP.<br><br><a href="https://cetra.sh/opentelemetry/"><img src="assets/readme/sql-console.png" alt="cetra SQL console querying trace correctness and cost per answer across releases."></a></td>
+  </tr>
+  <tr>
+    <td><b>Side-by-side experiment comparison</b><br>Compare prompt and model runs against datasets with score deltas and item-level diffs.<br><br><a href="https://cetra.sh/llm-evaluation/"><img src="assets/readme/experiments.png" alt="Experiment comparison showing improved score deltas and item-by-item pass/fail diffs."></a></td>
+    <td><b>Automatic issue clustering and regressions</b><br>Group errors and low eval scores into triaged issues with affected users and regression markers.<br><br><a href="https://cetra.sh/ai-agents/"><img src="assets/readme/issues.png" alt="Issue detail view showing 14-day occurrences chart with Resolved and Regressed markers and failing examples."></a></td>
+  </tr>
+</table>
+
+Also built in: prompt versioning & playground, budgeted online LLM judges, annotation queues, Slack/email/HMAC alerts, in-app AI assistant, GDPR erasure and Enterprise SSO/SCIM.
+
 ## Benchmarks (1M spans)
 
 Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `oasst2`, median of 3 runs, 2026-12-02). Harness: [`tools/bench/platform`](tools/bench/platform).
@@ -51,59 +66,23 @@ Same 6-core Linux VM (94 GiB RAM, SSD), 1M realistic spans (7.4 KiB/span from `o
 
 Full methodology and charts: [cetra.sh/benchmarks](https://cetra.sh/benchmarks/) · [1M-span benchmark writeup](https://cetra.sh/blog/1m-span-llm-observability-benchmark/).
 
-## Inside cetra
+## Quickstart
 
-<table>
-  <tr>
-    <td width="50%"><b>Coding-agent spend by repo and model</b><br>Track 10 coding agents with one CLI command and optional <code>--no-content</code> privacy.<br><br><a href="https://cetra.sh/coding-agents/"><img src="assets/readme/coding-agents.png" alt="Coding agents dashboard showing 7-day cost per repository and cost by model donut chart."></a></td>
-    <td width="50%"><b>Vectorized SQL over every trace and span</b><br>Query tokens, costs, scores and metadata from the UI, REST API, Parquet export or MCP.<br><br><a href="https://cetra.sh/opentelemetry/"><img src="assets/readme/sql-console.png" alt="cetra SQL console querying trace correctness and cost per answer across releases."></a></td>
-  </tr>
-  <tr>
-    <td><b>Side-by-side experiment comparison</b><br>Compare prompt and model runs against datasets with score deltas and item-level diffs.<br><br><a href="https://cetra.sh/llm-evaluation/"><img src="assets/readme/experiments.png" alt="Experiment comparison showing improved score deltas and item-by-item pass/fail diffs."></a></td>
-    <td><b>Automatic issue clustering and regressions</b><br>Group errors and low eval scores into triaged issues with affected users and regression markers.<br><br><a href="https://cetra.sh/ai-agents/"><img src="assets/readme/issues.png" alt="Issue detail view showing 14-day occurrences chart with Resolved and Regressed markers and failing examples."></a></td>
-  </tr>
-</table>
-
-Also built in: prompt versioning & playground, budgeted online LLM judges, annotation queues, Slack/email/HMAC alerts, in-app AI assistant, GDPR erasure and Enterprise SSO/SCIM.
-
-## Get started
-
-### 1. cetra Cloud
-
-[Sign up free](https://app.cetra.sh/signup?ref=github-readme-start) in EU or US. Free plan includes 100k spans + scores/month, no credit card required; paid plans start at $30/month with unlimited seats ([pricing](https://cetra.sh/pricing/)).
-
-### 2. Self-host in one command
+**Run locally** (or [start free on cetra Cloud](https://app.cetra.sh/signup?ref=github-readme-start): 100k spans/mo, no credit card):
 
 ```bash
 curl -fsSL https://cetra.sh/install.sh | sh
 cetra serve
 ```
 
-Or with Docker:
-
 ```bash
+# Or Docker (Kubernetes & S3 guide: https://cetra.sh/docs/self-hosting/deploy/)
 docker run -p 8080:8080 -p 4318:4318 -v cetra-data:/data \
   -e CETRA_PUBLIC_URL=http://localhost:8080 \
   ghcr.io/cetra-ai/cetra:latest
 ```
 
-Open the setup link logged at startup. Listens on `:8080` (UI, API, OTLP/HTTP), `:4318` (OTLP/HTTP) and `:4317` (OTLP/gRPC). For Kubernetes, S3 and backups, see the [self-hosting guide](https://cetra.sh/docs/self-hosting/deploy/).
-
-> Release builds send one anonymous daily heartbeat (`CETRA_TELEMETRY=off` to disable; fields documented in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports)).
-
-### 3. Instrument an app or coding agent
-
-**Guided setup:**
-
-```bash
-npx @cetra-ai/cli@latest init
-```
-
-**Python SDK** (TypeScript, OpenTelemetry, LangChain, Vercel AI SDK, LiteLLM and 80+ more in [integrations](https://cetra.sh/integrations/)):
-
-```bash
-pip install cetra-sdk
-```
+**Instrument an app** ([Python, TypeScript, OTel, LangChain, Vercel AI SDK and 80+ more](https://cetra.sh/integrations/)):
 
 ```python
 import cetra
@@ -116,12 +95,14 @@ def answer(question: str) -> str:
     return llm(question)
 ```
 
-**Coding agents** (Claude Code, Codex CLI, Gemini CLI, Copilot, Qwen Code, OpenCode, Goose and more):
+**Trace coding agents** (Claude Code, Codex CLI, Gemini CLI, Copilot, OpenCode and 5 more):
 
 ```bash
 export CETRA_INGEST_KEY="<SK_CETRA_KEY>"
-cetra agents setup claude-code          # pass --no-content for metadata-only telemetry
+cetra agents setup claude-code   # add --no-content for metadata-only telemetry
 ```
+
+<sub>Release builds send one anonymous daily heartbeat (`CETRA_TELEMETRY=off` to disable; details in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports)).</sub>
 
 ## How cetra compares
 
