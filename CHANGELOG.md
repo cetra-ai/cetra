@@ -7,6 +7,8 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+## [0.1.0-rc.5] - 2026-12-07
+
 ### Upgrade notes
 
 - Remove `entitlements.defaults.ingest_spans_per_sec` and `entitlements.defaults.ingest_burst` from your configuration before you upgrade: cetra no longer starts with them.
