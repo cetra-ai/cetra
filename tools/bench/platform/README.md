@@ -1,12 +1,13 @@
 # Competitor Benchmark Harness (`tools/bench/platform`)
 
-Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, **Arize Phoenix**, **Opik**, and **MLflow GenAI** on identical hardware, dataset, and self-hosted configurations.
+Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **Langfuse**, **Laminar**, **Arize Phoenix**, **Opik**, **MLflow GenAI**, **LangWatch**, and **Helicone** on identical hardware, dataset, and self-hosted configurations.
 
 ## Components
 
 - **`src/` (`cetra-bench-gen`)**: Deterministic Rust OTLP/HTTP protobuf load generator seeded from the pinned OpenAssistant `oasst2` corpus (`40%` single-span chat, `30%` 3-span RAG, `30%` 5–30-span agent traces, `10–50 KiB` per LLM span).
   - `--pool-batches 0` (default): encodes every batch fresh for unique preloads (`50k` / `1M` spans).
   - `--pool-batches N` (for example `512`): cycles pre-encoded batch templates while patching unique trace IDs, span IDs, and timestamps in place for sustained high-rate holds and live-visibility background traffic.
+  - `--otlp-dialect <genai|openllmetry>` (default `genai`): emits OpenLLMetry prompt/completion/association attributes (`Helicone-Session-Id` patched in place in `--pool-batches` mode) for Helicone while keeping the same `oasst2` text and RNG draw order.
 - **`setups/`**: Documented self-hosted setups with pinned container digests:
   - `cetra/small.toml`: Small-machine cetra configuration (`2–4 GiB` RAM profile).
   - `cetra-docker/`: Single-container cetra image + Compose definition.
@@ -15,6 +16,8 @@ Reproducible OTLP/HTTP protobuf benchmark suite comparing **cetra** against **La
   - `phoenix/docker-compose.yml`: Arize Phoenix `22.0.1` + PostgreSQL 17.
   - `opik/`: Comet Opik `2.4.7` (Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO, ZooKeeper + ClickHouse XML & Nginx configs).
   - `mlflow/docker-compose.yml`: MLflow `3.18.0` (`--workers 4`) + PostgreSQL 17.
+  - `langwatch/docker-compose.yml`: LangWatch (app, workers, Go NLP, LangEvals, ClickHouse with upstream 2g/1-CPU cap lifted, Postgres 16, Redis).
+  - `helicone/docker-compose.yml`: Helicone `include-helicone` topology (Jawn API, web, ClickHouse, Postgres 17, MinIO, Redis, Mailhog + init containers).
 - **`driver/`**: Python `3.12` benchmark runner (`uv` project, stdlib runtime only; `ruff` + `mypy --strict` dev tools):
   - `bench.py`: Single-tool `smoke`, `run`, `wow`, and `summarize` commands.
   - `run_equal_truemax_600s.py`: Suite 1 — 3-run `600 s` sustained ingest ceiling, half-rate live visibility, `50k`-span core queries, idle memory, and cold startup.
@@ -67,7 +70,7 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 ```bash
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_truemax_600s.py \
-  --tools cetra,langfuse,laminar,phoenix,opik,mlflow \
+  --tools cetra,langfuse,laminar,phoenix,opik,mlflow,langwatch,helicone \
   --runs 3 \
   --out target/bench-results/equal-truemax-600s
 ```
@@ -88,7 +91,7 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 ```bash
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \
-  --tools cetra phoenix laminar langfuse opik mlflow \
+  --tools cetra phoenix laminar langfuse opik mlflow langwatch helicone \
   --hold-secs 120 \
   --timeout-secs 0 \
   --out-dir target/bench-results/visibility-sweep-120s
