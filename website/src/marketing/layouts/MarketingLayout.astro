@@ -6,7 +6,6 @@ import "../styles/tokens.css";
 import "../styles/base.css";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
-import ReleaseBanner from "../components/ReleaseBanner.astro";
 import { isNoindex } from "../routes.mjs";
 import { SITE_URL } from "../site";
 
@@ -99,7 +98,6 @@ const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsTo
   </head>
   <body>
     <a class="skip-link" href="#main">Skip to content</a>
-    <ReleaseBanner />
     <Header />
     <main id="main" tabindex="-1">
       <slot />

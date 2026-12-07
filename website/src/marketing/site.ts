@@ -42,9 +42,6 @@ export function signupUrl(ref: string, extraQuery = ""): string {
   return url.href;
 }
 
-/** False until the first release; the layout then shows the release banner. */
-export const RELEASED = false;
-
 /** The self-host install commands shown in the copy box (docs: /docs/self-hosting/deploy/). */
 export const INSTALL_COMMANDS = [
   {
