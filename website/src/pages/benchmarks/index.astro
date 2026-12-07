@@ -620,23 +620,6 @@ const jsonLd = [
       <div class="cards" data-bench-cards>
         {headline.map((r) => <BenchmarkCard result={r} products={featured} interactive={true} />)}
       </div>
-      {
-        b.whereOthersLead?.length > 0 && (
-          <div class="caveats" aria-labelledby="bench-caveats-title">
-            <h3 id="bench-caveats-title" class="caveats-title">
-              Where others lead &amp; caveats
-            </h3>
-            <ul class="caveat-grid" role="list">
-              {b.whereOthersLead.map((item) => (
-                <li class="caveat-card">
-                  <p class="caveat-head">{item.title}</p>
-                  <p class="caveat-detail muted">{item.detail}</p>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )
-      }
     </Section>
 
     <Section tone="raised" divider labelledby="visibility-sweep">
@@ -1031,45 +1014,6 @@ const jsonLd = [
     transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
     transition-delay: var(--bar-delay, 0ms);
   }
-  .caveats {
-    margin-top: var(--space-7);
-    padding-top: var(--space-6);
-    border-top: 1px solid var(--line);
-  }
-  .caveats-title {
-    font-family: var(--font-mono);
-    font-size: var(--text-xs);
-    text-transform: uppercase;
-    letter-spacing: var(--tracking-label);
-    color: var(--fg-muted);
-    margin: 0;
-  }
-  .caveat-grid {
-    list-style: none;
-    margin: var(--space-4) 0 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: var(--space-4);
-  }
-  .caveat-card {
-    padding: var(--space-4) var(--space-5);
-    border-radius: var(--radius);
-    border: 1px solid var(--line);
-    background: var(--surface);
-  }
-  .caveat-head {
-    margin: 0;
-    font-size: var(--text-sm);
-    font-weight: 600;
-    color: var(--fg);
-  }
-  .caveat-detail {
-    margin: var(--space-2) 0 0;
-    font-size: var(--text-xs);
-    line-height: 1.55;
-  }
-
   /* Competitor Focus spotlighting across tables */
   .bench-page[data-focus-product] :global(th[data-col]:not(.ours):not(.is-focused)),
   .bench-page[data-focus-product] :global(td[data-col]:not(.ours):not(.is-focused)) {
