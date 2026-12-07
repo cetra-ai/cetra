@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import re
 import statistics
@@ -17,9 +18,13 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from adapters.registry import TOOL_REGISTRY, get_tool_spec
+
 MIB = 1024 * 1024
 DEFAULT_TIMEOUT_SECS = 120
+DEFAULT_MANIFEST_PATH = Path(__file__).resolve().parent / "site_manifest.json"
 _DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_LOAD_METRIC_IDS = frozenset({"load-list", "load-detail", "load-visibility", "load-memory"})
 
 SourceKind = Literal["truemax", "wow", "extended"]
 
@@ -56,7 +61,8 @@ def _as_float(val: object) -> float | None:
     if isinstance(val, bool) or val is None:
         return None
     if isinstance(val, (int, float)):
-        return float(val)
+        f = float(val)
+        return f if math.isfinite(f) else None
     return None
 
 
@@ -339,6 +345,41 @@ def _is_search_timeout_entry(entry: dict[str, Any]) -> bool:
     return entry.get("warm_p50_ms") is None or status == "timeout"
 
 
+def _search_timeout_secs(tool: str) -> int:
+    if tool in TOOL_REGISTRY:
+        return round(get_tool_spec(tool).extended_search_timeout_secs)
+    return DEFAULT_TIMEOUT_SECS
+
+
+def _parse_version_overrides(raw: list[str]) -> dict[str, str]:
+    """Parse `--version tool=version` entries; raise ValueError on bad format or empty parts."""
+    overrides: dict[str, str] = {}
+    for item in raw:
+        if "=" not in item:
+            raise ValueError(f"version override must be tool=version (got {item!r})")
+        tool, ver = item.split("=", 1)
+        tool_id = tool.strip()
+        version = ver.strip()
+        if not tool_id or not version:
+            raise ValueError(
+                f"version override must have non-empty tool and version (got {item!r})"
+            )
+        overrides[tool_id] = version
+    return overrides
+
+
+def _load_manifest(manifest_path: Path | None) -> dict[str, Any]:
+    path = manifest_path if manifest_path is not None else DEFAULT_MANIFEST_PATH
+    if not path.is_file():
+        if manifest_path is not None:
+            raise FileNotFoundError(f"manifest not found: {manifest_path}")
+        return {}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict):
+        raise ValueError("manifest JSON must be an object")
+    return raw
+
+
 def _aggregate_metric_for_tool(
     spec: MetricSpec,
     tool: str,
@@ -358,7 +399,7 @@ def _aggregate_metric_for_tool(
         if tool == "cetra" and any(_is_search_timeout_entry(e) for e in entries):
             raise ValueError(f"{spec.metric_id}: cetra cannot time out")
         if entries and all(_is_search_timeout_entry(e) for e in entries):
-            return {"timeoutSecs": DEFAULT_TIMEOUT_SECS}
+            return {"timeoutSecs": _search_timeout_secs(tool)}
         valid_runs = [
             r
             for r in present_runs
@@ -406,7 +447,24 @@ def _aggregate_metric_for_tool(
         out["min"] = min_val
         out["max"] = max_val
 
-    has_note = existing is not None and "note" in existing
+    derived_note: str | None = None
+    if spec.metric_id in _LOAD_METRIC_IDS:
+        if existing is not None and isinstance(existing.get("note"), str):
+            derived_note = existing["note"]
+        else:
+            target_rates = [
+                tr
+                for r in valid_runs
+                if (tr := _as_float(_dig(r, "m10_mixed", "runs", 0, "target_rate_spans_per_sec")))
+                is not None
+                and tr > 0
+            ]
+            if target_rates:
+                med_rate = statistics.median(target_rates)
+                if med_rate < 1000.0:
+                    derived_note = f"at {round(med_rate):,} spans/s"
+
+    has_note = (existing is not None and "note" in existing) or derived_note is not None
     if spec.extract_p95 is not None and spec.decimals is not None and p95s and not has_note:
         p95_val = round(statistics.median(p95s), spec.decimals)
         if p95_val < value:
@@ -418,11 +476,24 @@ def _aggregate_metric_for_tool(
     if spec.extract_hits is not None and hits_list:
         out["hits"] = round(statistics.median(hits_list))
 
-    if existing is not None:
-        if "context" in existing:
+    if spec.metric_id == "visibility-lag":
+        bg_rates = [
+            br
+            for r in valid_runs
+            if (br := _as_float(_dig(r, "m2_visibility", "bg_rate_spans_per_sec"))) is not None
+            and br > 0
+        ]
+        if bg_rates:
+            out["context"] = f"at {round(statistics.median(bg_rates)):,}/s"
+        elif existing is not None and "context" in existing:
             out["context"] = existing["context"]
-        if "note" in existing:
-            out["note"] = existing["note"]
+    elif existing is not None and "context" in existing:
+        out["context"] = existing["context"]
+
+    if derived_note is not None:
+        out["note"] = derived_note
+    elif existing is not None and "note" in existing:
+        out["note"] = existing["note"]
 
     return out
 
@@ -465,7 +536,9 @@ def _translate_sweep_point(tool: str, pt: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _apply_visibility_sweep(data: dict[str, Any], sweep_path: Path) -> None:
+def _parse_sweep_file(
+    sweep_path: Path, allowed_products: set[str]
+) -> tuple[dict[str, Any], dict[str, list[dict[str, Any]]]]:
     if not sweep_path.is_file():
         raise FileNotFoundError(f"sweep JSON not found: {sweep_path}")
     sweep_raw = json.loads(sweep_path.read_text(encoding="utf-8"))
@@ -480,6 +553,18 @@ def _apply_visibility_sweep(data: dict[str, Any], sweep_path: Path) -> None:
     else:
         raise ValueError("sweep JSON must contain either 'tools' or ('tool', 'points')")
 
+    for tool in tools_points:
+        if tool not in allowed_products:
+            raise ValueError(f"unknown visibilitySweep tool: {tool}")
+
+    return sweep_raw, tools_points
+
+
+def _apply_visibility_sweep(
+    data: dict[str, Any], sweep_path: Path, allowed_products: set[str]
+) -> None:
+    sweep_raw, tools_points = _parse_sweep_file(sweep_path, allowed_products)
+
     sw = data.get("visibilitySweep")
     if not isinstance(sw, dict):
         raise ValueError("template missing visibilitySweep")
@@ -488,7 +573,7 @@ def _apply_visibility_sweep(data: dict[str, Any], sweep_path: Path) -> None:
         raise ValueError("template missing visibilitySweep.series")
 
     for tool in tools_points:
-        if tool not in series:
+        if tool not in allowed_products:
             raise ValueError(f"unknown visibilitySweep tool: {tool}")
 
     if "hold_secs" in sweep_raw and sweep_raw["hold_secs"] is not None:
@@ -528,82 +613,96 @@ def _apply_visibility_sweep(data: dict[str, Any], sweep_path: Path) -> None:
         series[tool] = translated
 
 
-def export_benchmarks_json(
-    *,
-    template_path: Path,
-    truemax_dir: Path | None,
-    wow_dir: Path | None,
-    extended_dir: Path | None,
-    sweep_path: Path | None,
-    out_path: Path,
-    date: str | None = None,
-    cetra_version: str | None = None,
-) -> dict[str, Any]:
-    if not template_path.is_file():
-        raise FileNotFoundError(f"template not found: {template_path}")
+def _derive_disk_breakdown(runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_component: dict[str, list[float]] = {}
+    for run in runs:
+        bd = _dig(run, "m6_disk", "settled_breakdown_bytes")
+        if not isinstance(bd, dict):
+            continue
+        for key, raw_val in bd.items():
+            if not isinstance(key, str) or key == "total" or not key.strip():
+                continue
+            val = _as_float(raw_val)
+            if val is None or val < 0:
+                continue
+            by_component.setdefault(key, []).append(val)
+    scored = [
+        (round(statistics.median(vals) / MIB, 1), label)
+        for label, vals in by_component.items()
+        if vals
+    ]
+    scored.sort(key=lambda pair: (-pair[0], pair[1]))
+    return [{"label": label, "mib": mib} for mib, label in scored]
 
-    data: dict[str, Any] = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8")))
 
-    known_products: set[str] = {
-        p["id"]
-        for p in data.get("products", [])
-        if isinstance(p, dict) and isinstance(p.get("id"), str)
+def _format_probe_rates(rates: list[int]) -> str:
+    formatted = [f"{r:,}" for r in rates]
+    if len(formatted) == 1:
+        return f"{formatted[0]} spans/s"
+    if len(formatted) == 2:
+        return f"{formatted[0]} and {formatted[1]} spans/s"
+    return f"{', '.join(formatted[:-1])}, and {formatted[-1]} spans/s"
+
+
+def _format_probe_outcome(trial: dict[str, Any]) -> str:
+    errors = _as_int(trial.get("errors")) or 0
+    ach = _as_float(trial.get("achieved_spans_per_sec")) or 0.0
+    vis_ms = _as_float(trial.get("visibility_ms"))
+    if errors > 0 and vis_ms is None:
+        return f"{errors:,} errors and visibility timed out (achieved {ach:.1f}/s)"
+    if errors > 0:
+        return f"{errors:,} errors (achieved {ach:.1f}/s)"
+    if vis_ms is None:
+        return f"visibility timed out (achieved {ach:.1f}/s)"
+    return f"achieved {ach:.1f}/s (below target)"
+
+
+def _derive_failed_probe_entry(
+    tool: str,
+    product_name: str,
+    probe_path: Path,
+    truemax_runs: list[dict[str, Any]],
+    ingest_values: dict[str, Any],
+) -> dict[str, str] | None:
+    if not probe_path.is_file():
+        return None
+    raw = json.loads(probe_path.read_text(encoding="utf-8"))
+    if not isinstance(raw, list) or not raw:
+        return None
+    trials = [t for t in raw if isinstance(t, dict) and _as_float(t.get("target_rate")) is not None]
+    if not trials:
+        return None
+
+    target_rates = [
+        tr
+        for r in truemax_runs
+        if (tr := _as_float(_dig(r, "m1_sustained_ingest", "target_rate_spans_per_sec")))
+        is not None
+        and tr > 0
+    ]
+    win_rate: float | None = statistics.median(target_rates) if target_rates else None
+    if win_rate is None:
+        win_rate = _as_float(_dig(ingest_values, tool, "value"))
+    if win_rate is None:
+        return None
+
+    unique_rates = sorted(
+        {round(r) for t in trials if (r := _as_float(t.get("target_rate"))) is not None}
+    )
+    lowest_trial = min(
+        trials,
+        key=lambda t: float(_as_float(t.get("target_rate")) or 0.0),
+    )
+
+    return {
+        "product": product_name,
+        "target": f"{round(win_rate):,} spans/s",
+        "probe": _format_probe_rates(unique_rates),
+        "outcome": _format_probe_outcome(lowest_trial),
     }
 
-    runs_by_source: dict[SourceKind, dict[str, list[dict[str, Any]]]] = {}
-    if truemax_dir is not None:
-        runs_by_source["truemax"] = {
-            t: runs
-            for t, runs in _load_runs_by_tool(truemax_dir, "*-run*.json").items()
-            if t in known_products
-        }
-    if wow_dir is not None:
-        runs_by_source["wow"] = {
-            t: runs
-            for t, runs in _load_runs_by_tool(wow_dir, "*-wow-*.json").items()
-            if t in known_products
-        }
-    if extended_dir is not None:
-        runs_by_source["extended"] = {
-            t: runs for t, runs in _load_extended_runs(extended_dir).items() if t in known_products
-        }
 
-    if date is not None:
-        if not _DATE_RE.match(date):
-            raise ValueError(f"date must be YYYY-MM-DD (got {date!r})")
-        datetime.strptime(date, "%Y-%m-%d")
-        data["date"] = date
-
-    if cetra_version is not None:
-        if not cetra_version.strip():
-            raise ValueError("cetra_version must be non-empty")
-        for prod in data.get("products", []):
-            if isinstance(prod, dict) and prod.get("id") == "cetra":
-                prod["version"] = cetra_version
-                break
-
-    for result in data.get("results", []):
-        if not isinstance(result, dict):
-            continue
-        metric_id = result.get("id")
-        if not isinstance(metric_id, str) or metric_id not in _SPECS_BY_ID:
-            continue
-        spec = _SPECS_BY_ID[metric_id]
-        source_runs = runs_by_source.get(spec.source)
-        if not source_runs:
-            continue
-        values = result.setdefault("values", {})
-        for tool, runs in source_runs.items():
-            existing = values.get(tool)
-            updated = _aggregate_metric_for_tool(
-                spec, tool, runs, existing if isinstance(existing, dict) else None
-            )
-            if updated is not None:
-                values[tool] = updated
-
-    if sweep_path is not None:
-        _apply_visibility_sweep(data, sweep_path)
-
+def _write_json_atomic(out_path: Path, data: dict[str, Any]) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(
         dir=out_path.parent,
@@ -619,6 +718,226 @@ def export_benchmarks_json(
         tmp_path.unlink(missing_ok=True)
         raise
 
+
+def export_benchmarks_json(
+    *,
+    template_path: Path,
+    truemax_dir: Path | None = None,
+    wow_dir: Path | None = None,
+    extended_dir: Path | None = None,
+    sweep_paths: list[Path] | None = None,
+    out_path: Path,
+    manifest_path: Path | None = None,
+    date: str | None = None,
+    version_overrides: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    if not template_path.is_file():
+        raise FileNotFoundError(f"template not found: {template_path}")
+
+    data: dict[str, Any] = copy.deepcopy(json.loads(template_path.read_text(encoding="utf-8")))
+
+    if (
+        truemax_dir is None
+        and wow_dir is None
+        and extended_dir is None
+        and not sweep_paths
+        and date is None
+        and not version_overrides
+    ):
+        _write_json_atomic(out_path, data)
+        return data
+
+    manifest = _load_manifest(manifest_path)
+    manifest_products_raw = manifest.get("products", [])
+    manifest_products: dict[str, dict[str, Any]] = {}
+    manifest_order: dict[str, int] = {}
+    if isinstance(manifest_products_raw, list):
+        for idx, item in enumerate(manifest_products_raw):
+            if isinstance(item, dict) and isinstance(item.get("id"), str):
+                pid = item["id"]
+                manifest_products[pid] = item
+                manifest_order[pid] = idx
+
+    known_products: set[str] = {
+        p["id"]
+        for p in data.get("products", [])
+        if isinstance(p, dict) and isinstance(p.get("id"), str)
+    }
+    allowed_products = known_products | set(manifest_products.keys())
+
+    sweep_tools: set[str] = set()
+    for sweep_path in sweep_paths or ():
+        _, tools_points = _parse_sweep_file(sweep_path, allowed_products)
+        sweep_tools.update(tools_points.keys())
+
+    runs_by_source: dict[SourceKind, dict[str, list[dict[str, Any]]]] = {}
+    if truemax_dir is not None:
+        runs_by_source["truemax"] = {
+            t: runs
+            for t, runs in _load_runs_by_tool(truemax_dir, "*-run*.json").items()
+            if t in allowed_products
+        }
+    if wow_dir is not None:
+        runs_by_source["wow"] = {
+            t: runs
+            for t, runs in _load_runs_by_tool(wow_dir, "*-wow-*.json").items()
+            if t in allowed_products
+        }
+    if extended_dir is not None:
+        runs_by_source["extended"] = {
+            t: runs
+            for t, runs in _load_extended_runs(extended_dir).items()
+            if t in allowed_products
+        }
+
+    # 1. Discover tools across runs and sweeps
+    discovered_tools: set[str] = set(sweep_tools)
+    for source_runs in runs_by_source.values():
+        discovered_tools.update(source_runs.keys())
+
+    # 2. Upsert newly discovered manifest products and sort canonically
+    products_list = data.setdefault("products", [])
+    upserted = False
+    for tid in sorted(discovered_tools):
+        if tid in manifest_products and tid not in known_products:
+            m = manifest_products[tid]
+            products_list.append(
+                {
+                    "id": tid,
+                    "name": m["name"],
+                    "version": m["defaultVersion"],
+                    "setup": m["setup"],
+                    "color": m["color"],
+                }
+            )
+            known_products.add(tid)
+            upserted = True
+
+    if upserted:
+        for prod in products_list:
+            if (
+                isinstance(prod, dict)
+                and isinstance(prod.get("id"), str)
+                and "color" not in prod
+                and prod["id"] in manifest_products
+                and isinstance(manifest_products[prod["id"]].get("color"), str)
+            ):
+                prod["color"] = manifest_products[prod["id"]]["color"]
+        products_list.sort(
+            key=lambda p: manifest_order.get(
+                p.get("id", "") if isinstance(p, dict) else "",
+                len(manifest_order),
+            )
+        )
+
+    # 3. Apply date and version_overrides after upsert
+    if date is not None:
+        if not _DATE_RE.match(date):
+            raise ValueError(f"date must be YYYY-MM-DD (got {date!r})")
+        datetime.strptime(date, "%Y-%m-%d")
+        data["date"] = date
+
+    for tid, ver in (version_overrides or {}).items():
+        if not ver.strip():
+            raise ValueError("version must be non-empty")
+        target_prod = next(
+            (p for p in products_list if isinstance(p, dict) and p.get("id") == tid),
+            None,
+        )
+        if target_prod is None:
+            raise ValueError(f"unknown product in version_overrides: {tid}")
+        target_prod["version"] = ver
+
+    # 4. Update manifest-derived top-level fields when new products were upserted
+    if upserted:
+        if isinstance(manifest.get("reproduce"), str):
+            data["reproduce"] = manifest["reproduce"]
+        if isinstance(manifest.get("exclusions"), list):
+            data["exclusions"] = copy.deepcopy(manifest["exclusions"])
+        featured_raw = manifest.get("featuredProducts")
+        if isinstance(featured_raw, list) and all(
+            isinstance(fid, str) and fid in known_products for fid in featured_raw
+        ):
+            data["featuredProducts"] = list(featured_raw)
+
+    # 5. Aggregate metrics, apply sweeps, and derive diskBreakdown & failedProbes
+    for result in data.get("results", []):
+        if not isinstance(result, dict):
+            continue
+        metric_id = result.get("id")
+        if not isinstance(metric_id, str) or metric_id not in _SPECS_BY_ID:
+            continue
+        spec = _SPECS_BY_ID[metric_id]
+        spec_runs = runs_by_source.get(spec.source)
+        if not spec_runs:
+            continue
+        values = result.setdefault("values", {})
+        for tool, runs in spec_runs.items():
+            existing = values.get(tool)
+            updated = _aggregate_metric_for_tool(
+                spec, tool, runs, existing if isinstance(existing, dict) else None
+            )
+            if updated is not None:
+                values[tool] = updated
+
+    for sweep_path in sweep_paths or ():
+        _apply_visibility_sweep(data, sweep_path, allowed_products)
+
+    for tool, runs in runs_by_source.get("wow", {}).items():
+        items = _derive_disk_breakdown(runs)
+        if items:
+            disk_breakdown = data.setdefault("diskBreakdown", {})
+            if isinstance(disk_breakdown, dict):
+                disk_breakdown[tool] = items
+
+    if truemax_dir is not None:
+        ingest_result = next(
+            (
+                r
+                for r in data.get("results", [])
+                if isinstance(r, dict) and r.get("id") == "ingest-rate"
+            ),
+            None,
+        )
+        ingest_values = (
+            ingest_result.get("values", {})
+            if isinstance(ingest_result, dict) and isinstance(ingest_result.get("values"), dict)
+            else {}
+        )
+        truemax_runs_map = runs_by_source.get("truemax", {})
+        for prod in products_list:
+            if not isinstance(prod, dict):
+                continue
+            prod_id = prod.get("id")
+            name = prod.get("name")
+            if not isinstance(prod_id, str) or not isinstance(name, str):
+                continue
+            probe_path = truemax_dir / "probes" / f"{prod_id}-failed-600s.json"
+            entry = _derive_failed_probe_entry(
+                prod_id,
+                name,
+                probe_path,
+                truemax_runs_map.get(prod_id, []),
+                ingest_values,
+            )
+            if entry is not None:
+                failed_list = data.setdefault("failedProbes", [])
+                if isinstance(failed_list, list):
+                    existing_idx = next(
+                        (
+                            i
+                            for i, item in enumerate(failed_list)
+                            if isinstance(item, dict) and item.get("product") == name
+                        ),
+                        None,
+                    )
+                    if existing_idx is not None:
+                        failed_list[existing_idx] = entry
+                    else:
+                        failed_list.append(entry)
+
+    # 6. Write atomically
+    _write_json_atomic(out_path, data)
     return data
 
 
@@ -638,25 +957,39 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument(
         "--sweep-json",
         type=Path,
+        action="append",
+        default=[],
+        help="Visibility sweep summary.json or sweep-<tool>.json (repeatable)",
+    )
+    ap.add_argument(
+        "--manifest",
+        type=Path,
         default=None,
-        help="Visibility sweep summary.json or sweep-<tool>.json",
+        help="Product manifest JSON (defaults to site_manifest.json alongside this script)",
     )
     ap.add_argument("--date", default=None, help="Override top-level date (YYYY-MM-DD)")
-    ap.add_argument("--cetra-version", default=None, help="Override cetra product version string")
+    ap.add_argument(
+        "--version",
+        action="append",
+        default=[],
+        help="Override product version as tool=version (repeatable)",
+    )
     return ap.parse_args(argv)
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parse_args(argv)
+    version_overrides = _parse_version_overrides(args.version) if args.version else None
     export_benchmarks_json(
         template_path=args.template,
         truemax_dir=args.truemax_dir,
         wow_dir=args.wow_dir,
         extended_dir=args.extended_dir,
-        sweep_path=args.sweep_json,
+        sweep_paths=args.sweep_json or None,
         out_path=args.out,
+        manifest_path=args.manifest,
         date=args.date,
-        cetra_version=args.cetra_version,
+        version_overrides=version_overrides,
     )
     return 0
 

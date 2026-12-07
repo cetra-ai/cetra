@@ -83,7 +83,7 @@ it("answers the site's preview query, whatever its whitespace, with the support 
   const body = (await response.json()) as { rows: Record<string, unknown>[]; truncated: boolean };
   expect(body.truncated).toBe(false);
   expect(body.rows).toEqual([
-    { release: "v2.14", answers: 1317, correctness: 0.78, cost_per_answer: 0.0065 },
-    { release: "before v2.14", answers: 231, correctness: 0.85, cost_per_answer: 0.0064 },
+    { release: "v2.14", answers: 2657, correctness: 0.78, cost_per_answer: 0.0064 },
+    { release: "before v2.14", answers: 488, correctness: 0.86, cost_per_answer: 0.0064 },
   ]);
 });

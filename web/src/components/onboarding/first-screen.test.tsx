@@ -122,12 +122,20 @@ it("shows the project's name", async () => {
 it("links to the migration pages", async () => {
   await renderScreen(<FirstScreen {...PROPS} />);
 
-  const langfuse = screen.getByRole("link", { name: "Switching from Langfuse" });
-  expect(langfuse).toHaveAttribute("href", "https://cetra.sh/docs/integrations/from-langfuse/");
-  expect(langfuse).toHaveAttribute("target", "_blank");
-  const laminar = screen.getByRole("link", { name: "Switching from Laminar" });
-  expect(laminar).toHaveAttribute("href", "https://cetra.sh/docs/integrations/from-laminar/");
-  expect(laminar).toHaveAttribute("target", "_blank");
+  const expected = [
+    ["Langfuse", "https://cetra.sh/docs/integrations/from-langfuse/"],
+    ["LangSmith", "https://cetra.sh/docs/integrations/from-langsmith/"],
+    ["Phoenix", "https://cetra.sh/docs/integrations/from-phoenix/"],
+    ["Laminar", "https://cetra.sh/docs/integrations/from-laminar/"],
+    ["Opik", "https://cetra.sh/docs/integrations/from-opik/"],
+    ["Helicone", "https://cetra.sh/docs/integrations/from-helicone/"],
+    ["Braintrust", "https://cetra.sh/docs/integrations/from-braintrust/"],
+  ] as const;
+  for (const [name, href] of expected) {
+    const link = screen.getByRole("link", { name });
+    expect(link).toHaveAttribute("href", href);
+    expect(link).toHaveAttribute("target", "_blank");
+  }
 });
 
 it("hides the Demo column where the Demo org is off", async () => {
@@ -369,7 +377,7 @@ it("reports the paths", async () => {
   await waitFor(() => {
     expect(onPathChosen).toHaveBeenLastCalledWith("manual");
   });
-  await user.click(screen.getByRole("link", { name: "Switching from Langfuse" }));
+  await user.click(screen.getByRole("link", { name: "Langfuse" }));
   await waitFor(() => {
     expect(onPathChosen).toHaveBeenLastCalledWith("migration");
   });

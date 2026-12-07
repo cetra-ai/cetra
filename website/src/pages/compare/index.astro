@@ -95,7 +95,7 @@ const rows = COMPETITORS.map((slug) => {
   };
 });
 
-/** Show the 3 benchmarked rivals first in both the overview table and deep-dive grid. */
+/** Show the benchmarked rivals first in both the overview table and deep-dive grid. */
 const matrixRows = [...rows].sort((a, b) => Number(b.measured) - Number(a.measured));
 const latestChecked = formatDate(
   [...rows]
@@ -182,7 +182,7 @@ const jsonLd = [
       <dl class="short-version-proof">
         <div class="proof-row">
           <dt class="proof-value">
-            {minIngestMultiple}×–{maxIngestMultiple}×
+            {minIngestMultiple.toLocaleString("en-US")}×–{maxIngestMultiple.toLocaleString("en-US")}×
           </dt>
           <dd class="proof-label">more traffic on the same hardware</dd>
         </div>

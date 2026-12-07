@@ -17,8 +17,13 @@ import type { FirstRunPath } from "@/lib/analytics";
 import { DEMO_ORG_SLUG, DEMO_PROJECT_SLUG } from "@/lib/demo-org";
 
 const MIGRATION_LINKS = [
-  { label: "Switching from Langfuse", href: "https://cetra.sh/docs/integrations/from-langfuse/" },
-  { label: "Switching from Laminar", href: "https://cetra.sh/docs/integrations/from-laminar/" },
+  { label: "Langfuse", href: "https://cetra.sh/docs/integrations/from-langfuse/" },
+  { label: "LangSmith", href: "https://cetra.sh/docs/integrations/from-langsmith/" },
+  { label: "Phoenix", href: "https://cetra.sh/docs/integrations/from-phoenix/" },
+  { label: "Laminar", href: "https://cetra.sh/docs/integrations/from-laminar/" },
+  { label: "Opik", href: "https://cetra.sh/docs/integrations/from-opik/" },
+  { label: "Helicone", href: "https://cetra.sh/docs/integrations/from-helicone/" },
+  { label: "Braintrust", href: "https://cetra.sh/docs/integrations/from-braintrust/" },
 ] as const;
 
 /** D-FR-3's first screen: Connect your app, and Explore the Demo org when `demo` is true. */
@@ -141,9 +146,15 @@ function ConnectColumn({
       ) : (
         <p className="text-body">Ask a project admin to connect the app.</p>
       )}
-      <ul className="flex flex-col gap-1 text-body">
-        {MIGRATION_LINKS.map((link) => (
-          <li key={link.href}>
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-body">
+        <span className="text-muted-foreground">Switching from:</span>
+        {MIGRATION_LINKS.map((link, index) => (
+          <span key={link.href} className="inline-flex items-center gap-1.5">
+            {index > 0 ? (
+              <span aria-hidden="true" className="text-muted-foreground">
+                ·
+              </span>
+            ) : null}
             <a
               href={link.href}
               target="_blank"
@@ -153,9 +164,9 @@ function ConnectColumn({
             >
               {link.label}
             </a>
-          </li>
+          </span>
         ))}
-      </ul>
+      </div>
       <details className="group rounded-md border" open={createdKey !== undefined || undefined}>
         <summary className="cursor-pointer px-3 py-2 text-body font-medium">Manual setup</summary>
         <div className="flex flex-col gap-3 px-3 pb-3">

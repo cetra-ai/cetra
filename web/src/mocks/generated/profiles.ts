@@ -133,7 +133,7 @@ export const CODING_PROFILE: Profile = {
   },
   tokens: { inMin: 10_000, inSpan: 290_000, outMin: 500, outSpan: 7_500 },
   price: { input: 3, output: 15 },
-  sessions: { kind: "pool", share: 0.3, pool: 60, prefix: "task-" },
+  sessions: { kind: "runs", share: 0.3, min: 2, max: 8, prefix: "task-" },
   turnGap: { min: 60_000, max: 1_800_000 },
   users: { kind: "pool", share: 1, pool: 12, prefix: "dev-", label: "Developer" },
   traceMetadata: codingTraceMetadata,

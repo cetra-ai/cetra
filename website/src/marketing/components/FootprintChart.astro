@@ -1,17 +1,18 @@
 ---
+import { findResult, type loadBenchmarks } from "../data/benchmarks.mjs";
 import {
-  barPercent,
-  findResult,
-  formatEntry,
-  formatRatio,
-  type loadBenchmarks,
-} from "../data/benchmarks.mjs";
+  computeFootprintPanelModel,
+  type PageResult,
+  type ProductMeta,
+  productColor,
+} from "../lib/bench-focus.mjs";
 
 type Benchmarks = ReturnType<typeof loadBenchmarks>;
 interface Props {
   benchmarks: Benchmarks;
+  featuredIds?: string[];
 }
-const { benchmarks } = Astro.props;
+const { benchmarks, featuredIds = benchmarks.featuredProducts } = Astro.props;
 
 const PANELS = [
   { id: "disk", title: "Disk for 1M spans", subtitle: "Settled on-disk storage · lower is better" },
@@ -27,57 +28,43 @@ const PANELS = [
   },
 ] as const;
 
-const panels = PANELS.map((panel) => {
-  const r = findResult(benchmarks, panel.id);
-  const cetraVal = r.values.cetra?.value ?? 1;
-  const maxVal = Math.max(
-    1,
-    ...Object.values(r.values).flatMap((v) => (v.value !== undefined ? [v.value] : [])),
-  );
-  const maxRatio = maxVal / cetraVal;
-  const rows = benchmarks.products
-    .map((p) => {
-      const v = r.values[p.id];
-      const val = v?.value ?? 0;
-      const ours = p.id === "cetra";
-      const ratio = !ours && val > 0 ? val / cetraVal : null;
-      return {
-        product: p,
-        ours,
-        valueText: v ? formatEntry(v, r.unit) : "—",
-        ratioText: ratio && ratio >= 1.1 ? `${formatRatio(ratio)}` : null,
-        width: barPercent(val, maxVal),
-      };
-    })
-    .sort((a, z) => (a.ours ? -1 : z.ours ? 1 : a.width - z.width));
+const productsById: Record<string, ProductMeta> = Object.fromEntries(
+  benchmarks.products.map((p) => [p.id, { id: p.id, name: p.name, color: productColor(p) }]),
+);
 
-  return {
-    title: panel.title,
-    subtitle: panel.subtitle,
-    cetraHeadline: formatEntry(r.values.cetra, r.unit),
-    upTo: `up to ${formatRatio(maxRatio)} ${r.unit === "s" ? "faster" : "less"}`,
-    rows,
-  };
-});
+const panels = PANELS.map((panel) => ({
+  ...panel,
+  ...computeFootprintPanelModel(
+    findResult(benchmarks, panel.id) as PageResult,
+    productsById,
+    featuredIds,
+  ),
+}));
 ---
 
 <div class="footprint-grid" data-visual-bars>
   {
     panels.map((panel) => (
-      <article class="f-card">
+      <article class="f-card" data-panel-id={panel.id}>
         <div class="f-head">
           <div>
             <p class="f-eyebrow">{panel.title}</p>
             <p class="f-figure">{panel.cetraHeadline}</p>
           </div>
-          <span class="f-badge">{panel.upTo}</span>
+          <span
+            class:list={["f-badge", panel.badgeNeutral && "f-badge--neutral"]}
+            data-panel-badge
+            hidden={panel.badgeText === null}
+          >
+            {panel.badgeText ?? ""}
+          </span>
         </div>
         <p class="f-sub muted">{panel.subtitle}</p>
         <ul class="f-rows" role="list">
           {panel.rows.map((row) => (
-            <li class:list={["f-row", row.ours && "f-row--ours"]} data-product={row.product.id}>
+            <li class:list={["f-row", row.ours && "f-row--ours"]} data-product={row.id}>
               <div class="f-row-top">
-                <span class="f-name">{row.product.name}</span>
+                <span class="f-name">{row.name}</span>
                 <span class="f-val">
                   {row.valueText}
                   {row.ratioText && <span class="f-ratio muted"> ({row.ratioText})</span>}
@@ -138,6 +125,14 @@ const panels = PANELS.map((panel) => {
     border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
+  .f-badge--neutral {
+    color: var(--fg-muted);
+    border-color: var(--line-strong);
+    background: var(--band-bg);
+  }
+  .f-badge[hidden] {
+    display: none;
+  }
   .f-sub {
     font-size: var(--text-xs);
     margin-top: var(--space-1);
@@ -149,27 +144,27 @@ const panels = PANELS.map((panel) => {
     display: grid;
     gap: var(--space-3);
   }
-  .f-row {
+  .f-rows :global(.f-row) {
     transition: opacity 0.2s ease;
   }
-  .f-row-top {
+  .f-rows :global(.f-row-top) {
     display: flex;
     justify-content: space-between;
     align-items: baseline;
     gap: var(--space-2);
     font-size: var(--text-xs);
   }
-  .f-name {
+  .f-rows :global(.f-name) {
     color: var(--fg-muted);
   }
-  .f-val {
+  .f-rows :global(.f-val) {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
   }
-  .f-ratio {
+  .f-rows :global(.f-ratio) {
     font-size: 0.72rem;
   }
-  .f-track {
+  .f-rows :global(.f-track) {
     display: block;
     height: 0.55rem;
     margin-top: 0.3rem;
@@ -178,7 +173,7 @@ const panels = PANELS.map((panel) => {
     border: 1px solid var(--line);
     overflow: hidden;
   }
-  .f-fill {
+  .f-rows :global(.f-fill) {
     display: block;
     height: 100%;
     border-radius: 999px;
@@ -186,20 +181,20 @@ const panels = PANELS.map((panel) => {
     transform-origin: left center;
     transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .footprint-grid.is-armed .f-fill {
+  .footprint-grid.is-armed :global(.f-fill) {
     transform: scaleX(0);
     transition: none;
   }
-  .footprint-grid.is-armed.is-visible .f-fill {
+  .footprint-grid.is-armed.is-visible :global(.f-fill) {
     transform: scaleX(1);
     transition: transform 0.75s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .f-row--ours .f-name,
-  .f-row--ours .f-val {
+  .f-rows :global(.f-row--ours .f-name),
+  .f-rows :global(.f-row--ours .f-val) {
     color: var(--accent);
     font-weight: 600;
   }
-  .f-row--ours .f-fill {
+  .f-rows :global(.f-row--ours .f-fill) {
     background: var(--accent);
     box-shadow: 0 0 10px rgb(45 212 191 / 0.55);
   }
@@ -209,3 +204,70 @@ const panels = PANELS.map((panel) => {
     }
   }
 </style>
+
+<script>
+  import {
+    activeProductIds,
+    computeFootprintPanelModel,
+    escapeHtml,
+    type PageResult,
+    type ProductMeta,
+  } from "../lib/bench-focus.mjs";
+
+  interface PageData {
+    featuredIds: string[];
+    products: Record<string, ProductMeta>;
+    results: Record<string, PageResult>;
+  }
+
+  const page = document.querySelector<HTMLElement>("[data-bench-page]");
+  if (page) {
+    let cachedData: PageData | null = null;
+    const getPageData = (): PageData | null => {
+      if (cachedData) return cachedData;
+      const el = document.getElementById("bench-page-data");
+      if (!el?.textContent) return null;
+      cachedData = JSON.parse(el.textContent) as PageData;
+      return cachedData;
+    };
+
+    page.addEventListener("bench:focus", (event) => {
+      const data = getPageData();
+      if (!data) return;
+      const focused = (event as CustomEvent<{ product?: string }>).detail?.product ?? "all";
+      const visibleIds = activeProductIds(data.featuredIds, focused);
+
+      const panels = page.querySelectorAll<HTMLElement>("[data-panel-id]");
+      for (const panel of panels) {
+        const panelId = panel.dataset.panelId;
+        const r = panelId ? data.results[panelId] : undefined;
+        if (!r) continue;
+
+        const model = computeFootprintPanelModel(r, data.products, visibleIds);
+        const rowsHost = panel.querySelector<HTMLElement>(".f-rows");
+        if (rowsHost) {
+          rowsHost.innerHTML = model.rows
+            .map(
+              (row) => `<li class="f-row${row.ours ? " f-row--ours" : ""}" data-product="${escapeHtml(row.id)}">
+                <div class="f-row-top">
+                  <span class="f-name">${escapeHtml(row.name)}</span>
+                  <span class="f-val">${escapeHtml(row.valueText)}${row.ratioText ? `<span class="f-ratio muted"> (${escapeHtml(row.ratioText)})</span>` : ""}</span>
+                </div>
+                <span class="f-track" aria-hidden="true">
+                  <span class="f-fill" style="width: ${row.width}%"></span>
+                </span>
+              </li>`,
+            )
+            .join("");
+        }
+
+        const badge = panel.querySelector<HTMLElement>("[data-panel-badge]");
+        if (badge) {
+          badge.hidden = model.badgeText === null;
+          badge.textContent = model.badgeText ?? "";
+          badge.classList.toggle("f-badge--neutral", model.badgeNeutral);
+        }
+      }
+    });
+  }
+</script>

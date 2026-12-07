@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""3x repeated 600s true-max M1 hold + M2-M7 equal-runs suite across all 4 platforms."""
+"""3x repeated 600s true-max M1 hold + M2-M7 equal-runs suite across registered platforms."""
 
 from __future__ import annotations
 
@@ -73,6 +73,8 @@ def run_hold_trial(
         str(seed),
         "--threads",
         "2",
+        "--otlp-dialect",
+        cfg.otlp_dialect,
         "load",
         "--endpoint",
         cfg.endpoint,
@@ -177,6 +179,7 @@ def run_tool(
     out_dir: Path,
     corpus: Path,
     gen_bin: Path,
+    skip_preload: bool = False,
 ) -> None:
     candidate_rates = get_tool_spec(tool).truemax_candidate_rates
     target = LocalTarget()
@@ -291,7 +294,7 @@ def run_tool(
             adapter.start()
             adapter.wait_ready()
 
-            m2_rate = max(float(winning_rate) / 2.0, 10.0)
+            m2_rate = max(float(winning_rate) / 2.0, 1.0)
             m2, _ = measure_m2_visibility(
                 adapter,
                 gen_fast,
@@ -305,40 +308,54 @@ def run_tool(
                 flush=True,
             )
 
-            # Reset and preload 50k unique spans for M3/M4/M6.
-            adapter.reset()
-            adapter.start()
-            adapter.wait_ready()
-            preload_rate = min(max(float(winning_rate) * 0.8, 50.0), 15000.0)
-            preload = gen_orig.load(
-                adapter,
-                offset=1_000_000,
-                rate=preload_rate,
-                target_spans=PRELOAD_SPANS,
-                spread_hours=10.0,
-            )
-            wait_trace_visible(adapter, str(preload["last_trace_id"]), timeout_secs=180.0)
-            adapter.settle()
-            disk_bytes = adapter.disk_bytes()
-            accepted = max(int(preload["accepted_spans"]), 1)
-            m6 = {
-                "stored_spans": accepted,
-                "disk_bytes": disk_bytes,
-                "bytes_per_million_spans": int(disk_bytes * 1_000_000 / accepted),
-                "mib_per_million_spans": round((disk_bytes * 1_000_000 / accepted) / (1024**2), 2),
-            }
-            thirty_ids = list(preload.get("thirty_span_trace_ids", []))
-            m3_m4 = measure_m3_m4_queries(adapter, thirty_ids, warm_iterations=QUERY_ITERS)
-            lu = m3_m4["list_unfiltered"]
-            lf = m3_m4["list_filtered_chat"]
-            td = m3_m4["trace_detail_30_spans"]
-            print(
-                f"[{tool} run {run_idx}] M3 list={lu['warm_p50_ms']}/{lu['warm_p95_ms']}ms "
-                f"chat={lf['warm_p50_ms']}/{lf['warm_p95_ms']}ms "
-                f"M4 detail={td['p50_ms']}/{td['p95_ms']}ms "
-                f"M6={m6['mib_per_million_spans']} MiB/1M",
-                flush=True,
-            )
+            m3_m4: dict[str, Any] | None = None
+            m6: dict[str, Any] | None = None
+            preload_summary: dict[str, Any] | None = None
+            post_preload_rss: int | None = None
+            if not skip_preload:
+                # Reset and preload 50k unique spans for M3/M4/M6.
+                adapter.reset()
+                adapter.start()
+                adapter.wait_ready()
+                preload_rate = min(max(float(winning_rate) * 0.8, 1.0), 15000.0)
+                preload = gen_orig.load(
+                    adapter,
+                    offset=1_000_000,
+                    rate=preload_rate,
+                    target_spans=PRELOAD_SPANS,
+                    spread_hours=10.0,
+                )
+                wait_trace_visible(adapter, str(preload["last_trace_id"]), timeout_secs=180.0)
+                adapter.settle()
+                disk_bytes = adapter.disk_bytes()
+                accepted = max(int(preload["accepted_spans"]), 1)
+                m6 = {
+                    "stored_spans": accepted,
+                    "disk_bytes": disk_bytes,
+                    "bytes_per_million_spans": int(disk_bytes * 1_000_000 / accepted),
+                    "mib_per_million_spans": round(
+                        (disk_bytes * 1_000_000 / accepted) / (1024**2), 2
+                    ),
+                }
+                thirty_ids = list(preload.get("thirty_span_trace_ids", []))
+                m3_m4 = measure_m3_m4_queries(adapter, thirty_ids, warm_iterations=QUERY_ITERS)
+                lu = m3_m4["list_unfiltered"]
+                lf = m3_m4["list_filtered_chat"]
+                td = m3_m4["trace_detail_30_spans"]
+                post_preload_rss = adapter.memory_bytes()
+                preload_summary = {
+                    "sent_spans": preload["sent_spans"],
+                    "accepted_spans": preload["accepted_spans"],
+                    "rejected_spans": preload["rejected_spans"],
+                    "elapsed_secs": round(float(preload["elapsed_secs"]), 2),
+                }
+                print(
+                    f"[{tool} run {run_idx}] M3 list={lu['warm_p50_ms']}/{lu['warm_p95_ms']}ms "
+                    f"chat={lf['warm_p50_ms']}/{lf['warm_p95_ms']}ms "
+                    f"M4 detail={td['p50_ms']}/{td['p95_ms']}ms "
+                    f"M6={m6['mib_per_million_spans']} MiB/1M",
+                    flush=True,
+                )
 
             payload: dict[str, Any] = {
                 "timestamp_utc": datetime.now(UTC).isoformat(),
@@ -351,22 +368,24 @@ def run_tool(
                 "footprint": adapter.footprint(),
                 "m1_sustained_ingest": m1,
                 "m2_visibility": m2,
-                "m3_m4_queries": m3_m4,
                 "m5_memory": {
                     "idle_rss_bytes": m7["idle_rss_bytes"],
                     "held_rss_median_bytes": m1["held_rss_median_bytes"],
                     "held_rss_peak_bytes": m1["held_rss_peak_bytes"],
-                    "post_preload_rss_bytes": adapter.memory_bytes(),
+                    **(
+                        {"post_preload_rss_bytes": post_preload_rss}
+                        if post_preload_rss is not None
+                        else {}
+                    ),
                 },
-                "m6_disk": m6,
                 "m7_startup": m7,
-                "preload": {
-                    "sent_spans": preload["sent_spans"],
-                    "accepted_spans": preload["accepted_spans"],
-                    "rejected_spans": preload["rejected_spans"],
-                    "elapsed_secs": round(float(preload["elapsed_secs"]), 2),
-                },
             }
+            if m3_m4 is not None:
+                payload["m3_m4_queries"] = m3_m4
+            if m6 is not None:
+                payload["m6_disk"] = m6
+            if preload_summary is not None:
+                payload["preload"] = preload_summary
             out_file = out_dir / f"{tool}-run{run_idx}-{int(time.time())}.json"
             out_file.write_text(json.dumps(payload, indent=2) + "\n")
             print(f"[{tool} run {run_idx}] wrote {out_file}", flush=True)
@@ -393,6 +412,11 @@ def main(argv: list[str] | None = None) -> int:
         default=str(DEFAULT_CORPUS),
     )
     ap.add_argument("--gen-bin", default=str(GEN_BIN))
+    ap.add_argument(
+        "--skip-preload",
+        action="store_true",
+        help="Skip the 50k-span preload (M3/M4/M6) for ultra-low-throughput targets",
+    )
     args = ap.parse_args(argv)
 
     tools = [x.strip() for x in args.tools.split(",") if x.strip()]
@@ -411,6 +435,7 @@ def main(argv: list[str] | None = None) -> int:
             out_dir=out_dir,
             corpus=corpus,
             gen_bin=gen_bin,
+            skip_preload=args.skip_preload,
         )
     summarize_directory(out_dir, cetra_key="cetra")
     print(f"\n[truemax-600s] ALL DONE, summarized -> {out_dir / 'summary.json'}", flush=True)

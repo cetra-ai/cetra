@@ -16,6 +16,10 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - Browser feedback (`@cetra-ai/sdk/browser` `feedback()`) no longer requires `baseUrl` when called with a Cloud `pk-cetra-<cell>-…` public key.
 - `npx @cetra-ai/cli init` and the web UI SDK setup snippets omit `CETRA_BASE_URL` on Cloud cells while keeping it for self-hosted instances and raw OpenTelemetry exporters.
 
+### Fixed
+
+- The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.
+
 ## [0.1.0-rc.5] - 2026-12-07
 
 ### Upgrade notes

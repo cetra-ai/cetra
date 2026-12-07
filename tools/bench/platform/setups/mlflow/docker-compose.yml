@@ -1,0 +1,60 @@
+# Official MLflow GenAI 3.18.0 production PostgreSQL setup
+# Source: mlflow/mlflow docs/docs/self-hosting/architecture/tracking-server.mdx
+# Version: MLflow 3.18.0 (full image with psycopg2) + PostgreSQL 17 (images pinned by digest)
+services:
+  mlflow:
+    image: ghcr.io/mlflow/mlflow:v3.18.0-full@sha256:a8459ca08b1e8a0dc287b4e226d4f2338f56052d7e2d333a4aa5891be0670919
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:5000:5000"
+    command:
+      - mlflow
+      - server
+      - --backend-store-uri
+      - postgresql+psycopg2://postgres:postgres@db:5432/postgres
+      - --artifacts-destination
+      - /mlartifacts
+      - --host
+      - "0.0.0.0"
+      - --port
+      - "5000"
+      - --workers
+      - "4"
+      - --allowed-hosts
+      - "*"
+    volumes:
+      - mlflow_artifacts:/mlartifacts
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=3)",
+        ]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  db:
+    image: docker.io/postgres:17@sha256:87c8b42f423b45d5247e6aa8fdb2e7762fec164c68a50fe3eb07e7bfcaf4dbcf
+    restart: always
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=postgres
+    volumes:
+      - database_data:/var/lib/postgresql/data
+
+volumes:
+  database_data:
+    driver: local
+  mlflow_artifacts:
+    driver: local

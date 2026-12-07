@@ -12,7 +12,7 @@
         "https://github.com/mlflow/mlflow/blob/master/docker-compose/docker-compose.yml"
       ],
       "status": "yes",
-      "short": "Server, SQL database, artifact store"
+      "short": "2 services: server + SQL DB"
     },
     "selfHostLicence": {
       "value": "Apache 2.0, fully open source; no paid tier of the self-hosted code",
@@ -121,8 +121,8 @@
       "short": "3 coding agents"
     }
   },
-  "stack": ["Tracking server", "SQL backend", "Artifact store"],
-  "strengths": ["selfHostStack", "sql", "alerts"],
+  "stack": ["Tracking server", "PostgreSQL"],
+  "strengths": ["otel", "sql", "alerts"],
   "chooseThem": [
     "Covers LLM tracing, evaluation, prompt registry, AI gateway and classic ML experiment tracking in one tool",
     "Apache 2.0 licence with no paid tier of the self-hosted code",

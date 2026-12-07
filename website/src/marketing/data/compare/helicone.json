@@ -13,7 +13,7 @@
         "https://docs.helicone.ai/getting-started/self-host/docker.md"
       ],
       "status": "yes",
-      "short": "8 services incl. Kafka"
+      "short": "7 services incl. ClickHouse"
     },
     "selfHostLicence": {
       "value": "Apache-2.0; Helm chart for production is offered to Enterprise customers on request",
@@ -130,16 +130,7 @@
       "short": "Claude Code, Codex via proxy"
     }
   },
-  "stack": [
-    "Web",
-    "Jawn API",
-    "Postgres",
-    "ClickHouse",
-    "MinIO",
-    "Redis",
-    "Kafka",
-    "Worker proxies"
-  ],
+  "stack": ["Web", "Jawn API", "Postgres", "ClickHouse", "MinIO", "Redis", "Mailhog"],
   "strengths": ["selfHostStack", "sql", "codingAgents"],
   "chooseThem": [
     "Gateway with a base-URL change, 100+ providers, automatic fallbacks and caching",

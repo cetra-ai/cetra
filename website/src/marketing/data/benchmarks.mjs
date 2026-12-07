@@ -15,7 +15,11 @@ import { textProblems } from "./compare.mjs";
  *   context?: string,
  *   note?: string,
  * }} Value
- * @typedef {{ id: string, name: string, version: string, setup: string }} Product
+ * @typedef {{ id: string, name: string, version: string, setup: string, color?: string }} Product
+ * @typedef {{ label: string, mib: number }} DiskComponent
+ * @typedef {{ product: string, target: string, probe: string, outcome: string }} FailedProbe
+ * @typedef {{ name: string, reason: string }} Exclusion
+ * @typedef {{ short: string, detail: string }} Omission
  * @typedef {{ id: string, title: string, lede: string }} Group
  * @typedef {{ id: string, group: string, label: string, method: string, unit: Unit,
  *   better: "higher" | "lower", values: Record<string, Value> }} Result
@@ -42,22 +46,31 @@ import { textProblems } from "./compare.mjs";
  *   dataset: string,
  *   reproduce: string,
  *   products: Product[],
+ *   featuredProducts: string[],
  *   groups: Group[],
  *   results: Result[],
  *   headline: string[],
  *   home: string[],
  *   whereOthersLead: Caveat[],
  *   visibilitySweep: VisibilitySweep,
+ *   diskBreakdown?: Record<string, DiskComponent[]>,
+ *   failedProbes?: FailedProbe[],
+ *   exclusions?: Exclusion[],
+ *   methodologyNotes?: Caveat[],
+ *   omissions?: Record<string, Omission>,
  * }} Benchmarks
  */
 
 export const UNITS = ["spans/s", "req/s", "ms", "s", "MiB", "services"];
+export const FEATURED_COUNT = 4;
 export const HEADLINE_COUNT = 6;
 export const HOME_COUNT = 3;
+export const WHERE_OTHERS_LEAD_MAX = 8;
 /** A headline lead must still read above "1×" once rounded to one decimal. */
 export const MIN_HEADLINE_LEAD = 1.05;
+export const HEX_COLOR = /^#[0-9a-f]{6}$/i;
 export const LABEL_MAX = 60;
-export const METHOD_MAX = 120;
+export const METHOD_MAX = 200;
 export const NOTE_MAX = 60;
 export const CAVEAT_TITLE_MAX = 80;
 export const CAVEAT_DETAIL_MAX = 260;
@@ -165,6 +178,22 @@ export function leadWords(unit) {
   }
 }
 
+/**
+ * The featured products in display order.
+ * @param {Benchmarks} b
+ * @returns {Product[]}
+ */
+export function featuredProducts(b) {
+  const byId = new Map(b.products.map((p) => [p.id, p]));
+  /** @type {Product[]} */
+  const out = [];
+  for (const id of b.featuredProducts) {
+    const p = byId.get(id);
+    if (p) out.push(p);
+  }
+  return out;
+}
+
 /** The competitors' names, "Langfuse, Laminar and Phoenix". @param {Benchmarks} b */
 export function competitorNames(b) {
   const names = b.products.slice(1).map((p) => p.name);
@@ -197,14 +226,16 @@ export function comparable(own, other) {
  * The best competitor value comparable with cetra's, and cetra's lead over it (above 1 when
  * cetra is ahead, 1 on a tie); null when no value is comparable.
  * @param {Result} result
+ * @param {readonly string[]} [productIds]
  * @returns {{ id: string, value: number, ratio: number } | null}
  */
-export function lead(result) {
+export function lead(result, productIds) {
   const own = result.values.cetra;
   if (!own || own.value === undefined) return null;
   const ownValue = own.value;
+  const allowed = productIds ? new Set(productIds) : null;
   const rivals = Object.entries(result.values).filter(
-    ([id, v]) => id !== "cetra" && comparable(own, v),
+    ([id, v]) => id !== "cetra" && (!allowed || allowed.has(id)) && comparable(own, v),
   );
   if (rivals.length === 0) return null;
   const higher = result.better === "higher";
@@ -255,6 +286,39 @@ export function behind(result, id) {
   return `${formatRatio(ratio)} ${behindWords(result.unit)}`;
 }
 
+/** The word after a competitor's lead ratio, by unit: "3.8× faster", "1.4× less". @param {Unit} unit */
+export function aheadWords(unit) {
+  switch (unit) {
+    case "ms":
+    case "s":
+      return "faster";
+    case "MiB":
+      return "less";
+    case "services":
+      return "fewer";
+    default:
+      return "more";
+  }
+}
+
+/**
+ * How far a competitor leads cetra on a result ("3.8× faster"); null when its value cannot be
+ * compared with cetra's or its lead is under `MIN_HEADLINE_LEAD`.
+ * @param {Result} result @param {string} id
+ * @returns {string | null}
+ */
+export function ahead(result, id) {
+  const own = result.values.cetra;
+  const other = result.values[id];
+  if (id === "cetra" || !own || !other || !comparable(own, other)) return null;
+  const ownValue = /** @type {number} */ (own.value);
+  const otherValue = /** @type {number} */ (other.value);
+  if (ownValue === 0 || otherValue === 0) return null;
+  const inverseRatio = result.better === "higher" ? otherValue / ownValue : ownValue / otherValue;
+  if (inverseRatio < MIN_HEADLINE_LEAD) return null;
+  return `${formatRatio(inverseRatio)} ${aheadWords(result.unit)}`;
+}
+
 /** @param {Benchmarks} b @param {string} id @returns {Result} */
 export function findResult(b, id) {
   const result = b.results.find((r) => r.id === id);
@@ -288,6 +352,29 @@ function isIsoDate(s) {
   if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
   const d = new Date(`${s}T00:00:00Z`);
   return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+/** Validate an optional array of object records whose string fields must be filled and pass textProblems. */
+function checkTextRecords(problems, list, name, fields) {
+  if (list === undefined) return;
+  if (!Array.isArray(list)) {
+    problems.push(`${name} must be an array`);
+    return;
+  }
+  list.forEach((entry, index) => {
+    const prefix = `${name}[${index}]`;
+    if (!entry || typeof entry !== "object") {
+      problems.push(`${prefix}: must be an object`);
+      return;
+    }
+    for (const field of fields) {
+      if (isFilled(entry[field])) {
+        problems.push(...textProblems(`${prefix}.${field}`, entry[field]));
+      } else {
+        problems.push(`${prefix}.${field}: must be a non-empty string`);
+      }
+    }
+  });
 }
 
 /**
@@ -335,9 +422,28 @@ export function validate(b, now) {
       if (!isFilled(p.name) || !isFilled(p.version) || !isFilled(p.setup)) {
         problems.push(`product ${p.id}: name, version and setup are required`);
       }
+      if (p.color !== undefined && (typeof p.color !== "string" || !HEX_COLOR.test(p.color))) {
+        problems.push(`product ${p.id}: color must be #rrggbb`);
+      }
       if (productIds.has(p.id)) problems.push(`duplicate product ${p.id}`);
       productIds.add(p.id);
     });
+  }
+
+  // Featured products.
+  const featuredIds = Array.isArray(b.featuredProducts) ? b.featuredProducts : null;
+  const expectedFeatured = Math.min(FEATURED_COUNT, productIds.size);
+  const featuredValid =
+    featuredIds !== null &&
+    expectedFeatured > 0 &&
+    featuredIds.length === expectedFeatured &&
+    featuredIds[0] === "cetra" &&
+    new Set(featuredIds).size === expectedFeatured &&
+    featuredIds.every((id) => typeof id === "string" && productIds.has(id));
+  if (productIds.size > 0 && !featuredValid) {
+    problems.push(
+      `featuredProducts must list ${expectedFeatured} distinct products starting with cetra`,
+    );
   }
 
   // Groups.
@@ -486,13 +592,6 @@ export function validate(b, now) {
         }
       }
 
-      // Cetra must lead every comparable value (design §14 answer 8).
-      if (found.length === 0) {
-        const best = lead(o);
-        if (best && best.ratio < 1) {
-          found.push(`${id}: cetra does not lead (${best.id} is better)`);
-        }
-      }
       if (found.length === 0) passed.set(id, o);
 
       problems.push(...found, ...text);
@@ -502,7 +601,7 @@ export function validate(b, now) {
     }
   }
 
-  // Headline: five different results, each one cetra beats on a comparable value.
+  // Headline: six different results, each one cetra beats on a comparable value (including featured).
   const headline = Array.isArray(b.headline) ? b.headline : null;
   if (
     !headline ||
@@ -521,9 +620,15 @@ export function validate(b, now) {
       problems.push(`headline ${id}: no such result`);
     const r = passed.get(id);
     if (!r) continue;
-    const best = lead(r);
-    if (!best || best.ratio < MIN_HEADLINE_LEAD)
+    const bestAll = lead(r);
+    if (!bestAll || bestAll.ratio < MIN_HEADLINE_LEAD) {
       problems.push(`headline ${id}: no comparable value cetra beats`);
+    } else if (featuredValid) {
+      const bestFeatured = lead(r, featuredIds);
+      if (!bestFeatured || bestFeatured.ratio < MIN_HEADLINE_LEAD) {
+        problems.push(`headline ${id}: no featured comparable value cetra beats`);
+      }
+    }
   }
 
   // Home: three different headline results.
@@ -538,13 +643,13 @@ export function validate(b, now) {
     problems.push(`home must list ${HOME_COUNT} different headline results`);
   }
 
-  // Where others lead: 1..5 caveats.
+  // Where others lead: 1..WHERE_OTHERS_LEAD_MAX caveats.
   if (
     !Array.isArray(b.whereOthersLead) ||
     b.whereOthersLead.length < 1 ||
-    b.whereOthersLead.length > 5
+    b.whereOthersLead.length > WHERE_OTHERS_LEAD_MAX
   ) {
-    problems.push("whereOthersLead must have 1 to 5 items");
+    problems.push(`whereOthersLead must have 1 to ${WHERE_OTHERS_LEAD_MAX} items`);
   } else {
     b.whereOthersLead.forEach((c, index) => {
       if (!c || typeof c !== "object") {
@@ -619,6 +724,74 @@ export function validate(b, now) {
             problems.push(`${prefix}: ms must be a number above 0 when not rejected`);
           }
         });
+      }
+    }
+  }
+
+  // Optional disk breakdown, failed probes, exclusions, and methodology notes.
+  if (b.diskBreakdown !== undefined) {
+    if (!b.diskBreakdown || typeof b.diskBreakdown !== "object" || Array.isArray(b.diskBreakdown)) {
+      problems.push("diskBreakdown must be an object");
+    } else {
+      for (const [pid, items] of Object.entries(b.diskBreakdown)) {
+        if (!productIds.has(pid)) {
+          problems.push(`diskBreakdown: unknown product ${pid}`);
+        }
+        if (!Array.isArray(items) || items.length === 0) {
+          problems.push(`diskBreakdown.${pid}: must be a non-empty array`);
+          continue;
+        }
+        items.forEach((item, index) => {
+          const prefix = `diskBreakdown.${pid}[${index}]`;
+          if (!item || typeof item !== "object") {
+            problems.push(`${prefix}: must be an object`);
+            return;
+          }
+          if (isFilled(item.label)) {
+            problems.push(...textProblems(`${prefix}.label`, item.label));
+          } else {
+            problems.push(`${prefix}.label: must be a non-empty string`);
+          }
+          if (!Number.isFinite(item.mib) || item.mib < 0) {
+            problems.push(`${prefix}.mib: must be a non-negative number`);
+          }
+        });
+      }
+    }
+  }
+
+  checkTextRecords(problems, b.failedProbes, "failedProbes", [
+    "product",
+    "target",
+    "probe",
+    "outcome",
+  ]);
+  checkTextRecords(problems, b.exclusions, "exclusions", ["name", "reason"]);
+  checkTextRecords(problems, b.methodologyNotes, "methodologyNotes", ["title", "detail"]);
+
+  if (b.omissions !== undefined) {
+    if (!b.omissions || typeof b.omissions !== "object" || Array.isArray(b.omissions)) {
+      problems.push("omissions must be an object");
+    } else {
+      for (const [pid, item] of Object.entries(b.omissions)) {
+        if (!productIds.has(pid)) {
+          problems.push(`omissions: unknown product ${pid}`);
+        }
+        const prefix = `omissions.${pid}`;
+        if (!item || typeof item !== "object" || Array.isArray(item)) {
+          problems.push(`${prefix}: must be an object`);
+          continue;
+        }
+        if (isText(item.short, 30) && isFilled(item.short)) {
+          problems.push(...textProblems(`${prefix}.short`, item.short));
+        } else {
+          problems.push(`${prefix}.short: must be 1 to 30 characters`);
+        }
+        if (isText(item.detail, 160) && isFilled(item.detail)) {
+          problems.push(...textProblems(`${prefix}.detail`, item.detail));
+        } else {
+          problems.push(`${prefix}.detail: must be 1 to 160 characters`);
+        }
       }
     }
   }

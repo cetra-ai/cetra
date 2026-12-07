@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  ahead,
+  aheadWords,
   barPercent,
   behind,
   competitorNames,
+  featuredProducts,
   findResult,
   formatCompactCount,
   formatEntry,
@@ -19,7 +22,7 @@ import {
 } from "./benchmarks.mjs";
 
 const data = () => structuredClone(loadBenchmarks());
-const today = () => new Date("2026-12-02T00:00:00Z");
+const today = () => new Date("2026-12-07T00:00:00Z");
 const find = (d, id) => d.results.find((r) => r.id === id);
 
 test("the file is valid", () => {
@@ -88,7 +91,10 @@ test("leadWords", () => {
 
 test("competitorNames lists the competitors, or the one there is", () => {
   const d = data();
-  assert.equal(competitorNames(d), "Langfuse, Laminar and Phoenix");
+  assert.equal(
+    competitorNames(d),
+    "Langfuse, Opik, Phoenix, Laminar, LangWatch, MLflow and Helicone",
+  );
   d.products = d.products.slice(0, 2);
   assert.equal(competitorNames(d), "Langfuse");
 });
@@ -96,10 +102,10 @@ test("competitorNames lists the competitors, or the one there is", () => {
 test("lead picks the best comparable competitor", () => {
   const d = loadBenchmarks();
   const cases = [
-    ["ingest-rate", "langfuse", "40.3×"],
+    ["ingest-rate", "mlflow", "32.2×"],
     ["search-phrase", "laminar", "26.2×"],
     ["concurrent-throughput", "laminar", "16×"],
-    ["restore", "phoenix", "66.4×"],
+    ["restore", "mlflow", "41.2×"],
     ["disk", "phoenix", "10.2×"],
     ["idle-memory", "phoenix", "6.1×"],
   ];
@@ -112,7 +118,12 @@ test("lead picks the best comparable competitor", () => {
 
 test("lead ignores values with another hit count, and returns null when none is left", () => {
   const d = data();
-  assert.equal(lead(findResult(d, "search-chinese")), null);
+  const zh = findResult(d, "search-chinese");
+  assert.equal(lead(zh).id, "opik");
+  zh.values.opik.hits = 0;
+  zh.values.mlflow.hits = 0;
+  assert.equal(lead(zh), null);
+
   assert.equal(lead(findResult(d, "search-long")).id, "laminar");
   const lf = findResult(d, "search-long").values.langfuse;
   lf.value = 1;
@@ -122,21 +133,63 @@ test("lead ignores values with another hit count, and returns null when none is 
 });
 
 test("lead ignores values with a note", () => {
-  assert.equal(lead(findResult(loadBenchmarks(), "load-visibility")).id, "langfuse");
+  const d = data();
+  const row = findResult(d, "load-visibility");
+  row.values.phoenix.value = 50;
+  assert.equal(lead(row).id, "mlflow");
 });
 
 test("findResult throws on an unknown id", () => {
   assert.throws(() => findResult(loadBenchmarks(), "no-such-result"), /no result no-such-result/);
 });
 
-test("a result where a comparable competitor is better is rejected", () => {
+test("non-headline competitor lead is accepted and reported by ahead()", () => {
   const d = data();
   const lf = find(d, "trace-list").values.langfuse;
   lf.value = 1;
   delete lf.min;
   delete lf.max;
   delete lf.p95;
-  assert.ok(validate(d, today()).includes("trace-list: cetra does not lead (langfuse is better)"));
+  assert.deepEqual(validate(d, today()), []);
+  assert.equal(ahead(find(d, "trace-list"), "langfuse"), "5.9× faster");
+
+  assert.equal(aheadWords("ms"), "faster");
+  assert.equal(aheadWords("s"), "faster");
+  assert.equal(aheadWords("MiB"), "less");
+  assert.equal(aheadWords("services"), "fewer");
+  assert.equal(aheadWords("spans/s"), "more");
+  assert.equal(aheadWords("req/s"), "more");
+
+  const mk = (unit, better, cetra, other) => ({
+    id: "x",
+    group: "g",
+    label: "l",
+    method: "m",
+    unit,
+    better,
+    values: { cetra, rival: other },
+  });
+  assert.equal(ahead(mk("s", "lower", { value: 4.5 }, { value: 1.5 }), "rival"), "3× faster");
+  assert.equal(ahead(mk("MiB", "lower", { value: 200 }, { value: 100 }), "rival"), "2× less");
+  assert.equal(ahead(mk("services", "lower", { value: 7 }, { value: 2 }), "rival"), "3.5× fewer");
+  assert.equal(
+    ahead(mk("spans/s", "higher", { value: 100 }, { value: 350 }), "rival"),
+    "3.5× more",
+  );
+  assert.equal(ahead(mk("ms", "lower", { value: 10 }, { value: 9.8 }), "rival"), null);
+  assert.equal(ahead(mk("ms", "lower", { value: 10 }, { value: 5, note: "n" }), "rival"), null);
+  assert.equal(ahead(mk("ms", "lower", { value: 0 }, { value: 5 }), "rival"), null);
+  assert.equal(ahead(mk("ms", "lower", { value: 10 }, { value: 5 }), "cetra"), null);
+  assert.equal(ahead(mk("ms", "lower", { value: 10 }, { value: 5 }), "missing"), null);
+});
+
+test("a headline result where a comparable competitor is better is rejected", () => {
+  const d = data();
+  const lf = find(d, "ingest-rate").values.langfuse;
+  lf.value = 100000;
+  delete lf.min;
+  delete lf.max;
+  assert.ok(validate(d, today()).includes("headline ingest-rate: no comparable value cetra beats"));
 });
 
 test("a tie is accepted", () => {
@@ -162,6 +215,9 @@ test("a better competitor value with a note is accepted", () => {
 
 test("a headline result with no comparable value is rejected", () => {
   const d = data();
+  const zh = find(d, "search-chinese");
+  zh.values.opik.hits = 0;
+  zh.values.mlflow.hits = 0;
   d.headline[2] = "search-chinese";
   assert.ok(
     validate(d, today()).includes("headline search-chinese: no comparable value cetra beats"),
@@ -183,8 +239,8 @@ test("headline must have six different results", () => {
 test("unknown product, missing cetra value, bad unit, bad better", () => {
   const cases = [
     [
-      (d) => (find(d, "trace-list").values.helicone = { value: 10 }),
-      "trace-list: unknown product helicone",
+      (d) => (find(d, "trace-list").values["unknown-tool"] = { value: 10 }),
+      "trace-list: unknown product unknown-tool",
     ],
     [(d) => delete find(d, "trace-list").values.cetra, "trace-list: no value for cetra"],
     [
@@ -266,16 +322,22 @@ test("a banned word in a label is reported", () => {
 });
 
 test("the date", () => {
+  const shiftDay = (days) => {
+    const dt = today();
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
+
   const d1 = data();
   d1.date = "2026-13-01";
   assert.ok(validate(d1, today()).includes("date must be YYYY-MM-DD"));
 
   const d2 = data();
-  d2.date = "2026-12-05";
+  d2.date = shiftDay(3);
   assert.ok(validate(d2, today()).includes("date is in the future"));
 
   const d3 = data();
-  d3.date = "2026-12-03";
+  d3.date = shiftDay(1);
   assert.deepEqual(validate(d3, today()), []);
 });
 
@@ -317,7 +379,7 @@ test("formatValue rounds before picking the unit and decimals", () => {
 test("a headline lead that rounds to 1× is rejected", () => {
   const b = data();
   const r = b.results.find((x) => x.id === "idle-memory");
-  for (const id of ["phoenix", "laminar", "langfuse"]) {
+  for (const id of b.products.slice(1).map((p) => p.id)) {
     r.values[id].value = 89; // 1.03× cetra's 86.7
     delete r.values[id].min;
     delete r.values[id].max;
@@ -390,7 +452,7 @@ test("min, max, and p95 bounds validation", () => {
 
 test("context does not disqualify comparison and is validated as text", () => {
   const d = data();
-  assert.equal(lead(find(d, "visibility-lag")).id, "phoenix");
+  assert.equal(lead(find(d, "visibility-lag")).id, "helicone");
   find(d, "visibility-lag").values.cetra.context = "blazing fast";
   assert.ok(validate(d, today()).includes("visibility-lag.cetra.context: banned word blazing"));
 
@@ -408,15 +470,16 @@ test("runs and whereOthersLead validation", () => {
 
   const d2 = data();
   d2.whereOthersLead = [];
-  assert.ok(validate(d2, today()).includes("whereOthersLead must have 1 to 5 items"));
+  assert.ok(validate(d2, today()).includes("whereOthersLead must have 1 to 8 items"));
 
   const d3 = data();
-  d3.whereOthersLead.push(
-    { title: "A", detail: "B" },
-    { title: "C", detail: "D" },
-    { title: "E", detail: "F" },
-  );
-  assert.ok(validate(d3, today()).includes("whereOthersLead must have 1 to 5 items"));
+  while (d3.whereOthersLead.length < 8) {
+    d3.whereOthersLead.push({ title: "A", detail: "B" });
+  }
+  assert.deepEqual(validate(d3, today()), []);
+
+  d3.whereOthersLead.push({ title: "Overflow", detail: "Nine items" });
+  assert.ok(validate(d3, today()).includes("whereOthersLead must have 1 to 8 items"));
 
   const d4 = data();
   d4.whereOthersLead[0].title = "x".repeat(81);
@@ -509,4 +572,143 @@ test("visibility sweep formatters and validation", () => {
       "visibilitySweep.series.phoenix[4]: rejected cannot also set ms",
     ),
   );
+});
+
+test("featuredProducts helper and validation", () => {
+  const d = data();
+  assert.deepEqual(
+    featuredProducts(d).map((p) => p.id),
+    d.featuredProducts,
+  );
+
+  const d1 = data();
+  d1.featuredProducts = ["langfuse", "cetra", "laminar", "phoenix"];
+  assert.ok(
+    validate(d1, today()).includes(
+      "featuredProducts must list 4 distinct products starting with cetra",
+    ),
+  );
+
+  const d2 = data();
+  d2.featuredProducts = ["cetra", "langfuse", "langfuse", "phoenix"];
+  assert.ok(
+    validate(d2, today()).includes(
+      "featuredProducts must list 4 distinct products starting with cetra",
+    ),
+  );
+
+  const d3 = data();
+  d3.featuredProducts = ["cetra", "langfuse", "phoenix"];
+  assert.ok(
+    validate(d3, today()).includes(
+      "featuredProducts must list 4 distinct products starting with cetra",
+    ),
+  );
+
+  const d4 = data();
+  d4.featuredProducts = ["cetra", "langfuse", "laminar", "unknown-tool"];
+  assert.ok(
+    validate(d4, today()).includes(
+      "featuredProducts must list 4 distinct products starting with cetra",
+    ),
+  );
+});
+
+test("Product.color validation", () => {
+  const d1 = data();
+  d1.products[1].color = "orange";
+  assert.ok(validate(d1, today()).includes("product langfuse: color must be #rrggbb"));
+
+  const d2 = data();
+  delete d2.products[1].color;
+  assert.deepEqual(validate(d2, today()), []);
+});
+
+test("scoped lead(result, productIds) and headline featured check", () => {
+  const d = data();
+  const r = findResult(d, "ingest-rate");
+  assert.equal(lead(r).id, "mlflow");
+  assert.equal(lead(r, d.featuredProducts).id, "langfuse");
+  assert.equal(lead(r, ["cetra", "laminar", "phoenix"]).id, "laminar");
+  assert.equal(lead(r, ["cetra"]), null);
+
+  // Add a non-featured product that cetra beats, and make all featured rivals non-comparable.
+  const d2 = data();
+  d2.products.push({
+    id: "rival-extra",
+    name: "RivalExtra",
+    version: "1.0.0",
+    setup: "2 containers",
+    color: "#38bdf8",
+  });
+  for (const res of d2.results) {
+    res.values["rival-extra"] = { value: res.better === "higher" ? 1 : 999999 };
+    if (res.values.cetra.hits !== undefined) res.values["rival-extra"].hits = res.values.cetra.hits;
+  }
+  d2.visibilitySweep.series["rival-extra"] = d2.visibilitySweep.series.cetra.map((pt) => ({
+    ...pt,
+  }));
+
+  const hr = find(d2, "ingest-rate");
+  for (const id of d2.featuredProducts.slice(1)) {
+    hr.values[id].note = "capped";
+  }
+  assert.ok(
+    validate(d2, today()).includes(
+      "headline ingest-rate: no featured comparable value cetra beats",
+    ),
+  );
+});
+
+test("diskBreakdown, failedProbes, exclusions, and methodologyNotes validation", () => {
+  const d1 = data();
+  d1.diskBreakdown = [];
+  assert.ok(validate(d1, today()).includes("diskBreakdown must be an object"));
+
+  const d2 = data();
+  d2.diskBreakdown.ghost = [{ label: "data", mib: 10 }];
+  assert.ok(validate(d2, today()).includes("diskBreakdown: unknown product ghost"));
+
+  const d3 = data();
+  d3.diskBreakdown.cetra = [];
+  assert.ok(validate(d3, today()).includes("diskBreakdown.cetra: must be a non-empty array"));
+
+  const d4 = data();
+  d4.diskBreakdown.cetra = [{ label: "A powerful index", mib: -1 }];
+  const p4 = validate(d4, today());
+  assert.ok(p4.includes("diskBreakdown.cetra[0].label: banned word powerful"));
+  assert.ok(p4.includes("diskBreakdown.cetra[0].mib: must be a non-negative number"));
+
+  const d5 = data();
+  d5.failedProbes = [{ product: "Cetra", target: "", probe: "43k", outcome: "seamless fail" }];
+  const p5 = validate(d5, today());
+  assert.ok(p5.includes("failedProbes[0].product: write cetra in lower case"));
+  assert.ok(p5.includes("failedProbes[0].target: must be a non-empty string"));
+  assert.ok(p5.includes("failedProbes[0].outcome: banned word seamless"));
+
+  const d6 = data();
+  d6.exclusions = [{ name: "Tool", reason: "blazing fast" }];
+  assert.ok(validate(d6, today()).includes("exclusions[0].reason: banned word blazing"));
+
+  const d7 = data();
+  d7.methodologyNotes = [
+    { title: "Valid note", detail: "Honest methodological detail for cetra." },
+  ];
+  assert.deepEqual(validate(d7, today()), []);
+
+  d7.methodologyNotes.push({ title: "Bad", detail: "Simply unsupported" });
+  assert.ok(validate(d7, today()).includes("methodologyNotes[1].detail: banned word simply"));
+
+  const d8 = data();
+  d8.omissions = [];
+  assert.ok(validate(d8, today()).includes("omissions must be an object"));
+
+  const d9 = data();
+  d9.omissions = {
+    ghost: { short: "", detail: "A powerful excuse" },
+  };
+  const p9 = validate(d9, today());
+  assert.ok(p9.includes("omissions: unknown product ghost"));
+  assert.ok(p9.includes("omissions.ghost.short: must be 1 to 30 characters"));
+  assert.ok(p9.includes("omissions.ghost.detail: banned word powerful"));
 });
