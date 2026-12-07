@@ -50,14 +50,22 @@ import { formatMoney, formatUnits, monthlyPrice, OVERAGE_PER_100K, PLANS } from 
  * }} CompetitorEditorial
  */
 
-/** @type {readonly ("langfuse" | "laminar" | "phoenix")[]} */
-export const MEASURED_COMPETITORS = ["langfuse", "laminar", "phoenix"];
+/** @type {readonly ("langfuse" | "laminar" | "phoenix" | "opik" | "mlflow" | "langwatch" | "helicone")[]} */
+export const MEASURED_COMPETITORS = [
+  "langfuse",
+  "laminar",
+  "phoenix",
+  "opik",
+  "mlflow",
+  "langwatch",
+  "helicone",
+];
 
 /**
- * Type guard narrowing a competitor slug to the 3 measured benchmark rivals
+ * Type guard narrowing a competitor slug to the 7 measured benchmark rivals
  * (needed under strict TS in `[slug].astro` when passing `slug` to `HeadToHeadBench.astro`).
  * @param {string} slug
- * @returns {slug is "langfuse" | "laminar" | "phoenix"}
+ * @returns {slug is "langfuse" | "laminar" | "phoenix" | "opik" | "mlflow" | "langwatch" | "helicone"}
  */
 export function isMeasuredCompetitor(slug) {
   return MEASURED_COMPETITORS.includes(/** @type {any} */ (slug));
@@ -68,7 +76,7 @@ const [freePlan, starterPlan, proPlan] = PLANS;
 /**
  * Computes live benchmark comparison strings for one measured competitor.
  * @param {import("./benchmarks.mjs").Benchmarks} b
- * @param {"langfuse" | "laminar" | "phoenix"} id
+ * @param {"langfuse" | "laminar" | "phoenix" | "opik" | "mlflow" | "langwatch" | "helicone"} id
  */
 function benchMetrics(b, id) {
   const ingest = findResult(b, "ingest-rate");
@@ -76,6 +84,7 @@ function benchMetrics(b, id) {
   const conc = findResult(b, "concurrent-throughput");
   const disk = findResult(b, "disk");
   const idle = findResult(b, "idle-memory");
+  const coldStart = findResult(b, "cold-start");
   const restore = findResult(b, "restore");
   const services = findResult(b, "services");
   const loadVis = findResult(b, "load-visibility");
@@ -92,13 +101,15 @@ function benchMetrics(b, id) {
   const themSearchVal = search.values[id];
   const cetraConc = /** @type {number} */ (conc.values.cetra.value);
   const themConcVal = conc.values[id];
-  const themConc = /** @type {number} */ (themConcVal.value);
   const cetraDisk = /** @type {number} */ (disk.values.cetra.value);
-  const themDisk = /** @type {number} */ (disk.values[id].value);
+  const themDiskVal = disk.values[id];
   const cetraIdle = /** @type {number} */ (idle.values.cetra.value);
   const themIdle = /** @type {number} */ (idle.values[id].value);
+  const cetraStart = /** @type {number} */ (coldStart.values.cetra.value);
+  const themStart = /** @type {number} */ (coldStart.values[id].value);
   const cetraRestore = /** @type {number} */ (restore.values.cetra.value);
-  const themRestore = /** @type {number} */ (restore.values[id].value);
+  const themRestoreVal = restore.values[id];
+  const themLoadVisVal = loadVis.values[id];
 
   return {
     ingestCetra: formatEntry(ingest.values.cetra, ingest.unit),
@@ -106,31 +117,38 @@ function benchMetrics(b, id) {
     ingestRatio: formatRatio(cetraIngest / themIngest),
     lagRate: formatUnits(defaultRate),
     lagCetra: formatSweepDuration(/** @type {number} */ (cetraLagPt.ms)),
-    lagThem: themLagPt.rejected
-      ? `Rejected (${formatCompactCount(themLagPt.errors)} errors)`
-      : formatSweepDuration(/** @type {number} */ (themLagPt.ms)),
+    lagThem:
+      themLagPt.rejected && themLagPt.errors === 0
+        ? "Timed out (> 30m)"
+        : themLagPt.rejected
+          ? `Rejected (${formatCompactCount(themLagPt.errors)} errors)`
+          : formatSweepDuration(/** @type {number} */ (themLagPt.ms)),
     lagThemErrors: themLagPt.errors,
     searchCetra: formatEntry(search.values.cetra, search.unit),
-    searchThem: formatEntry(themSearchVal, search.unit),
+    searchThem: themSearchVal ? formatEntry(themSearchVal, search.unit) : null,
     searchRatio:
-      themSearchVal.value !== undefined ? formatRatio(themSearchVal.value / cetraSearch) : null,
+      themSearchVal?.value !== undefined ? formatRatio(themSearchVal.value / cetraSearch) : null,
     concCetra: formatEntry(conc.values.cetra, conc.unit),
-    concThem: formatEntry(themConcVal, conc.unit),
-    concRatio: formatRatio(cetraConc / themConc),
-    concThemNote: themConcVal.note ?? null,
+    concThem: themConcVal ? formatEntry(themConcVal, conc.unit) : null,
+    concRatio: themConcVal?.value !== undefined ? formatRatio(cetraConc / themConcVal.value) : null,
+    concThemNote: themConcVal?.note ?? null,
     diskCetra: formatEntry(disk.values.cetra, disk.unit),
-    diskThem: formatEntry(disk.values[id], disk.unit),
-    diskRatio: formatRatio(themDisk / cetraDisk),
+    diskThem: themDiskVal ? formatEntry(themDiskVal, disk.unit) : null,
+    diskRatio: themDiskVal?.value !== undefined ? formatRatio(themDiskVal.value / cetraDisk) : null,
     idleCetra: formatEntry(idle.values.cetra, idle.unit),
     idleThem: formatEntry(idle.values[id], idle.unit),
     idleRatio: formatRatio(themIdle / cetraIdle),
+    coldStartCetra: formatEntry(coldStart.values.cetra, coldStart.unit),
+    coldStartThem: formatEntry(coldStart.values[id], coldStart.unit),
+    coldStartRatio: formatRatio(themStart / cetraStart),
     restoreCetra: formatEntry(restore.values.cetra, restore.unit),
-    restoreThem: formatEntry(restore.values[id], restore.unit),
-    restoreRatio: formatRatio(themRestore / cetraRestore),
+    restoreThem: themRestoreVal ? formatEntry(themRestoreVal, restore.unit) : null,
+    restoreRatio:
+      themRestoreVal?.value !== undefined ? formatRatio(themRestoreVal.value / cetraRestore) : null,
     servicesCetra: formatEntry(services.values.cetra, services.unit),
     servicesThem: formatEntry(services.values[id], services.unit),
-    loadVisThem: formatEntry(loadVis.values[id], loadVis.unit),
-    loadVisThemNote: loadVis.values[id].note ?? null,
+    loadVisThem: themLoadVisVal ? formatEntry(themLoadVisVal, loadVis.unit) : null,
+    loadVisThemNote: themLoadVisVal?.note ?? null,
   };
 }
 
@@ -143,6 +161,10 @@ function buildEditorials() {
   const lf = benchMetrics(b, "langfuse");
   const lm = benchMetrics(b, "laminar");
   const ph = benchMetrics(b, "phoenix");
+  const op = benchMetrics(b, "opik");
+  const ml = benchMetrics(b, "mlflow");
+  const lw = benchMetrics(b, "langwatch");
+  const hc = benchMetrics(b, "helicone");
 
   const freePrice = formatMoney(freePlan.priceMonthly);
   const freeUnits = formatUnits(freePlan.includedUnits);
@@ -794,11 +816,10 @@ function buildEditorials() {
         "Out-of-band OTLP + built-in online evals/experiments vs proxy-first logging (no eval runner): 1 Rust binary vs 8 services incl. Kafka and ClickHouse.",
       ogTagline:
         "Out-of-band OTLP, built-in online evals & experiments, and 1 binary vs 8 services.",
-      measuredInBenchmarks: false,
+      measuredInBenchmarks: true,
       verdict: {
         headline: "Full observability and evaluations without a proxy bottleneck",
-        summary:
-          "Helicone started as an LLM proxy gateway, and it shows in its architecture: it has no direct OTLP endpoint, does not run evaluations (and deprecated Experiments in September 2025), and splits self-hosting across eight services including Kafka, ClickHouse, MinIO and Worker proxies. cetra takes out-of-band OpenTelemetry over HTTP and gRPC into one binary with built-in online LLM judges, experiments, prompts and issue detection.",
+        summary: `Helicone started as an LLM proxy gateway, and it shows in its architecture: on the same machine it sustained ${hc.ingestThem} vs cetra's ${hc.ingestCetra} (${hc.ingestRatio} faster, with ${hc.lagThem} and ${formatCompactCount(hc.lagThemErrors)} errors at ${hc.lagRate}/s), uses ${hc.idleThem} idle RAM vs cetra's ${hc.idleCetra} (${hc.coldStartThem} vs ${hc.coldStartCetra} startup), does not run evaluations, and splits self-hosting across 7 containers. cetra takes out-of-band OpenTelemetry over HTTP and gRPC into one binary with built-in online LLM judges, experiments, prompts and issue detection.`,
         wedges: [
           {
             label: "Instrumentation & critical path",
@@ -921,11 +942,10 @@ function buildEditorials() {
         "1 Rust binary with self-hosted users/RBAC vs 8 services (Java, Python, ClickHouse, MySQL, ZooKeeper) with no self-hosted user management; full SQL vs OQL.",
       ogTagline:
         "1 binary with self-hosted users & RBAC vs 8 containers (Java, ClickHouse, ZooKeeper), plus SQL.",
-      measuredInBenchmarks: false,
+      measuredInBenchmarks: true,
       verdict: {
         headline: "One binary with real self-hosted auth instead of eight services",
-        summary:
-          "Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services (Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO and ZooKeeper) with zero user management. cetra gives self-hosted teams built-in users, roles and instance-level OIDC out of the box in one Rust binary, plus full SQL and OTLP gRPC.",
+        summary: `Opik packs Apache-2.0 evaluation and agent optimization features, but self-hosting it means running eight services with zero user management. On the same hardware cetra sustained ${op.ingestCetra} vs Opik's ${op.ingestThem} (${op.ingestRatio} faster; Opik rejected ${formatCompactCount(op.lagThemErrors)} spans at ${op.lagRate}/s), stored 1M spans in ${op.diskCetra} vs ${op.diskThem} (${op.diskRatio} less disk), searched 1M spans ${op.searchRatio} faster (${op.searchCetra} vs ${op.searchThem}), and used ${op.idleCetra} vs ${op.idleThem} idle RAM (${op.restoreCetra} vs ${op.restoreThem} restart).`,
         wedges: [
           {
             label: "Self-hosted stack",
@@ -1050,11 +1070,10 @@ function buildEditorials() {
       tagline: `Unlimited Cloud seats from ${starterBase}/month instead of €29 per core-seat, 1 Rust binary instead of 8 services, native OTLP gRPC, and instant error fingerprinting.`,
       hubSummary: `Unlimited seats from ${starterBase}/mo vs €29/core-seat/mo: 1 Rust binary vs 8 services (ClickHouse, Postgres, Redis, NLP, LangEvals), plus OTLP gRPC and UI SQL console.`,
       ogTagline: `Unlimited seats from ${starterBase}/mo vs €29/seat, 1 binary vs 8 services, and OTLP gRPC.`,
-      measuredInBenchmarks: false,
+      measuredInBenchmarks: true,
       verdict: {
-        headline: "Unlimited team seats and one binary instead of €29/seat and eight services",
-        summary:
-          "LangWatch combines tracing, evaluations, agent scenario simulations and an AI gateway, but Growth pricing bills €29 per core-seat every month, OTLP is HTTP-only, and self-hosting requires eight services across ClickHouse, PostgreSQL, Redis, NLP and LangEvals workers. cetra gives unlimited seats on every paid Cloud tier, one MIT binary, OTLP HTTP + gRPC, a UI SQL console and instant error fingerprinting.",
+        headline: "Unlimited team seats and one binary instead of €29/seat and seven services",
+        summary: `LangWatch combines tracing, evaluations, agent scenario simulations and an AI gateway, but Growth pricing bills €29 per core-seat every month, OTLP is HTTP-only, and self-hosting coordinates seven containers. On the same machine cetra sustained ${lw.ingestCetra} vs LangWatch's ${lw.ingestThem} (${lw.ingestRatio} faster; LangWatch hit the > 30m drain cap at ${lw.lagRate}/s), used ${lw.idleCetra} vs ${lw.idleThem} idle RAM, and started in ${lw.coldStartCetra} vs ${lw.coldStartThem}.`,
         wedges: [
           {
             label: "Cloud team pricing",
@@ -1176,11 +1195,10 @@ function buildEditorials() {
         "Columnar Rust LLM observability + managed Cloud vs classic ML server: zero external SQL DB, built-in trace alerts, full SQL console, and online judges without an AI Gateway.",
       ogTagline:
         "Managed Cloud outside Databricks, zero external DB, trace alerts, SQL & standalone online evals.",
-      measuredInBenchmarks: false,
+      measuredInBenchmarks: true,
       verdict: {
         headline: "Purpose-built LLM observability without Databricks lock-in or an external DB",
-        summary:
-          "MLflow added GenAI tracing on top of its classic ML tracking server, which still requires an external SQL database and artifact store, offers no hosted tier on mlflow.org outside Databricks, lacks trace alerting and full SQL, and ties automatic online evaluations to an AI Gateway endpoint. cetra is engineered from the ground up for LLM traces in one columnar binary, and offers transparent managed Cloud.",
+        summary: `MLflow added GenAI tracing on top of its classic ML tracking server backed by PostgreSQL, with no hosted tier on mlflow.org outside Databricks and no trace alerting or full SQL. On the same machine cetra sustained ${ml.ingestCetra} vs MLflow's ${ml.ingestThem} (${ml.ingestRatio} faster; ${ml.lagCetra} vs ${ml.lagThem} at ${ml.lagRate}/s), stored 1M spans in ${ml.diskCetra} vs ${ml.diskThem} (${ml.diskRatio} less disk), searched 1M spans ${ml.searchRatio} faster (${ml.searchCetra} vs ${ml.searchThem}), and used ${ml.idleCetra} vs ${ml.idleThem} idle RAM (${ml.restoreCetra} vs ${ml.restoreThem} restart).`,
         wedges: [
           {
             label: "Managed Cloud & stack",

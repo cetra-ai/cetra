@@ -11,7 +11,7 @@ import {
 import { formatDate } from "../data/compare.mjs";
 
 interface Props {
-  slug: "langfuse" | "laminar" | "phoenix";
+  slug: "langfuse" | "laminar" | "phoenix" | "opik" | "mlflow" | "langwatch" | "helicone";
   themName: string;
 }
 
@@ -35,10 +35,19 @@ if (!cetraLagPt || cetraLagPt.ms === undefined || !themLagPt) {
   throw new Error(`benchmarks.json: missing visibilitySweep point at ${defaultRate} for ${slug}`);
 }
 const lagRejected = Boolean(themLagPt.rejected);
+const lagDrainTimeout = lagRejected && themLagPt.errors === 0;
 const lagCetraDisplay = formatSweepDuration(cetraLagPt.ms);
-const lagThemDisplay = lagRejected
-  ? `Rejected (${formatCompactCount(themLagPt.errors)} errors)`
-  : formatSweepDuration(mustNumber(themLagPt.ms, `visibilitySweep.${slug}.ms`));
+const lagThemDisplay = lagDrainTimeout
+  ? "Timed out (> 30m)"
+  : lagRejected
+    ? `Rejected (${formatCompactCount(themLagPt.errors)} errors)`
+    : formatSweepDuration(mustNumber(themLagPt.ms, `visibilitySweep.${slug}.ms`));
+const lagThemNote =
+  !lagRejected && themLagPt.errors > 0
+    ? `${Math.round(themLagPt.achieved).toLocaleString("en-US")}/s achieved · ${formatCompactCount(themLagPt.errors)} errors`
+    : lagDrainTimeout
+      ? `Queued ${Math.round(themLagPt.achieved).toLocaleString("en-US")}/s · 0 HTTP errors`
+      : undefined;
 const lagMax =
   !lagRejected && themLagPt.ms !== undefined ? Math.max(cetraLagPt.ms, themLagPt.ms) : 1000;
 const lagCetraBar = lagRejected
@@ -46,48 +55,11 @@ const lagCetraBar = lagRejected
   : barPercent(cetraLagPt.ms, lagMax);
 const lagThemBar =
   lagRejected || themLagPt.ms === undefined ? 100 : barPercent(themLagPt.ms, lagMax);
-const lagBadge =
-  lagRejected || themLagPt.ms === undefined
+const lagBadge = lagDrainTimeout
+  ? "Instant vs > 30m drain"
+  : lagRejected || themLagPt.ms === undefined
     ? "Zero errors vs rejected"
     : `${formatRatio(themLagPt.ms / cetraLagPt.ms)} faster`;
-
-const search = findResult(b, "search-phrase");
-const searchCetraVal = search.values.cetra;
-const searchThemVal = search.values[slug];
-if (!searchCetraVal || !searchThemVal) {
-  throw new Error(`benchmarks.json: missing search-phrase for ${slug}`);
-}
-const searchCetraNum = mustNumber(searchCetraVal.value, "search-phrase.cetra");
-const searchTimeout = searchThemVal.timeoutSecs !== undefined;
-const searchCetraDisplay = formatEntry(searchCetraVal, search.unit);
-const searchThemDisplay = formatEntry(searchThemVal, search.unit);
-const searchMax =
-  !searchTimeout && searchThemVal.value !== undefined
-    ? Math.max(searchCetraNum, searchThemVal.value)
-    : 1;
-const searchCetraBar = searchTimeout ? 2 : barPercent(searchCetraNum, searchMax);
-const searchThemBar =
-  searchTimeout || searchThemVal.value === undefined
-    ? 100
-    : barPercent(searchThemVal.value, searchMax);
-const searchBadge =
-  searchTimeout || searchThemVal.value === undefined
-    ? `${formatEntry(searchCetraVal, "ms")} vs timeout`
-    : `${formatRatio(searchThemVal.value / searchCetraNum)} faster`;
-
-const conc = findResult(b, "concurrent-throughput");
-const concCetraVal = conc.values.cetra;
-const concThemVal = conc.values[slug];
-const concCetraNum = mustNumber(concCetraVal?.value, "concurrent-throughput.cetra");
-const concThemNum = mustNumber(concThemVal?.value, `concurrent-throughput.${slug}`);
-const concMax = Math.max(concCetraNum, concThemNum);
-
-const disk = findResult(b, "disk");
-const diskCetraVal = disk.values.cetra;
-const diskThemVal = disk.values[slug];
-const diskCetraNum = mustNumber(diskCetraVal?.value, "disk.cetra");
-const diskThemNum = mustNumber(diskThemVal?.value, `disk.${slug}`);
-const diskMax = Math.max(diskCetraNum, diskThemNum);
 
 const idle = findResult(b, "idle-memory");
 const idleCetraVal = idle.values.cetra;
@@ -96,12 +68,18 @@ const idleCetraNum = mustNumber(idleCetraVal?.value, "idle-memory.cetra");
 const idleThemNum = mustNumber(idleThemVal?.value, `idle-memory.${slug}`);
 const idleMax = Math.max(idleCetraNum, idleThemNum);
 
+const search = findResult(b, "search-phrase");
+const conc = findResult(b, "concurrent-throughput");
+const disk = findResult(b, "disk");
 const restore = findResult(b, "restore");
-const restoreCetraVal = restore.values.cetra;
-const restoreThemVal = restore.values[slug];
-if (!restoreCetraVal || !restoreThemVal) {
-  throw new Error(`benchmarks.json: missing restore for ${slug}`);
-}
+const coldStart = findResult(b, "cold-start");
+
+const hasOneMillion =
+  Boolean(search.values[slug]) &&
+  Boolean(conc.values[slug]) &&
+  Boolean(disk.values[slug]) &&
+  Boolean(restore.values[slug]);
+const oneMillionOmission = !hasOneMillion ? b.omissions?.[slug]?.detail : undefined;
 
 interface BenchCardData {
   label: string;
@@ -137,58 +115,130 @@ const cards: BenchCardData[] = [
     themValue: lagThemDisplay,
     cetraBar: lagCetraBar,
     themBar: lagThemBar,
-    themAlert: lagRejected,
+    themAlert: lagRejected || themLagPt.errors > 0,
+    themNote: lagThemNote,
     direction: `Lower is better · ${defaultRate.toLocaleString("en-US")} spans/s`,
   },
-  {
-    label: "Phrase search",
-    badge: searchBadge,
-    figure: searchCetraDisplay,
-    cetraValue: searchCetraDisplay,
-    themValue: searchThemDisplay,
-    cetraBar: searchCetraBar,
-    themBar: searchThemBar,
-    themAlert: searchTimeout,
-    direction: "Lower is better · 1M spans",
-  },
-  {
-    label: "4-user concurrency",
-    badge: `${formatRatio(concCetraNum / concThemNum)} throughput`,
-    figure: formatEntry(concCetraVal, conc.unit),
-    cetraValue: formatEntry(concCetraVal, conc.unit),
-    themValue: formatEntry(concThemVal, conc.unit),
-    cetraBar: barPercent(concCetraNum, concMax),
-    themBar: barPercent(concThemNum, concMax),
-    themAlert: Boolean(concThemVal.note),
-    themNote: concThemVal.note,
-    direction: "Higher is better",
-  },
-  {
-    label: "Disk on 1M spans",
-    badge: `${formatRatio(diskThemNum / diskCetraNum)} less disk`,
-    figure: formatEntry(diskCetraVal, disk.unit),
-    cetraValue: formatEntry(diskCetraVal, disk.unit),
-    themValue: formatEntry(diskThemVal, disk.unit),
-    cetraBar: barPercent(diskCetraNum, diskMax),
-    themBar: barPercent(diskThemNum, diskMax),
-    themAlert: false,
-    direction: "Lower is better · settled",
-  },
-  {
-    label: "Idle RAM",
-    badge: `${formatRatio(idleThemNum / idleCetraNum)} less RAM`,
-    figure: formatEntry(idleCetraVal, idle.unit),
-    cetraValue: formatEntry(idleCetraVal, idle.unit),
-    themValue: formatEntry(idleThemVal, idle.unit),
-    cetraBar: barPercent(idleCetraNum, idleMax),
-    themBar: barPercent(idleThemNum, idleMax),
-    themAlert: false,
-    direction: `Lower is better · restart ${formatEntry(restoreCetraVal, "s")} vs ${formatEntry(restoreThemVal, "s")}`,
-  },
 ];
+
+if (hasOneMillion) {
+  const searchCetraVal = search.values.cetra;
+  const searchThemVal = search.values[slug];
+  const searchCetraNum = mustNumber(searchCetraVal.value, "search-phrase.cetra");
+  const searchTimeout = searchThemVal.timeoutSecs !== undefined;
+  const searchCetraDisplay = formatEntry(searchCetraVal, search.unit);
+  const searchThemDisplay = formatEntry(searchThemVal, search.unit);
+  const searchMax =
+    !searchTimeout && searchThemVal.value !== undefined
+      ? Math.max(searchCetraNum, searchThemVal.value)
+      : 1;
+  const searchCetraBar = searchTimeout ? 2 : barPercent(searchCetraNum, searchMax);
+  const searchThemBar =
+    searchTimeout || searchThemVal.value === undefined
+      ? 100
+      : barPercent(searchThemVal.value, searchMax);
+  const searchBadge =
+    searchTimeout || searchThemVal.value === undefined
+      ? `${formatEntry(searchCetraVal, "ms")} vs timeout`
+      : `${formatRatio(searchThemVal.value / searchCetraNum)} faster`;
+
+  const concCetraVal = conc.values.cetra;
+  const concThemVal = conc.values[slug];
+  const concCetraNum = mustNumber(concCetraVal?.value, "concurrent-throughput.cetra");
+  const concThemNum = mustNumber(concThemVal?.value, `concurrent-throughput.${slug}`);
+  const concMax = Math.max(concCetraNum, concThemNum);
+
+  const diskCetraVal = disk.values.cetra;
+  const diskThemVal = disk.values[slug];
+  const diskCetraNum = mustNumber(diskCetraVal?.value, "disk.cetra");
+  const diskThemNum = mustNumber(diskThemVal?.value, `disk.${slug}`);
+  const diskMax = Math.max(diskCetraNum, diskThemNum);
+
+  const restoreCetraVal = restore.values.cetra;
+  const restoreThemVal = restore.values[slug];
+
+  cards.push(
+    {
+      label: "Phrase search",
+      badge: searchBadge,
+      figure: searchCetraDisplay,
+      cetraValue: searchCetraDisplay,
+      themValue: searchThemDisplay,
+      cetraBar: searchCetraBar,
+      themBar: searchThemBar,
+      themAlert: searchTimeout,
+      direction: "Lower is better · 1M spans",
+    },
+    {
+      label: "4-user concurrency",
+      badge: `${formatRatio(concCetraNum / concThemNum)} throughput`,
+      figure: formatEntry(concCetraVal, conc.unit),
+      cetraValue: formatEntry(concCetraVal, conc.unit),
+      themValue: formatEntry(concThemVal, conc.unit),
+      cetraBar: barPercent(concCetraNum, concMax),
+      themBar: barPercent(concThemNum, concMax),
+      themAlert: Boolean(concThemVal.note),
+      themNote: concThemVal.note,
+      direction: "Higher is better",
+    },
+    {
+      label: "Disk on 1M spans",
+      badge: `${formatRatio(diskThemNum / diskCetraNum)} less disk`,
+      figure: formatEntry(diskCetraVal, disk.unit),
+      cetraValue: formatEntry(diskCetraVal, disk.unit),
+      themValue: formatEntry(diskThemVal, disk.unit),
+      cetraBar: barPercent(diskCetraNum, diskMax),
+      themBar: barPercent(diskThemNum, diskMax),
+      themAlert: false,
+      direction: "Lower is better · settled",
+    },
+    {
+      label: "Idle RAM",
+      badge: `${formatRatio(idleThemNum / idleCetraNum)} less RAM`,
+      figure: formatEntry(idleCetraVal, idle.unit),
+      cetraValue: formatEntry(idleCetraVal, idle.unit),
+      themValue: formatEntry(idleThemVal, idle.unit),
+      cetraBar: barPercent(idleCetraNum, idleMax),
+      themBar: barPercent(idleThemNum, idleMax),
+      themAlert: false,
+      direction: `Lower is better · restart ${formatEntry(restoreCetraVal, "s")} vs ${formatEntry(restoreThemVal, "s")}`,
+    },
+  );
+} else {
+  const startCetraVal = coldStart.values.cetra;
+  const startThemVal = coldStart.values[slug];
+  const startCetraNum = mustNumber(startCetraVal?.value, "cold-start.cetra");
+  const startThemNum = mustNumber(startThemVal?.value, `cold-start.${slug}`);
+  const startMax = Math.max(startCetraNum, startThemNum);
+
+  cards.push(
+    {
+      label: "Idle RAM",
+      badge: `${formatRatio(idleThemNum / idleCetraNum)} less RAM`,
+      figure: formatEntry(idleCetraVal, idle.unit),
+      cetraValue: formatEntry(idleCetraVal, idle.unit),
+      themValue: formatEntry(idleThemVal, idle.unit),
+      cetraBar: barPercent(idleCetraNum, idleMax),
+      themBar: barPercent(idleThemNum, idleMax),
+      themAlert: false,
+      direction: "Lower is better · after cold start",
+    },
+    {
+      label: "Cold startup",
+      badge: `${formatRatio(startThemNum / startCetraNum)} faster`,
+      figure: formatEntry(startCetraVal, coldStart.unit),
+      cetraValue: formatEntry(startCetraVal, coldStart.unit),
+      themValue: formatEntry(startThemVal, coldStart.unit),
+      cetraBar: barPercent(startCetraNum, startMax),
+      themBar: barPercent(startThemNum, startMax),
+      themAlert: false,
+      direction: "Lower is better · ready to serve",
+    },
+  );
+}
 ---
 
-<div class="h2h-grid">
+<div class="h2h-grid" data-count={cards.length}>
   {
     cards.map((card) => (
       <article class="bench-card">
@@ -230,6 +280,13 @@ const cards: BenchCardData[] = [
 </div>
 
 <div class="bench-footer">
+  {
+    oneMillionOmission && (
+      <p class="muted bench-omission">
+        <strong>1M-span suites ({themName}):</strong> {oneMillionOmission}
+      </p>
+    )
+  }
   <p class="muted bench-meta">
     Medians of {b.runs} runs (visibility burst: {b.visibilitySweep.runs} run, {b.visibilitySweep.holdSecs} s)
     · {formatDate(b.date)} · {b.machine}
@@ -246,6 +303,18 @@ const cards: BenchCardData[] = [
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: var(--space-5);
     margin-top: var(--space-7);
+  }
+  .h2h-grid[data-count="4"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .bench-omission {
+    width: 100%;
+    font-size: var(--text-xs);
+    margin: 0 0 var(--space-2);
+  }
+  .bench-omission strong {
+    color: var(--fg);
+    font-weight: 500;
   }
   .bench-card {
     padding: var(--space-5) var(--space-6);
