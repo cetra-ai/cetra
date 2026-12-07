@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/*", "tools/bench/platform", "tools/capture", "tools/license"]
 
 [workspace.package]
-version = "0.1.0-rc.4"
+version = "0.1.0-rc.5"
 edition = "2024"
 rust-version = "1.99"
 publish = false
