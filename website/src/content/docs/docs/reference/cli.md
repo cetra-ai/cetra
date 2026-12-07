@@ -326,7 +326,7 @@ cetra query [OPTIONS] --project <PROJECT> [SQL]
 | `--timeout-ms <TIMEOUT_MS>` | — | The server's query time limit in milliseconds (1000–60000). Its default is 60000 |
 | `--format <FORMAT>` | `table` | Output format. Values: `table`, `json`, `csv`, `ndjson`, `parquet`. |
 | `-o, --output <PATH>` | — | Write the output to this file instead of stdout |
-| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the only server saved by `cetra login` |
+| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the Cloud cell encoded in `--token` / `CETRA_TOKEN`, or the only server saved by `cetra login` |
 | `--token <TOKEN>` | env `CETRA_TOKEN` | Personal access token. Defaults to the token `cetra login` saved for the server. A value given as a flag is visible to other local users in the process list; prefer CETRA_TOKEN or `cetra login` |
 
 ### `cetra traces`
@@ -365,7 +365,7 @@ cetra traces list [OPTIONS] --project <PROJECT>
 | `--include-eval` | — | Include traces of the evaluation environment |
 | `--include-experiments` | — | Include experiment traces |
 | `--format <FORMAT>` | `table` | Output format. Values: `table`, `json`. |
-| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the only server saved by `cetra login` |
+| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the Cloud cell encoded in `--token` / `CETRA_TOKEN`, or the only server saved by `cetra login` |
 | `--token <TOKEN>` | env `CETRA_TOKEN` | Personal access token. Defaults to the token `cetra login` saved for the server. A value given as a flag is visible to other local users in the process list; prefer CETRA_TOKEN or `cetra login` |
 
 #### `cetra traces get`
@@ -385,7 +385,7 @@ cetra traces get [OPTIONS] --project <PROJECT> <TRACE_ID>
 | `--project <PROJECT>` | env `CETRA_PROJECT` | Project UUID or org-slug/project-slug |
 | `--around <TIME>` | — | When the trace happened, RFC 3339 or epoch milliseconds; speeds up the lookup |
 | `--format <FORMAT>` | `tree` | Output format. Values: `tree`, `json`. |
-| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the only server saved by `cetra login` |
+| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the Cloud cell encoded in `--token` / `CETRA_TOKEN`, or the only server saved by `cetra login` |
 | `--token <TOKEN>` | env `CETRA_TOKEN` | Personal access token. Defaults to the token `cetra login` saved for the server. A value given as a flag is visible to other local users in the process list; prefer CETRA_TOKEN or `cetra login` |
 
 ### `cetra projects`
@@ -411,7 +411,7 @@ cetra projects list [OPTIONS]
 | Option | Default / Env | Description |
 |---|---|---|
 | `--format <FORMAT>` | `table` | Output format. Values: `table`, `json`. |
-| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the only server saved by `cetra login` |
+| `--url <URL>` | env `CETRA_URL` | Server URL. Defaults to the Cloud cell encoded in `--token` / `CETRA_TOKEN`, or the only server saved by `cetra login` |
 | `--token <TOKEN>` | env `CETRA_TOKEN` | Personal access token. Defaults to the token `cetra login` saved for the server. A value given as a flag is visible to other local users in the process list; prefer CETRA_TOKEN or `cetra login` |
 
 ### `cetra agents`
@@ -441,7 +441,7 @@ cetra agents setup [OPTIONS] --key <KEY> <AGENT>
 
 | Option | Default / Env | Description |
 |---|---|---|
-| `--url <URL>` | env `CETRA_URL` | cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the server saved by `cetra login` |
+| `--url <URL>` | env `CETRA_URL` | cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the Cloud cell encoded in `--key` / `CETRA_INGEST_KEY`, or the server saved by `cetra login` |
 | `--key <KEY>` | env `CETRA_INGEST_KEY` | Project secret key with the `ingest` scope. A value given as a flag is visible to other local users in the process list; prefer CETRA_INGEST_KEY |
 | `--user <USER>` | — | The person to attribute sessions to (default: `git config --global user.email`) |
 | `--no-content` | — | Do not turn on prompt and tool content capture |

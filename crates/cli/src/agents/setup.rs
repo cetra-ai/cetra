@@ -51,12 +51,12 @@ pub(super) const OTHER_SERVER_NOTE: &str =
 /// `cetra agents setup <agent>`. Results and notes go to `out`.
 pub(crate) fn setup(args: &SetupArgs, paths: &Paths, out: &mut dyn Write) -> anyhow::Result<()> {
     refuse_on_windows()?;
-    let url = resolve_url(args.url.as_deref(), paths)?;
     let key = args.key.expose();
     // The error never echoes the key.
     if !is_ingest_key(key) {
         anyhow::bail!("the key must be a project secret key (sk-cetra-…) with the ingest scope");
     }
+    let url = resolve_url(args.url.as_deref(), key, paths)?;
     // agents.toml is saved last, and only when the agent's settings were written.
     let agents_file = (!matches!(
         args.agent,
@@ -102,10 +102,14 @@ pub(crate) fn setup(args: &SetupArgs, paths: &Paths, out: &mut dyn Write) -> any
     Ok(())
 }
 
-/// Resolves `--url` (or `CETRA_URL`), falling back to the single server saved by `cetra login`.
-fn resolve_url(raw: Option<&str>, paths: &Paths) -> anyhow::Result<String> {
+/// Resolves `--url` (or `CETRA_URL`), falling back to the Cloud cell encoded in `key`, then the
+/// single server saved by `cetra login`.
+fn resolve_url(raw: Option<&str>, key: &str, paths: &Paths) -> anyhow::Result<String> {
     if let Some(url) = raw {
         return credentials::server_url(url);
+    }
+    if let Some(server) = cetra_server::api::keys::cloud_cell_url(key) {
+        return Ok(server);
     }
     let file = credentials::load(&paths.credentials_file())?;
     if file.servers.is_empty() {
@@ -1642,5 +1646,63 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert_eq!(error, "the server URL must not contain credentials");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_derives_cloud_cell_url_from_key_without_saved_credentials() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        let key = format!("sk-cetra-eu1-{}", "A".repeat(32));
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        args.key = Token::from_str(&key).unwrap();
+        run_setup(&args, &paths);
+        let settings = json_at(&claude_path(&paths));
+        assert_eq!(
+            settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"],
+            "https://eu1.cetra.sh"
+        );
+        let agents = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
+        assert_eq!(agents.url, "https://eu1.cetra.sh");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_key_cell_overrides_saved_login_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        save_credentials(&paths, &["https://eu1.cetra.sh", "https://ap1.cetra.sh"]);
+        let key = format!("sk-cetra-us1-{}", "B".repeat(32));
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = None;
+        args.key = Token::from_str(&key).unwrap();
+        run_setup(&args, &paths);
+        let settings = json_at(&claude_path(&paths));
+        assert_eq!(
+            settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"],
+            "https://us1.cetra.sh"
+        );
+        let agents = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
+        assert_eq!(agents.url, "https://us1.cetra.sh");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn setup_explicit_url_overrides_key_cell() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = paths_under(dir.path());
+        let key = format!("sk-cetra-eu1-{}", "A".repeat(32));
+        let mut args = setup_args(Agent::ClaudeCode);
+        args.url = Some("https://explicit.example.com".to_owned());
+        args.key = Token::from_str(&key).unwrap();
+        run_setup(&args, &paths);
+        let settings = json_at(&claude_path(&paths));
+        assert_eq!(
+            settings["env"]["OTEL_EXPORTER_OTLP_ENDPOINT"],
+            "https://explicit.example.com"
+        );
+        let agents = AgentsFile::load(&paths.agents_file()).unwrap().unwrap();
+        assert_eq!(agents.url, "https://explicit.example.com");
     }
 }
