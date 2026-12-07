@@ -22,7 +22,7 @@ import {
 } from "./benchmarks.mjs";
 
 const data = () => structuredClone(loadBenchmarks());
-const today = () => new Date("2026-12-02T00:00:00Z");
+const today = () => new Date("2026-12-07T00:00:00Z");
 const find = (d, id) => d.results.find((r) => r.id === id);
 
 test("the file is valid", () => {
@@ -91,7 +91,10 @@ test("leadWords", () => {
 
 test("competitorNames lists the competitors, or the one there is", () => {
   const d = data();
-  assert.equal(competitorNames(d), "Langfuse, Laminar and Phoenix");
+  assert.equal(
+    competitorNames(d),
+    "Langfuse, Opik, Phoenix, Laminar, LangWatch, MLflow and Helicone",
+  );
   d.products = d.products.slice(0, 2);
   assert.equal(competitorNames(d), "Langfuse");
 });
@@ -99,10 +102,10 @@ test("competitorNames lists the competitors, or the one there is", () => {
 test("lead picks the best comparable competitor", () => {
   const d = loadBenchmarks();
   const cases = [
-    ["ingest-rate", "langfuse", "40.3×"],
+    ["ingest-rate", "mlflow", "32.2×"],
     ["search-phrase", "laminar", "26.2×"],
     ["concurrent-throughput", "laminar", "16×"],
-    ["restore", "phoenix", "66.4×"],
+    ["restore", "mlflow", "41.2×"],
     ["disk", "phoenix", "10.2×"],
     ["idle-memory", "phoenix", "6.1×"],
   ];
@@ -115,7 +118,12 @@ test("lead picks the best comparable competitor", () => {
 
 test("lead ignores values with another hit count, and returns null when none is left", () => {
   const d = data();
-  assert.equal(lead(findResult(d, "search-chinese")), null);
+  const zh = findResult(d, "search-chinese");
+  assert.equal(lead(zh).id, "opik");
+  zh.values.opik.hits = 0;
+  zh.values.mlflow.hits = 0;
+  assert.equal(lead(zh), null);
+
   assert.equal(lead(findResult(d, "search-long")).id, "laminar");
   const lf = findResult(d, "search-long").values.langfuse;
   lf.value = 1;
@@ -125,7 +133,10 @@ test("lead ignores values with another hit count, and returns null when none is 
 });
 
 test("lead ignores values with a note", () => {
-  assert.equal(lead(findResult(loadBenchmarks(), "load-visibility")).id, "langfuse");
+  const d = data();
+  const row = findResult(d, "load-visibility");
+  row.values.phoenix.value = 50;
+  assert.equal(lead(row).id, "mlflow");
 });
 
 test("findResult throws on an unknown id", () => {
@@ -204,6 +215,9 @@ test("a better competitor value with a note is accepted", () => {
 
 test("a headline result with no comparable value is rejected", () => {
   const d = data();
+  const zh = find(d, "search-chinese");
+  zh.values.opik.hits = 0;
+  zh.values.mlflow.hits = 0;
   d.headline[2] = "search-chinese";
   assert.ok(
     validate(d, today()).includes("headline search-chinese: no comparable value cetra beats"),
@@ -308,16 +322,22 @@ test("a banned word in a label is reported", () => {
 });
 
 test("the date", () => {
+  const shiftDay = (days) => {
+    const dt = today();
+    dt.setUTCDate(dt.getUTCDate() + days);
+    return dt.toISOString().slice(0, 10);
+  };
+
   const d1 = data();
   d1.date = "2026-13-01";
   assert.ok(validate(d1, today()).includes("date must be YYYY-MM-DD"));
 
   const d2 = data();
-  d2.date = "2026-12-05";
+  d2.date = shiftDay(3);
   assert.ok(validate(d2, today()).includes("date is in the future"));
 
   const d3 = data();
-  d3.date = "2026-12-03";
+  d3.date = shiftDay(1);
   assert.deepEqual(validate(d3, today()), []);
 });
 
@@ -359,7 +379,7 @@ test("formatValue rounds before picking the unit and decimals", () => {
 test("a headline lead that rounds to 1× is rejected", () => {
   const b = data();
   const r = b.results.find((x) => x.id === "idle-memory");
-  for (const id of ["phoenix", "laminar", "langfuse"]) {
+  for (const id of b.products.slice(1).map((p) => p.id)) {
     r.values[id].value = 89; // 1.03× cetra's 86.7
     delete r.values[id].min;
     delete r.values[id].max;
@@ -432,7 +452,7 @@ test("min, max, and p95 bounds validation", () => {
 
 test("context does not disqualify comparison and is validated as text", () => {
   const d = data();
-  assert.equal(lead(find(d, "visibility-lag")).id, "phoenix");
+  assert.equal(lead(find(d, "visibility-lag")).id, "helicone");
   find(d, "visibility-lag").values.cetra.context = "blazing fast";
   assert.ok(validate(d, today()).includes("visibility-lag.cetra.context: banned word blazing"));
 
@@ -607,29 +627,32 @@ test("Product.color validation", () => {
 test("scoped lead(result, productIds) and headline featured check", () => {
   const d = data();
   const r = findResult(d, "ingest-rate");
-  assert.equal(lead(r).id, "langfuse");
+  assert.equal(lead(r).id, "mlflow");
+  assert.equal(lead(r, d.featuredProducts).id, "langfuse");
   assert.equal(lead(r, ["cetra", "laminar", "phoenix"]).id, "laminar");
   assert.equal(lead(r, ["cetra"]), null);
 
-  // Add a 5th non-featured product that cetra beats, and make all featured rivals non-comparable.
+  // Add a non-featured product that cetra beats, and make all featured rivals non-comparable.
   const d2 = data();
   d2.products.push({
-    id: "opik",
-    name: "Opik",
-    version: "2.4.7",
-    setup: "8 containers",
+    id: "rival-extra",
+    name: "RivalExtra",
+    version: "1.0.0",
+    setup: "2 containers",
     color: "#38bdf8",
   });
   for (const res of d2.results) {
-    res.values.opik = { value: res.better === "higher" ? 1 : 999999 };
-    if (res.values.cetra.hits !== undefined) res.values.opik.hits = res.values.cetra.hits;
+    res.values["rival-extra"] = { value: res.better === "higher" ? 1 : 999999 };
+    if (res.values.cetra.hits !== undefined) res.values["rival-extra"].hits = res.values.cetra.hits;
   }
-  d2.visibilitySweep.series.opik = d2.visibilitySweep.series.cetra.map((pt) => ({ ...pt }));
+  d2.visibilitySweep.series["rival-extra"] = d2.visibilitySweep.series.cetra.map((pt) => ({
+    ...pt,
+  }));
 
   const hr = find(d2, "ingest-rate");
-  hr.values.langfuse.note = "capped";
-  hr.values.laminar.note = "capped";
-  hr.values.phoenix.note = "capped";
+  for (const id of d2.featuredProducts.slice(1)) {
+    hr.values[id].note = "capped";
+  }
   assert.ok(
     validate(d2, today()).includes(
       "headline ingest-rate: no featured comparable value cetra beats",
