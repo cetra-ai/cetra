@@ -415,3 +415,17 @@ it("reports nothing when the clipboard refuses", async () => {
   });
   expect(onPathChosen).not.toHaveBeenCalled();
 });
+
+it("omits CETRA_BASE_URL from SDK tabs on a cloud cell origin while keeping OTel", async () => {
+  const { user } = await renderScreen(<FirstScreen {...PROPS} origin="https://eu1.cetra.sh" />);
+
+  await user.click(screen.getByText("Manual setup"));
+  expect(
+    screen.getByText(/OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https:\/\/eu1\.cetra\.sh\/v1\/traces/),
+  ).toBeInTheDocument();
+
+  await user.click(screen.getByRole("tab", { name: "Python" }));
+  expect(screen.getByText(/export CETRA_API_KEY=sk-cetra-…/)).toBeInTheDocument();
+  expect(screen.getByText(/# reads CETRA_API_KEY/)).toBeInTheDocument();
+  expect(screen.queryByText(/CETRA_BASE_URL/)).toBeNull();
+});

@@ -412,3 +412,20 @@ it("cancels without creating a key", async () => {
   const reopened = await openCreate(user);
   expect(within(reopened).getByLabelText("Name (optional)")).toHaveValue("");
 });
+
+it("renders cell-encoded key prefixes", async () => {
+  server.use(
+    http.get("/api/v1/projects/:project/api-keys", () =>
+      HttpResponse.json({
+        data: [{ ...CI, prefix: "sk-cetra-eu1-EXAMPL" }],
+        next_cursor: null,
+      }),
+    ),
+  );
+
+  await renderApp("/acme/support-bot/settings/api-keys");
+
+  const table = await screen.findByRole("grid", { name: "API keys" });
+  const row = within(table).getByRole("row", { name: /^CI\b/ });
+  expect(row).toHaveTextContent("sk-cetra-eu1-EXAMPL…");
+});

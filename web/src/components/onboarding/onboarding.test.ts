@@ -5,6 +5,7 @@ import {
   otelSnippet,
   PLACEHOLDER_KEY,
   pythonSnippet,
+  sdkInfersBaseUrl,
   typescriptSnippet,
   vercelSnippet,
 } from "@/components/onboarding/snippets";
@@ -45,6 +46,38 @@ it("fills a real key into the env lines only", () => {
   expect(pythonSnippet()).not.toContain(key);
   expect(PLACEHOLDER_KEY).toBe("sk-cetra-…");
   expect(API_KEY_NOTE).toBe("Create a secret key in Settings → API keys");
+});
+
+it("detects cloud cells from origin or key and omits CETRA_BASE_URL from SDK snippets", () => {
+  const cloudOrigin = "https://eu1.cetra.sh";
+  const cloudKey = `sk-cetra-eu1-${"A".repeat(32)}`;
+  const plainKey = "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0";
+
+  expect(sdkInfersBaseUrl(cloudOrigin, PLACEHOLDER_KEY)).toBe(true);
+  expect(sdkInfersBaseUrl(ORIGIN, cloudKey)).toBe(true);
+  expect(sdkInfersBaseUrl(ORIGIN, plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl("http://eu1.cetra.sh", plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl("https://eu1.cetra.sh:8443", plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl("https://a.b.cetra.sh", plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl("https://eu-1.cetra.sh", plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl("https://cetra.sh", plainKey)).toBe(false);
+  expect(sdkInfersBaseUrl(ORIGIN, "sk-cetra-test")).toBe(false);
+  expect(sdkInfersBaseUrl(ORIGIN, `sk-cetra-EU1-${"A".repeat(32)}`)).toBe(false);
+
+  expect(envSnippet(cloudOrigin)).toBe(`export CETRA_API_KEY=${PLACEHOLDER_KEY}`);
+  expect(envSnippet(ORIGIN, cloudKey)).toBe(`export CETRA_API_KEY=${cloudKey}`);
+
+  expect(pythonSnippet(true)).toContain("# reads CETRA_API_KEY");
+  expect(typescriptSnippet(true)).toContain("// reads CETRA_API_KEY");
+  expect(vercelSnippet(true)).toContain("// reads CETRA_API_KEY");
+  for (const snippet of [pythonSnippet(true), typescriptSnippet(true), vercelSnippet(true)]) {
+    expect(snippet).toContain("reads CETRA_API_KEY");
+    expect(snippet).not.toContain("CETRA_BASE_URL");
+  }
+
+  const otel = otelSnippet(cloudOrigin, cloudKey);
+  expect(otel).toContain(`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${cloudOrigin}/v1/traces`);
+  expect(otel).toContain(`Authorization=Bearer ${cloudKey}`);
 });
 
 it("keeps onboarding for a preset and drops it when the list is constrained", () => {
