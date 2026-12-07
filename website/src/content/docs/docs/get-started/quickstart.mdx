@@ -51,7 +51,7 @@ Once `init` finishes, paste the prompt it prints:
 Add cetra tracing to this app.
 
 1. Read the cetra skill (.claude/skills/cetra or .agents/skills/cetra). If it is not there, read https://cetra.sh/llms.txt.
-2. Find the app's language and LLM libraries, and install the cetra SDK with the matching extras or instrumentations. Call init once at startup. The API key and URL are CETRA_API_KEY and CETRA_BASE_URL in .env: load that file the way the app loads its settings. Never paste the key into code or chat.
+2. Find the app's language and LLM libraries, and install the cetra SDK with the matching extras or instrumentations. Call init once at startup. The API key is CETRA_API_KEY in .env (plus CETRA_BASE_URL when self-hosting): load that file the way the app loads its settings. Never paste the key into code or chat.
 3. Run the app, or its tests, once so that it makes at least one LLM call. Flush before exit in short scripts.
 4. Check that traces arrived:
    npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_count, error_count FROM traces ORDER BY start_time DESC LIMIT 5" --since 15m --json
@@ -81,7 +81,7 @@ You approve the sign-in in your browser; the agent does the rest. The prompt hol
 
 | File | Purpose | Safe to commit? |
 |---|---|---|
-| `.env` | Sets `CETRA_BASE_URL` and `CETRA_API_KEY` without disturbing other lines or comments. | No (added to `.gitignore`) |
+| `.env` | Sets `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting) without disturbing other lines or comments. | No (added to `.gitignore`) |
 | `.cetra/project.json` | Links the directory to your server, org, and project slug. Contains no secrets. | Yes |
 | `~/.config/cetra/credentials.toml` | Stores a 90-day personal token for `query`. | No (outside repo) |
 | `.claude/skills/cetra/` & `.agents/skills/cetra/` | Installs the cetra skill so your agent knows exact SDK APIs. Pass `--no-skill` to skip. | Optional |
@@ -101,16 +101,15 @@ You approve the sign-in in your browser; the agent does the rest. The prompt hol
   <TabItem label="cetra Cloud">
 
 1. Create an account at [app.cetra.sh](https://app.cetra.sh/signup).
-2. Open your project's **Settings → API keys**, create a secret key (`sk-cetra-…`), and copy your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
-3. Export both variables in your shell:
+2. Open your project's **Settings → API keys** and create a secret key (`sk-cetra-…`).
+3. Export the key in your shell:
 
 ```bash
-export CETRA_BASE_URL=https://<YOUR_REGION>.cetra.sh
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
 ```
 
 <Aside>
-  The SDKs default `CETRA_BASE_URL` to `http://localhost:8080`, so always export your Cloud region URL when targeting cetra Cloud.
+  Cloud keys embed your organization's cell (for example `sk-cetra-eu1-…`), so the SDKs resolve `https://eu1.cetra.sh` automatically without `CETRA_BASE_URL`. Set `CETRA_BASE_URL` only to override the target URL.
 </Aside>
 
   </TabItem>
@@ -306,7 +305,7 @@ Open your project in the UI and go to **Traces** (`g` then `t`). Click a trace t
 The four most common causes in a first run:
 
 - **Short-lived script exited early:** SDKs batch spans in the background. Always call `cetra.flush()` (Python) or `await flush()` (TypeScript) before a CLI script or serverless handler terminates.
-- **Wrong target URL:** The SDKs default to `http://localhost:8080`. If you created your key on cetra Cloud, confirm `CETRA_BASE_URL` is set to your organization's region URL (for example `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+- **Wrong target URL:** Cloud keys (`sk-cetra-<cell>-…`) infer `https://<cell>.cetra.sh` automatically. Self-hosted keys default to `http://localhost:8080`; set `CETRA_BASE_URL` if your server runs on another host or port.
 - **Key mismatch or disabled flag:** Verify `CETRA_API_KEY` starts with `sk-cetra-`, belongs to the project open in the UI, and `CETRA_ENABLED` is not `false`.
 - **Rejected request:** Check the server log (`cetra serve` or `docker logs cetra`). cetra logs the reason whenever it refuses an OTLP request.
 

@@ -39,12 +39,13 @@ export default {
 import { feedback } from "@cetra-ai/sdk/browser";
 
 const { ok } = await feedback({
-  baseUrl: "https://eu1.cetra.sh",
-  publicKey: "pk-cetra-…",
+  publicKey: "pk-cetra-eu1-…",
   traceId, // 32 lowercase hex chars
   value: 1,
 });
 ```
+
+On cetra Cloud, `feedback()` infers `https://<cell>.cetra.sh` from a `pk-cetra-<cell>-…` key; pass `baseUrl` when self-hosting (or to override the target URL).
 
 ## Known limits
 

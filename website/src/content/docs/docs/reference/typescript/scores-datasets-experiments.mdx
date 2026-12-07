@@ -29,7 +29,7 @@ score({ name: "helpful", value: 0.8, sessionId: "chat-42", reason: "human review
 ```ts
 import { Client } from "@cetra-ai/sdk";
 
-const client = new Client(); // reads CETRA_API_KEY and CETRA_BASE_URL
+const client = new Client(); // reads CETRA_API_KEY (and CETRA_BASE_URL when self-hosting)
 
 let dataset = await client.datasets.create("faq-v1", { description: "FAQ questions" });
 dataset = await dataset.addItems([

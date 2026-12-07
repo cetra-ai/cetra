@@ -24,7 +24,7 @@ Four organization roles (`viewer < member < admin < owner`) inherit into every p
 
 ## Credentials
 
-Send bearer tokens in `Authorization: Bearer <token>`. All credentials are stored as SHA-256 hashes and shown once at creation.
+Send bearer tokens in `Authorization: Bearer <token>`. All credentials are stored as SHA-256 hashes and shown once at creation. On cetra Cloud, keys and personal access tokens embed your cell/region (`sk-cetra-<cell>-…`, `pk-cetra-<cell>-…`, `pat-cetra-<cell>-…`) so SDKs and CLIs route to `https://<cell>.cetra.sh` automatically without `CETRA_BASE_URL` or `--url`.
 
 | Credential | Prefix | Scope & use |
 |---|---|---|

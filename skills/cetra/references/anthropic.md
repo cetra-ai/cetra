@@ -22,7 +22,7 @@ npm install @cetra-ai/sdk @arizeai/openinference-instrumentation-anthropic @anth
 
 ## Set up
 
-Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `ANTHROPIC_API_KEY`, then initialize cetra once at startup:
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting) plus `ANTHROPIC_API_KEY`, then initialize cetra once at startup:
 
 **Python**
 

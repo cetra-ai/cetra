@@ -111,7 +111,7 @@ CREATE TABLE api_keys (
   kind TEXT NOT NULL,                 -- 'public' | 'secret'
   scopes TEXT NOT NULL,               -- JSON array: ['ingest'] | ['ingest','read','write'] | ['feedback']
   name TEXT,
-  prefix TEXT NOT NULL,               -- type prefix + first 6 random characters, e.g. `sk-cetra-a1B2c3` (D140)
+  prefix TEXT NOT NULL,               -- type prefix (+ optional Cloud <cell>-) + first 6 tail chars, e.g. `sk-cetra-a1B2c3` or `sk-cetra-eu1-a1B2c3` (D140, D199)
   key_hash TEXT NOT NULL UNIQUE,      -- SHA-256 hex
   created_by TEXT REFERENCES users(id),
   created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER
@@ -121,7 +121,7 @@ CREATE TABLE personal_tokens (        -- for CLI / MCP; act as the user, with th
   id TEXT PRIMARY KEY,
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   name TEXT,
-  prefix TEXT NOT NULL,               -- type prefix + first 6 random characters, e.g. `pat-cetra-a1B2c3` (D140)
+  prefix TEXT NOT NULL,               -- type prefix (+ optional Cloud <cell>-) + first 6 tail chars, e.g. `pat-cetra-a1B2c3` or `pat-cetra-eu1-a1B2c3` (D140, D199)
   token_hash TEXT NOT NULL UNIQUE,
   scopes TEXT NOT NULL,               -- ['read'] | ['read','write']
   created_at INTEGER NOT NULL, expires_at INTEGER, last_used_at INTEGER, revoked_at INTEGER

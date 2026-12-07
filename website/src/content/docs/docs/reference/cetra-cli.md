@@ -40,7 +40,7 @@ Runs one SQL statement against the linked project and prints the rows.
 npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_count, error_count FROM traces ORDER BY start_time DESC LIMIT 5" --since 15m --json
 ```
 
-Server precedence: `--url` → `CETRA_URL` → `.cetra/project.json` → sole saved server in `credentials.toml`. Project precedence: `--project` → `CETRA_PROJECT` → `.cetra/project.json`. `CETRA_TOKEN` is used only when `--url` or `CETRA_URL` selects the server; otherwise the saved token for that server is used.
+Server precedence: `--url` → `CETRA_URL` → the Cloud cell encoded in `CETRA_TOKEN` → `.cetra/project.json` → sole saved server in `credentials.toml`. Project precedence: `--project` → `CETRA_PROJECT` → `.cetra/project.json`. `CETRA_TOKEN` is used when `--url`, `CETRA_URL`, or a cell-encoded `CETRA_TOKEN` selects the server (never sent to `.cetra/project.json` or `credentials.toml`); otherwise the saved token for that server is used.
 
 | Option | Description |
 |---|---|
@@ -90,7 +90,7 @@ Server precedence: `--url` → `CETRA_URL` → sole saved server in `credentials
 
 | File | Purpose |
 |---|---|
-| `.env` (or `--env-file`) | Updates `CETRA_BASE_URL` and `CETRA_API_KEY` in place (mode `0600`). |
+| `.env` (or `--env-file`) | Updates `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting or using a custom URL; strips stale `CETRA_BASE_URL` on Cloud) in place (mode `0600`). |
 | `.gitignore` | Appends the env file path when inside a git repo and not already ignored. |
 | `.cetra/project.json` | Project link (`server`, `org`, `project`, `project_id`); contains no secrets and is safe to commit. |
 | `credentials.toml` | Personal access token under `[servers."<URL>"]` (mode `0600`, shared with the Rust `cetra` CLI). |
@@ -112,6 +112,6 @@ When `init` starts a local server via `cetra serve`, it stores `local.toml`, `se
 |---|---|---|
 | `CETRA_URL` | `init`, `query`, `login` | Server URL when `--url` is omitted. |
 | `CETRA_PROJECT` | `query` | Project (`org/project`) when `--project` is omitted. |
-| `CETRA_TOKEN` | `query` | Personal access token (sent only when `--url` or `CETRA_URL` names the server, never for `.cetra/project.json`). |
+| `CETRA_TOKEN` | `query` | Personal access token (resolves `https://<cell>.cetra.sh` from a Cloud `pat-cetra-<cell>-…` token when `--url`/`CETRA_URL` are unset; non-cell tokens require `--url` or `CETRA_URL` and are never sent for `.cetra/project.json`). |
 | `XDG_CONFIG_HOME` | `init`, `query`, `login` | Base config directory on Linux. |
 | `XDG_DATA_HOME` | `init` | Local server data directory on Linux. |

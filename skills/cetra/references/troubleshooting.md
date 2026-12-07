@@ -9,7 +9,7 @@ Diagnose missing traces, missing costs, HTTP error codes, health checks, and slo
 ### Traces are not showing up
 
 1. **Process exited before flushing:** call `cetra.flush()` (Python) or `await flush()` (TypeScript) before scripts, workers, or serverless functions exit.
-2. **Wrong URL:** SDKs default to `http://localhost:8080`. On cetra Cloud, set `CETRA_BASE_URL` to your org's region URL (e.g. `https://eu1.cetra.sh` or `https://us1.cetra.sh`).
+2. **Wrong URL:** Cloud keys (`sk-cetra-<cell>-…`) route to `https://<cell>.cetra.sh` automatically. Self-hosted keys default to `http://localhost:8080`; set `CETRA_BASE_URL` to override the target URL.
 3. **Key or flags:** confirm `CETRA_API_KEY` starts with `sk-cetra-` with `ingest` scope for the right project, `CETRA_ENABLED` isn't `false`, and `CETRA_SAMPLE_RATE=1.0`.
 4. **Hidden by default filters:** evaluation (`cetra-eval`), Playground (`cetra-playground`), Assistant (`cetra-assistant`), and experiment traces are hidden unless toggled in the **Include** menu.
 5. **Dropped by global provider filter:** with `use_global_provider=True`, non-LLM spans are dropped by default unless they carry recognized LLM/GenAI attributes or a custom `export_filter`.

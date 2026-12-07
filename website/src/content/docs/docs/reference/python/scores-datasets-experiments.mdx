@@ -42,7 +42,7 @@ cetra.flush()  # waits for both pending spans and pending scores
 ```python
 import cetra
 
-client = cetra.Client()  # reads CETRA_API_KEY and CETRA_BASE_URL
+client = cetra.Client()  # reads CETRA_API_KEY (and CETRA_BASE_URL when self-hosting)
 
 ds = client.datasets.create("faq-v1", description="FAQ questions")
 ds = ds.add_items(

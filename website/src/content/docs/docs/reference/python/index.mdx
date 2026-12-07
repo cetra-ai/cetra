@@ -56,7 +56,7 @@ import cetra
 
 cetra.init(
     api_key="sk-cetra-test",
-    base_url="https://eu1.cetra.sh",  # or http://localhost:8080 when self-hosting
+    base_url="http://localhost:8080",  # only needed when self-hosting; Cloud keys infer the URL
     environment="production",
 )
 
@@ -74,12 +74,12 @@ Without an API key (neither argument nor `CETRA_API_KEY`), `init()` logs one war
 
 ## Configuration
 
-Precedence is explicit argument → environment variable → default. `None` counts as omitted; env values are trimmed and empty strings count as unset.
+Precedence is explicit argument → environment variable → default (`base_url` resolves `https://<cell>.cetra.sh` when `api_key` is a Cloud `sk-cetra-<cell>-…` key, else `http://localhost:8080`). `None` counts as omitted; env values are trimmed and empty strings count as unset.
 
 | Option | Env | Default |
 |---|---|---|
 | `api_key` | `CETRA_API_KEY` | unset (logs one warning, SDK disabled) |
-| `base_url` | `CETRA_BASE_URL` | `http://localhost:8080` |
+| `base_url` | `CETRA_BASE_URL` | `https://<cell>.cetra.sh` from Cloud `api_key`, else `http://localhost:8080` |
 | `environment` | `CETRA_ENVIRONMENT` | unset |
 | `release` | `CETRA_RELEASE` | unset (falls back to `GIT_COMMIT`, then `SOURCE_VERSION`) |
 | `capture_content` | `CETRA_CAPTURE_CONTENT` | `true` |

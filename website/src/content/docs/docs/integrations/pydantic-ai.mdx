@@ -13,7 +13,7 @@ pip install cetra-sdk "pydantic-ai-slim[openai]"
 
 ## Set up
 
-Set `CETRA_API_KEY` (and `CETRA_BASE_URL` on cetra Cloud, e.g. `https://eu1.cetra.sh`) plus `OPENAI_API_KEY`, then pass cetra's tracer provider to `Agent.instrument_all`:
+Set `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting) plus `OPENAI_API_KEY`, then pass cetra's tracer provider to `Agent.instrument_all`:
 
 {/* untested: calls OpenAI through Pydantic AI and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```python

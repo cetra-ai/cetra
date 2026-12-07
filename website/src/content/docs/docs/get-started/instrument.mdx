@@ -21,7 +21,7 @@ You can freely mix all of these in the same request. Spans created while another
 
 ## Auto-instrumentation
 
-Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use so every call through those libraries is traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` and `CETRA_BASE_URL` from the environment automatically.
+Call `init` once at startup, before creating LLM clients. Pass `instrument` to auto-instrument the providers and frameworks you use so every call through those libraries is traced automatically without changing your application code. Both SDKs read `CETRA_API_KEY` automatically — Cloud keys (`sk-cetra-<cell>-…`) infer `https://<cell>.cetra.sh`, while plain self-hosted keys default to `http://localhost:8080` (override with `CETRA_BASE_URL`).
 
 For most apps, this is all you need. The sections below are optional when you want custom spans or are not using a cetra SDK. *(If you omit `instrument`, `init()` only starts the exporter for manual spans, scores, and prompts.)*
 

@@ -16,7 +16,7 @@ Both SDKs are thin layers over OpenTelemetry: tracing goes out as OTLP/HTTP (pro
 | Option | Env | Default |
 |---|---|---|
 | `api_key` | `CETRA_API_KEY` | unset → one warning, SDK disabled (D-F-3) |
-| `base_url` | `CETRA_BASE_URL` | `http://localhost:8080` |
+| `base_url` | `CETRA_BASE_URL` | `https://<cell>.cetra.sh` when `api_key` carries `<cell>`, else `http://localhost:8080` (D199) |
 | `environment` | `CETRA_ENVIRONMENT` | unset |
 | `release` | `CETRA_RELEASE` | unset (Python: tries `GIT_COMMIT`/`SOURCE_VERSION` env) |
 | `capture_content` | `CETRA_CAPTURE_CONTENT` | `true` (set `false` to drop inputs/outputs, keep metrics) |
@@ -30,7 +30,7 @@ Both SDKs are thin layers over OpenTelemetry: tracing goes out as OTLP/HTTP (pro
 TypeScript spells the options in camelCase (`apiKey`, `baseUrl`, `captureContent`, `sampleRate`); the env vars are the same.
 
 **Resolution rules (D78).** Both SDKs resolve the configuration the same way:
-1. An explicit argument wins over the env var, which wins over the default. An argument set to `None`/`undefined` counts as not given.
+1. An explicit argument wins over the env var, which wins over the default (`base_url`/`baseUrl` falls back to `https://<cell>.cetra.sh` when `api_key`/`apiKey` is a Cloud cell-encoded `sk-cetra-<cell>-<32 base62>` key, else `http://localhost:8080`, D199). An argument set to `None`/`undefined` counts as not given.
 2. Env values are trimmed; an empty value counts as unset.
 3. `enabled` is resolved first. When it is false, no other option is read or validated: the config holds the defaults and the SDK runs in no-op mode.
 4. Booleans from env accept `true`/`false`, `1`/`0`, `yes`/`no`, `on`/`off`, case-insensitive.
@@ -68,7 +68,7 @@ Everything in this section is identical in both SDKs; the conformance fixtures p
 | OTLP traces URL | `<base_url>/v1/traces`. The server also accepts `/v1/logs` and `/v1/metrics` and drops them (spec 02, D-G-40): GenAI content that an instrumentation sends as log events is not stored, so configure it to capture message content on spans |
 | Score URL | `<base_url>/api/v1/scores` |
 | Prompt URL (fetch) | `<base_url>/api/v1/projects/current/prompts/{name}/resolve?label=<label>` or `?version=<n>`; sent with `GET`, and `If-None-Match` set to the stored `ETag` on a revalidation (D-V-12). Used by `get_prompt` / `getPrompt` and `client.prompts.get` |
-| Feedback URL (browser) | `<baseUrl>/api/public/feedback` |
+| Feedback URL (browser) | `<baseUrl>/api/public/feedback` (`baseUrl` resolved from `publicKey` when omitted on Cloud, D199) |
 | Auth header | `Authorization: Bearer <key>` |
 | OTel context key for context values | Python `opentelemetry.context.create_key("cetra.context")`; TS `createContextKey("cetra.context")` |
 
@@ -181,7 +181,7 @@ Known, accepted differences that the fixtures do not cover. The SDK guides list 
 import cetra
 
 cetra.init(
-    api_key="sk-cetra-…", base_url="https://cetra.acme.com",
+    api_key="sk-cetra-…", base_url="https://cetra.acme.com",  # self-hosted or explicit override; Cloud keys infer the URL
     environment="production", release="1.4.2",
     instrument=["openai", "anthropic", "langchain"],
 )
@@ -337,7 +337,7 @@ import OpenAI from "openai";
 
 cetra.init({
   apiKey: process.env.CETRA_API_KEY,
-  baseUrl: "https://cetra.acme.com",
+  baseUrl: "https://cetra.acme.com",  // self-hosted or explicit override; Cloud keys infer the URL
   environment: "production",
   instrument: [openai(OpenAI)],   // instrumentation objects (optional peer deps);
   // useGlobalProvider: true,     // ours becomes the global provider; cetra.spanProcessor() exposes our processor
@@ -380,7 +380,7 @@ await cetra.flush();
 - `withContext({ ..., propagate: true }, fn)` writes baggage with the same rules as Python. `observe` records no input when the function is called with no arguments, the single argument when called with one, and a JSON array of them when called with more (`captureInput` / `captureOutput` default to true). Generator functions are detected when `observe` wraps the function (`Object.prototype.toString.call(fn)` is `"[object GeneratorFunction]"` or `"[object AsyncGeneratorFunction]"`) and follow the Python generator rules (`reduceOutput` option); any other function is traced as a call, even when it returns a generator, an async generator, an iterator, a `ReadableStream` or a promise of one: the call's output is not recorded when the awaited return value is a generator or async generator object, and the returned object is passed through untouched, never consumed (D-F-11).
 - **Vercel AI SDK:** no instrumentor needed; the server normalizes `ai.*` attributes (02). The AI SDK sends spans to the global tracer unless it is given one, so `cetra.aiTelemetry({ sessionId, userId, tags })` returns `{ isEnabled: true, tracer, metadata }` with a tracer from the cetra provider, and users pass it as `experimental_telemetry`. With `useGlobalProvider: true`, a plain `experimental_telemetry: { isEnabled: true, metadata: { sessionId, userId } }` works too.
 - Transport: one fetch-based exporter on every runtime (D-F-8).
-- Browser bundle (`cetra/browser`): only `feedback({ baseUrl, publicKey, traceId, spanId?, name?, value, comment? })` — no tracing. It posts spec 06's end-user feedback body to `POST {baseUrl}/api/public/feedback` with `Authorization: Bearer <pk-cetra-…>`; it imports nothing from OTel and resolves to `{ ok: boolean }`, never throwing (D-F-16).
+- Browser bundle (`cetra/browser`): only `feedback({ baseUrl?, publicKey, traceId, spanId?, name?, value, comment? })` — no tracing. `baseUrl` is optional for Cloud `pk-cetra-<cell>-<24 base62>` keys (resolving `https://<cell>.cetra.sh`) and required for self-hosted keys (omitting it on a self-hosted key returns `{ ok: false }`). It posts spec 06's end-user feedback body to `POST {baseUrl}/api/public/feedback` with `Authorization: Bearer <pk-cetra-…>`; it imports nothing from OTel and resolves to `{ ok: boolean }`, never throwing (D-F-16, D199).
 - Datasets/experiments: `new cetra.Client()`, `client.datasets.*`, `cetra.evaluate({ dataset, task, scorers, experimentName, metadata, concurrency, repetitions })` with the same semantics as Python.
 - Annotation queues: `client.annotationQueues.*`, the same methods in camelCase.
 

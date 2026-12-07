@@ -871,7 +871,7 @@ Submits one end-user feedback score using a project public key (`pk-cetra-…`).
 {/* untested: signature */}
 ```ts
 interface FeedbackOptions {
-  baseUrl: string;
+  baseUrl?: string;
   publicKey: string;
   traceId: string;
   spanId?: string;
@@ -881,4 +881,4 @@ interface FeedbackOptions {
 }
 ```
 
-Options for `feedback()`. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).
+Options for `feedback()`. `baseUrl` is optional for Cloud `pk-cetra-<cell>-…` keys (resolves `https://<cell>.cetra.sh`) and required when self-hosting. See [Browser feedback](/docs/reference/typescript/runtimes/#browser-feedback).

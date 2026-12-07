@@ -9,7 +9,7 @@ Move LLM and agent traces from LangSmith to cetra either by swapping in the cetr
 
 ## Option A: Switch to the cetra SDK
 
-Unset `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2`, and set `CETRA_API_KEY` and `CETRA_BASE_URL` (e.g. `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` self-hosted).
+Unset `LANGSMITH_TRACING` and `LANGCHAIN_TRACING_V2`, and set `CETRA_API_KEY` (plus `CETRA_BASE_URL`, e.g. `http://localhost:8080`, when self-hosting).
 
 <Tabs syncKey="lang">
   <TabItem label="Python">
