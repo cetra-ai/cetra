@@ -104,7 +104,15 @@ test("every text field across all 9 competitors passes textProblems and terminol
 });
 
 test("MEASURED_COMPETITORS and isMeasuredCompetitor match measuredInBenchmarks", () => {
-  assert.deepEqual(MEASURED_COMPETITORS, ["langfuse", "laminar", "phoenix"]);
+  assert.deepEqual(MEASURED_COMPETITORS, [
+    "langfuse",
+    "laminar",
+    "phoenix",
+    "opik",
+    "mlflow",
+    "langwatch",
+    "helicone",
+  ]);
   for (const slug of COMPETITORS) {
     const entry = editorialFor(slug);
     const expected = MEASURED_COMPETITORS.includes(/** @type {any} */ (slug));
@@ -114,7 +122,7 @@ test("MEASURED_COMPETITORS and isMeasuredCompetitor match measuredInBenchmarks",
   assert.equal(isMeasuredCompetitor("nonexistent"), false);
 });
 
-test("langfuse, laminar and phoenix editorials reflect live benchmarks.json values", () => {
+test("all measured competitor editorials reflect live benchmarks.json values", () => {
   const b = loadBenchmarks();
   const ingest = findResult(b, "ingest-rate");
   const disk = findResult(b, "disk");
@@ -133,33 +141,22 @@ test("langfuse, laminar and phoenix editorials reflect live benchmarks.json valu
       /** @type {number} */ (ingest.values.cetra.value) /
         /** @type {number} */ (ingest.values[slug].value),
     );
-    const diskRatio = formatRatio(
-      /** @type {number} */ (disk.values[slug].value) /
-        /** @type {number} */ (disk.values.cetra.value),
-    );
     const cetraIngest = formatEntry(ingest.values.cetra, ingest.unit);
     const themIngest = formatEntry(ingest.values[slug], ingest.unit);
-    const cetraDisk = formatEntry(disk.values.cetra, disk.unit);
-    const themDisk = formatEntry(disk.values[slug], disk.unit);
     const cetraIdle = formatEntry(idle.values.cetra, idle.unit);
     const themIdle = formatEntry(idle.values[slug], idle.unit);
-    const cetraRestore = formatEntry(restore.values.cetra, restore.unit);
-    const themRestore = formatEntry(restore.values[slug], restore.unit);
 
     assert.ok(allText.includes(ingestRatio), `${slug} includes ingest ratio ${ingestRatio}`);
-    assert.ok(allText.includes(diskRatio), `${slug} includes disk ratio ${diskRatio}`);
     assert.ok(allText.includes(cetraIngest), `${slug} includes cetra ingest ${cetraIngest}`);
     assert.ok(allText.includes(themIngest), `${slug} includes them ingest ${themIngest}`);
-    assert.ok(allText.includes(cetraDisk), `${slug} includes cetra disk ${cetraDisk}`);
-    assert.ok(allText.includes(themDisk), `${slug} includes them disk ${themDisk}`);
     assert.ok(allText.includes(cetraIdle), `${slug} includes cetra idle ${cetraIdle}`);
     assert.ok(allText.includes(themIdle), `${slug} includes them idle ${themIdle}`);
-    assert.ok(allText.includes(cetraRestore), `${slug} includes cetra restore ${cetraRestore}`);
-    assert.ok(allText.includes(themRestore), `${slug} includes them restore ${themRestore}`);
 
     const lagPt = b.visibilitySweep.series[slug].find((p) => p.rate === defaultRate);
     assert.ok(lagPt);
-    if (lagPt.rejected) {
+    if (lagPt.rejected && lagPt.errors === 0) {
+      assert.ok(allText.includes("> 30m"), `${slug} includes > 30m drain timeout`);
+    } else if (lagPt.rejected) {
       assert.ok(
         allText.includes(formatCompactCount(lagPt.errors)),
         `${slug} includes rejected error count`,
@@ -171,13 +168,30 @@ test("langfuse, laminar and phoenix editorials reflect live benchmarks.json valu
       );
     }
 
+    if (disk.values[slug]?.value !== undefined && restore.values[slug]?.value !== undefined) {
+      const diskRatio = formatRatio(
+        /** @type {number} */ (disk.values[slug].value) /
+          /** @type {number} */ (disk.values.cetra.value),
+      );
+      const cetraDisk = formatEntry(disk.values.cetra, disk.unit);
+      const themDisk = formatEntry(disk.values[slug], disk.unit);
+      const cetraRestore = formatEntry(restore.values.cetra, restore.unit);
+      const themRestore = formatEntry(restore.values[slug], restore.unit);
+
+      assert.ok(allText.includes(diskRatio), `${slug} includes disk ratio ${diskRatio}`);
+      assert.ok(allText.includes(cetraDisk), `${slug} includes cetra disk ${cetraDisk}`);
+      assert.ok(allText.includes(themDisk), `${slug} includes them disk ${themDisk}`);
+      assert.ok(allText.includes(cetraRestore), `${slug} includes cetra restore ${cetraRestore}`);
+      assert.ok(allText.includes(themRestore), `${slug} includes them restore ${themRestore}`);
+    }
+
     const searchVal = search.values[slug];
-    if (searchVal.value !== undefined) {
+    if (searchVal?.value !== undefined) {
       const searchRatio = formatRatio(
         searchVal.value / /** @type {number} */ (search.values.cetra.value),
       );
       assert.ok(allText.includes(searchRatio), `${slug} includes search ratio ${searchRatio}`);
-    } else {
+    } else if (searchVal) {
       assert.ok(
         allText.includes(formatEntry(searchVal, search.unit)),
         `${slug} includes search timeout`,

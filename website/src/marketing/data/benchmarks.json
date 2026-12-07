@@ -1,33 +1,66 @@
 {
-  "date": "2026-12-02",
+  "date": "2026-12-07",
   "runs": 3,
   "machine": "Intel Core i7-8700 (6 cores, 12 threads), 94 GiB RAM, virtio SSD, Linux x86_64 VM; one product at a time",
   "dataset": "OpenAssistant oasst2 (Apache-2.0) as span text, seed 42, about 7.4 KiB per span, sent over OTLP/HTTP protobuf",
-  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench",
+  "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",
+  "featuredProducts": ["cetra", "langfuse", "laminar", "phoenix"],
   "products": [
     {
       "id": "cetra",
       "name": "cetra",
       "version": "main at 4888448 (tested at 4bcb79d), release build",
-      "setup": "1 process, no containers"
+      "setup": "1 process, no containers",
+      "color": "#2dd4bf"
     },
     {
       "id": "langfuse",
       "name": "Langfuse",
       "version": "4.86",
-      "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO"
+      "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO",
+      "color": "#f59e0b"
     },
     {
-      "id": "laminar",
-      "name": "Laminar",
-      "version": "latest images of 2026-11-28 (app server sha256:d2457055)",
-      "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey"
+      "id": "opik",
+      "name": "Opik",
+      "version": "2.4.7",
+      "setup": "8 containers: Java backend, Python backend, frontend, ClickHouse, MySQL, Redis, MinIO, ZooKeeper",
+      "color": "#38bdf8"
     },
     {
       "id": "phoenix",
       "name": "Phoenix",
       "version": "22.0.1",
-      "setup": "2 containers: Phoenix, Postgres 17"
+      "setup": "2 containers: Phoenix, Postgres 17",
+      "color": "#fb7185"
+    },
+    {
+      "id": "laminar",
+      "name": "Laminar",
+      "version": "latest images of 2026-11-28 (app server sha256:d2457055)",
+      "setup": "7 containers: app server, frontend, ClickHouse, Postgres, Quickwit, RabbitMQ, Valkey",
+      "color": "#a78bfa"
+    },
+    {
+      "id": "langwatch",
+      "name": "LangWatch",
+      "version": "latest images of 2026-12-06 (app sha256:b1663395)",
+      "setup": "7 containers: app, workers, Go NLP, LangEvals, ClickHouse, Postgres 16, Redis",
+      "color": "#fde047"
+    },
+    {
+      "id": "mlflow",
+      "name": "MLflow",
+      "version": "3.18.0",
+      "setup": "2 containers: MLflow (4 workers), Postgres 17",
+      "color": "#fb923c"
+    },
+    {
+      "id": "helicone",
+      "name": "Helicone",
+      "version": "latest images of 2026-12-06 (jawn sha256:0becc2ff)",
+      "setup": "7 containers: Jawn API, web, ClickHouse, Postgres 17, MinIO, Redis, Mailhog",
+      "color": "#f472b6"
     }
   ],
   "groups": [
@@ -39,22 +72,22 @@
     {
       "id": "browse",
       "title": "Browsing 1 million spans",
-      "lede": "On 1 million stored spans across all four products: medians of 3 runs (or total time where stated)."
+      "lede": "On 1 million stored spans across the 6 platforms able to preload 1M spans: medians of 3 runs (or total time where stated)."
     },
     {
       "id": "concurrency",
       "title": "Four users at once",
-      "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans. Medians of 3 runs."
+      "lede": "Four clients mixing list, detail, search and dashboard calls for 15 seconds, on 1 million stored spans (6 platforms). Medians of 3 runs."
     },
     {
       "id": "search",
       "title": "Full-text search over 1 million spans",
-      "lede": "Each product's full-text search on 1 million stored spans, up to 500 results. Medians of 3 runs with hit counts."
+      "lede": "Each product's full-text search on 1 million stored spans, up to 500 results (6 platforms). Medians of 3 runs with hit counts."
     },
     {
       "id": "load",
       "title": "Under load",
-      "lede": "Reads and memory while 1,000 spans/s arrive on 1 million stored spans (50 spans/s for Phoenix). Medians of 3 runs."
+      "lede": "Reads and memory while 1,000 spans/s arrive on 1 million stored spans (6 platforms; capped where noted). Medians of 3 runs."
     },
     {
       "id": "resources",
@@ -67,7 +100,7 @@
       "id": "ingest-rate",
       "group": "ingest",
       "label": "Sustained ingest",
-      "method": "Spans/s achieved over a 600 s hold at each product's top passing rate, 50 spans per request.",
+      "method": "How many spans per second the server can accept non-stop for 10 minutes without dropping data, rejecting requests, or falling behind by more than 60 seconds.",
       "unit": "spans/s",
       "better": "higher",
       "values": {
@@ -76,16 +109,48 @@
           "min": 39496.5,
           "max": 40752.8
         },
-        "langfuse": { "value": 1000.0, "min": 1000.0, "max": 1000.1 },
-        "laminar": { "value": 500.0, "min": 500.0, "max": 500.0 },
-        "phoenix": { "value": 150.1, "min": 150.1, "max": 150.1 }
+        "langfuse": {
+          "value": 1000.0,
+          "min": 1000.0,
+          "max": 1000.1
+        },
+        "laminar": {
+          "value": 500.0,
+          "min": 500.0,
+          "max": 500.0
+        },
+        "phoenix": {
+          "value": 150.1,
+          "min": 150.1,
+          "max": 150.1
+        },
+        "mlflow": {
+          "value": 1249.6,
+          "min": 1249.6,
+          "max": 1249.7
+        },
+        "opik": {
+          "value": 100.0,
+          "min": 99.8,
+          "max": 100.1
+        },
+        "helicone": {
+          "value": 9.9,
+          "min": 9.6,
+          "max": 9.9
+        },
+        "langwatch": {
+          "value": 10.1,
+          "min": 10.1,
+          "max": 10.1
+        }
       }
     },
     {
       "id": "visibility-lag",
       "group": "ingest",
       "label": "Live visibility at half top rate",
-      "method": "Time until a new span appears while ingesting at half each product's top rate (21k, 500, 250, 75 spans/s).",
+      "method": "How long you wait before a newly sent trace shows up in the UI while the server is busy ingesting at half its top speed.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -116,6 +181,34 @@
           "max": 366.4,
           "p95": 614.8,
           "context": "at 75/s"
+        },
+        "mlflow": {
+          "value": 31.6,
+          "min": 27.1,
+          "max": 33.4,
+          "p95": 158.1,
+          "context": "at 625/s"
+        },
+        "opik": {
+          "value": 520.8,
+          "min": 502.2,
+          "max": 563.8,
+          "p95": 1020.0,
+          "context": "at 50/s"
+        },
+        "helicone": {
+          "value": 28.0,
+          "min": 23.8,
+          "max": 34.0,
+          "p95": 56.5,
+          "context": "at 5/s"
+        },
+        "langwatch": {
+          "value": 396.3,
+          "min": 255.2,
+          "max": 396.8,
+          "p95": 2416.5,
+          "context": "at 5/s"
         }
       }
     },
@@ -123,166 +216,507 @@
       "id": "post-hold-visibility",
       "group": "ingest",
       "label": "Visibility after the 600 s hold",
-      "method": "Time polling until the final trace sent during the 600 s hold appears in the trace list.",
+      "method": "How long it takes for the very last trace sent during a 10-minute heavy load test to become searchable and visible in the UI.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 94.2, "min": 83.6, "max": 98.4 },
-        "langfuse": { "value": 1120.6, "min": 1044.3, "max": 1186.4 },
-        "laminar": { "value": 1179.5, "min": 949.9, "max": 1919.7 },
-        "phoenix": { "value": 603.4, "min": 385.5, "max": 8568.0 }
+        "cetra": {
+          "value": 94.2,
+          "min": 83.6,
+          "max": 98.4,
+          "context": "at 40.3k/s"
+        },
+        "langfuse": {
+          "value": 1120.6,
+          "min": 1044.3,
+          "max": 1186.4,
+          "context": "at 1,000/s"
+        },
+        "laminar": {
+          "value": 1179.5,
+          "min": 949.9,
+          "max": 1919.7,
+          "context": "at 500/s"
+        },
+        "phoenix": {
+          "value": 603.4,
+          "min": 385.5,
+          "max": 8568.0,
+          "context": "at 150/s"
+        },
+        "mlflow": {
+          "value": 80.9,
+          "min": 64.5,
+          "max": 80.9,
+          "context": "at 1,250/s"
+        },
+        "opik": {
+          "value": 616.8,
+          "min": 571.0,
+          "max": 619.5,
+          "context": "at 100/s"
+        },
+        "helicone": {
+          "value": 29.1,
+          "min": 28.9,
+          "max": 31.7,
+          "context": "at 9.9/s"
+        },
+        "langwatch": {
+          "value": 2527.0,
+          "min": 2226.4,
+          "max": 3114.2,
+          "context": "at 10.1/s"
+        }
       }
     },
     {
       "id": "trace-list",
       "group": "browse",
       "label": "Trace list, first page",
-      "method": "The trace-list API, first page.",
+      "method": "How fast the main Traces page loads the first 50 recent traces when 1 million spans are stored.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 5.9, "min": 5.9, "max": 6.0, "p95": 6.6 },
-        "langfuse": { "value": 27.1, "min": 26.4, "max": 27.4, "p95": 35.2 },
-        "laminar": { "value": 271.6, "min": 270.9, "max": 281.5, "p95": 313.5 },
-        "phoenix": { "value": 24.3, "min": 24.2, "max": 25.3, "p95": 29.9 }
+        "cetra": {
+          "value": 5.9,
+          "min": 5.9,
+          "max": 6.0,
+          "p95": 6.6
+        },
+        "langfuse": {
+          "value": 27.1,
+          "min": 26.4,
+          "max": 27.4,
+          "p95": 35.2
+        },
+        "laminar": {
+          "value": 271.6,
+          "min": 270.9,
+          "max": 281.5,
+          "p95": 313.5
+        },
+        "phoenix": {
+          "value": 24.3,
+          "min": 24.2,
+          "max": 25.3,
+          "p95": 29.9
+        },
+        "mlflow": {
+          "value": 14.0,
+          "min": 13.9,
+          "max": 15.8,
+          "p95": 107.9
+        },
+        "opik": {
+          "value": 301.1,
+          "min": 297.2,
+          "max": 303.8,
+          "p95": 401.4
+        }
       }
     },
     {
       "id": "trace-list-filtered",
       "group": "browse",
       "label": "Trace list filtered by name",
-      "method": "The same call filtered by span name.",
+      "method": "How fast the Traces page loads when you filter the list by a specific trace or span name (such as 'chat').",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 6.2, "min": 6.1, "max": 6.3, "p95": 6.5 },
-        "langfuse": { "value": 27.9, "min": 26.4, "max": 37.2, "p95": 32.5 },
-        "laminar": { "value": 280.0, "min": 276.3, "max": 288.8, "p95": 369.0 },
-        "phoenix": { "value": 215.6, "min": 211.8, "max": 220.6, "p95": 244.0 }
+        "cetra": {
+          "value": 6.2,
+          "min": 6.1,
+          "max": 6.3,
+          "p95": 6.5
+        },
+        "langfuse": {
+          "value": 27.9,
+          "min": 26.4,
+          "max": 37.2,
+          "p95": 32.5
+        },
+        "laminar": {
+          "value": 280.0,
+          "min": 276.3,
+          "max": 288.8,
+          "p95": 369.0
+        },
+        "phoenix": {
+          "value": 215.6,
+          "min": 211.8,
+          "max": 220.6,
+          "p95": 244.0
+        },
+        "mlflow": {
+          "value": 15.2,
+          "min": 14.9,
+          "max": 16.2,
+          "p95": 20.5
+        },
+        "opik": {
+          "value": 308.5,
+          "min": 296.0,
+          "max": 310.3,
+          "p95": 330.8
+        }
       }
     },
     {
       "id": "trace-detail",
       "group": "browse",
       "label": "One trace of 30 spans",
-      "method": "The trace API for one trace of 30 spans.",
+      "method": "How fast a single complex AI agent trace (30 nested LLM and tool calls) opens when you click into it.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 4.3, "min": 4.1, "max": 4.3, "p95": 4.9 },
-        "langfuse": { "value": 152.7, "min": 147.1, "max": 155.4, "p95": 203.9 },
-        "laminar": { "value": 67.0, "min": 66.1, "max": 76.8, "p95": 84.6 },
-        "phoenix": { "value": 24.1, "min": 23.9, "max": 24.1, "p95": 26.7 }
+        "cetra": {
+          "value": 4.3,
+          "min": 4.1,
+          "max": 4.3,
+          "p95": 4.9
+        },
+        "langfuse": {
+          "value": 152.7,
+          "min": 147.1,
+          "max": 155.4,
+          "p95": 203.9
+        },
+        "laminar": {
+          "value": 67.0,
+          "min": 66.1,
+          "max": 76.8,
+          "p95": 84.6
+        },
+        "phoenix": {
+          "value": 24.1,
+          "min": 23.9,
+          "max": 24.1,
+          "p95": 26.7
+        },
+        "mlflow": {
+          "value": 35.3,
+          "min": 35.1,
+          "max": 37.9,
+          "p95": 47.1
+        },
+        "opik": {
+          "value": 120.3,
+          "min": 118.1,
+          "max": 124.3,
+          "p95": 146.3
+        }
       }
     },
     {
       "id": "filter-errors",
       "group": "browse",
       "label": "Spans with errors",
-      "method": "The span list with an error filter, first page.",
+      "method": "How fast you can pull up the first 50 failed spans when debugging errors across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 15.44, "min": 14.6, "max": 15.61, "hits": 50 },
-        "langfuse": { "value": 23.37, "min": 23.34, "max": 23.81, "hits": 50 },
-        "laminar": { "value": 320.09, "min": 312.25, "max": 332.32, "hits": 0 }
+        "cetra": {
+          "value": 15.44,
+          "min": 14.6,
+          "max": 15.61,
+          "hits": 50
+        },
+        "langfuse": {
+          "value": 23.37,
+          "min": 23.34,
+          "max": 23.81,
+          "hits": 50
+        },
+        "laminar": {
+          "value": 320.09,
+          "min": 312.25,
+          "max": 332.32,
+          "hits": 0
+        },
+        "mlflow": {
+          "value": 53.39,
+          "min": 53.13,
+          "max": 55.1,
+          "hits": 50
+        },
+        "opik": {
+          "value": 255.68,
+          "min": 255.41,
+          "max": 268.02,
+          "hits": 50
+        }
       }
     },
     {
       "id": "filter-model",
       "group": "browse",
       "label": "Spans of one model",
-      "method": "The span list filtered by model, first page.",
+      "method": "How fast you can list the first 50 calls made to a specific LLM model (such as gpt-4o) across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 3.44, "min": 3.22, "max": 3.57, "hits": 50 },
-        "langfuse": { "value": 23.08, "min": 23.01, "max": 23.87, "hits": 50 },
-        "laminar": { "value": 321.22, "min": 302.15, "max": 322.16, "hits": 50 }
+        "cetra": {
+          "value": 3.44,
+          "min": 3.22,
+          "max": 3.57,
+          "hits": 50
+        },
+        "langfuse": {
+          "value": 23.08,
+          "min": 23.01,
+          "max": 23.87,
+          "hits": 50
+        },
+        "laminar": {
+          "value": 321.22,
+          "min": 302.15,
+          "max": 322.16,
+          "hits": 50
+        },
+        "mlflow": {
+          "value": 26662.41,
+          "min": 26375.87,
+          "max": 26898.41,
+          "hits": 50
+        },
+        "opik": {
+          "value": 227.16,
+          "min": 226.37,
+          "max": 242.98,
+          "hits": 50
+        }
       }
     },
     {
       "id": "filter-slow",
       "group": "browse",
       "label": "Spans slower than 2 s",
-      "method": "The span list filtered by duration (> 2 s), first page.",
+      "method": "How fast you can find the first 50 slow calls taking longer than 2 seconds across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 3.32, "min": 3.27, "max": 3.43, "hits": 50 },
-        "langfuse": { "value": 25.19, "min": 23.45, "max": 28.33, "hits": 50 },
-        "laminar": { "value": 315.7, "min": 314.15, "max": 325.13, "hits": 50 }
+        "cetra": {
+          "value": 3.32,
+          "min": 3.27,
+          "max": 3.43,
+          "hits": 50
+        },
+        "langfuse": {
+          "value": 25.19,
+          "min": 23.45,
+          "max": 28.33,
+          "hits": 50
+        },
+        "laminar": {
+          "value": 315.7,
+          "min": 314.15,
+          "max": 325.13,
+          "hits": 50
+        },
+        "mlflow": {
+          "value": 14.5,
+          "min": 13.58,
+          "max": 16.3,
+          "hits": 50
+        },
+        "opik": {
+          "value": 240.1,
+          "min": 229.06,
+          "max": 251.97,
+          "hits": 50
+        }
       }
     },
     {
       "id": "filter-user",
       "group": "browse",
       "label": "Traces of one user",
-      "method": "The trace list filtered by user id, first page.",
+      "method": "How fast you can find all traces belonging to one specific end user across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 77.16, "min": 76.45, "max": 77.92, "hits": 7 },
-        "langfuse": { "value": 20.09, "min": 18.81, "max": 20.42, "hits": 0 },
-        "laminar": { "value": 277.26, "min": 263.67, "max": 285.51, "hits": 0 }
+        "cetra": {
+          "value": 77.16,
+          "min": 76.45,
+          "max": 77.92,
+          "hits": 7
+        },
+        "langfuse": {
+          "value": 20.09,
+          "min": 18.81,
+          "max": 20.42,
+          "hits": 0
+        },
+        "laminar": {
+          "value": 277.26,
+          "min": 263.67,
+          "max": 285.51,
+          "hits": 0
+        },
+        "mlflow": {
+          "value": 28970.39,
+          "min": 28833.98,
+          "max": 29306.73,
+          "hits": 7
+        },
+        "opik": {
+          "value": 759.66,
+          "min": 754.09,
+          "max": 772.77,
+          "hits": 7
+        }
       }
     },
     {
       "id": "pagination",
       "group": "browse",
       "label": "Ten pages of the trace list",
-      "method": "Pages 1 to 10, one after the other, total time.",
+      "method": "Total time to click through pages 1 to 10 of the Traces list back to back (50 traces per page).",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 40.03, "min": 38.01, "max": 40.46 },
-        "langfuse": { "value": 273.73, "min": 272.85, "max": 278.26 },
-        "laminar": { "value": 2708.24, "min": 2586.27, "max": 2711.84 }
+        "cetra": {
+          "value": 40.03,
+          "min": 38.01,
+          "max": 40.46
+        },
+        "langfuse": {
+          "value": 273.73,
+          "min": 272.85,
+          "max": 278.26
+        },
+        "laminar": {
+          "value": 2708.24,
+          "min": 2586.27,
+          "max": 2711.84
+        },
+        "mlflow": {
+          "value": 135.58,
+          "min": 133.57,
+          "max": 137.48
+        },
+        "opik": {
+          "value": 2676.31,
+          "min": 2660.53,
+          "max": 2681.13
+        }
       }
     },
     {
       "id": "dashboard-timeseries",
       "group": "browse",
       "label": "Dashboard time series, 24 h by hour",
-      "method": "The dashboard's 24-hour time-series query grouped into 1-hour buckets.",
+      "method": "How fast the overview dashboard computes an hourly chart of trace counts over the last 24 hours.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 27.25, "min": 25.97, "max": 28.0 },
-        "langfuse": { "value": 49.73, "min": 49.62, "max": 55.53 },
-        "laminar": { "value": 89.22, "min": 88.65, "max": 90.83 }
+        "cetra": {
+          "value": 27.25,
+          "min": 25.97,
+          "max": 28.0
+        },
+        "langfuse": {
+          "value": 49.73,
+          "min": 49.62,
+          "max": 55.53
+        },
+        "laminar": {
+          "value": 89.22,
+          "min": 88.65,
+          "max": 90.83
+        },
+        "mlflow": {
+          "value": 137.97,
+          "min": 136.74,
+          "max": 141.54
+        },
+        "opik": {
+          "value": 93.57,
+          "min": 90.25,
+          "max": 95.48
+        }
       }
     },
     {
       "id": "dashboard-by-model",
       "group": "browse",
       "label": "Dashboard breakdown by model",
-      "method": "The dashboard's group-by-model query.",
+      "method": "How fast the dashboard breaks down total requests and usage grouped by LLM model over the last 24 hours.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 17.25, "min": 16.39, "max": 17.61 },
-        "langfuse": { "value": 51.83, "min": 51.77, "max": 54.37 },
-        "laminar": { "value": 89.73, "min": 82.9, "max": 93.38 },
-        "phoenix": { "value": 1053.14, "min": 1052.2, "max": 1067.93 }
+        "cetra": {
+          "value": 17.25,
+          "min": 16.39,
+          "max": 17.61
+        },
+        "langfuse": {
+          "value": 51.83,
+          "min": 51.77,
+          "max": 54.37
+        },
+        "laminar": {
+          "value": 89.73,
+          "min": 82.9,
+          "max": 93.38
+        },
+        "phoenix": {
+          "value": 1053.14,
+          "min": 1052.2,
+          "max": 1067.93
+        },
+        "mlflow": {
+          "value": 418.31,
+          "min": 412.89,
+          "max": 427.75
+        },
+        "opik": {
+          "value": 164.37,
+          "min": 161.78,
+          "max": 171.05
+        }
       }
     },
     {
       "id": "concurrent-throughput",
       "group": "concurrency",
       "label": "Requests per second, 4 users at once",
-      "method": "Requests answered per second, all calls together.",
+      "method": "How many requests per second the server completes when 4 users browse traces, search, and open dashboards at the same time.",
       "unit": "req/s",
       "better": "higher",
       "values": {
-        "cetra": { "value": 178.68, "min": 177.7, "max": 178.8 },
-        "langfuse": { "value": 10.89, "min": 10.6, "max": 11.42 },
-        "laminar": { "value": 11.14, "min": 10.98, "max": 11.19 },
+        "cetra": {
+          "value": 178.68,
+          "min": 177.7,
+          "max": 178.8
+        },
+        "langfuse": {
+          "value": 10.89,
+          "min": 10.6,
+          "max": 11.42
+        },
+        "laminar": {
+          "value": 11.14,
+          "min": 10.98,
+          "max": 11.19
+        },
         "phoenix": {
           "value": 1.03,
           "min": 1.03,
           "max": 1.03,
           "note": "4 search errors per run"
+        },
+        "mlflow": {
+          "value": 1.17,
+          "min": 1.17,
+          "max": 1.18,
+          "note": "4 search errors per run"
+        },
+        "opik": {
+          "value": 2.14,
+          "min": 1.99,
+          "max": 2.32
         }
       }
     },
@@ -290,18 +724,40 @@
       "id": "concurrent-memory",
       "group": "concurrency",
       "label": "Peak memory, 4 users at once",
-      "method": "Peak memory of the whole stack during those 15 s.",
+      "method": "Highest total RAM used by all running containers or processes while 4 users query 1 million spans at once.",
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 1131.5, "min": 1131.1, "max": 1157.8 },
-        "langfuse": { "value": 4096.0, "min": 3652.2, "max": 4141.4 },
-        "laminar": { "value": 2392.7, "min": 2336.7, "max": 2689.6 },
+        "cetra": {
+          "value": 1131.5,
+          "min": 1131.1,
+          "max": 1157.8
+        },
+        "langfuse": {
+          "value": 4096.0,
+          "min": 3652.2,
+          "max": 4141.4
+        },
+        "laminar": {
+          "value": 2392.7,
+          "min": 2336.7,
+          "max": 2689.6
+        },
         "phoenix": {
           "value": 884.5,
           "min": 869.0,
           "max": 1047.0,
           "note": "at 1.03 req/s, 4 errors/run"
+        },
+        "mlflow": {
+          "value": 2978.8,
+          "min": 2971.2,
+          "max": 2994.7
+        },
+        "opik": {
+          "value": 6959.3,
+          "min": 6580.4,
+          "max": 8016.3
         }
       }
     },
@@ -309,325 +765,939 @@
       "id": "search-rare",
       "group": "search",
       "label": "“photosynthesis”, a rare word",
-      "method": "In 0.04% of spans.",
+      "method": "Full-text search for a rare word ('photosynthesis') found in only 4 out of 10,000 spans. Tests how quickly search finds a needle in a haystack.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 36.97, "min": 35.97, "max": 37.35, "hits": 500 },
-        "langfuse": { "value": 591.09, "min": 589.5, "max": 593.49, "hits": 500 },
-        "laminar": { "value": 412.42, "min": 390.07, "max": 420.95, "hits": 500 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 36.97,
+          "min": 35.97,
+          "max": 37.35,
+          "hits": 500
+        },
+        "langfuse": {
+          "value": 591.09,
+          "min": 589.5,
+          "max": 593.49,
+          "hits": 500
+        },
+        "laminar": {
+          "value": 412.42,
+          "min": 390.07,
+          "max": 420.95,
+          "hits": 500
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 50605.59,
+          "min": 49890.56,
+          "max": 50764.14,
+          "hits": 500
+        },
+        "opik": {
+          "value": 3892.26,
+          "min": 3781.68,
+          "max": 3919.98,
+          "hits": 500
+        }
       }
     },
     {
       "id": "search-python",
       "group": "search",
       "label": "“python”, a common word",
-      "method": "In 2.9% of spans.",
+      "method": "Full-text search for a common word ('python') appearing in ~3% of all prompts and replies, returning up to 500 matches.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 13.85, "min": 13.11, "max": 14.31, "hits": 500 },
-        "langfuse": { "value": 570.17, "min": 561.89, "max": 592.47, "hits": 500 },
-        "laminar": { "value": 348.91, "min": 339.75, "max": 363.66, "hits": 500 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 13.85,
+          "min": 13.11,
+          "max": 14.31,
+          "hits": 500
+        },
+        "langfuse": {
+          "value": 570.17,
+          "min": 561.89,
+          "max": 592.47,
+          "hits": 500
+        },
+        "laminar": {
+          "value": 348.91,
+          "min": 339.75,
+          "max": 363.66,
+          "hits": 500
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 48054.75,
+          "min": 47879.5,
+          "max": 48548.12,
+          "hits": 500
+        },
+        "opik": {
+          "value": 4257.1,
+          "min": 4140.26,
+          "max": 4481.35,
+          "hits": 500
+        }
       }
     },
     {
       "id": "search-error",
       "group": "search",
       "label": "“error”",
-      "method": "In 1.4% of spans.",
+      "method": "Full-text search for 'error' across 1 million spans (appearing in 1.4% of spans), a typical production debugging query.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 13.57, "min": 13.35, "max": 14.49, "hits": 500 },
-        "langfuse": { "value": 492.03, "min": 491.87, "max": 498.39, "hits": 500 },
-        "laminar": { "value": 343.16, "min": 338.66, "max": 344.43, "hits": 500 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 13.57,
+          "min": 13.35,
+          "max": 14.49,
+          "hits": 500
+        },
+        "langfuse": {
+          "value": 492.03,
+          "min": 491.87,
+          "max": 498.39,
+          "hits": 500
+        },
+        "laminar": {
+          "value": 343.16,
+          "min": 338.66,
+          "max": 344.43,
+          "hits": 500
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 51227.79,
+          "min": 50204.65,
+          "max": 51335.0,
+          "hits": 500
+        },
+        "opik": {
+          "value": 4306.74,
+          "min": 4264.56,
+          "max": 4352.66,
+          "hits": 500
+        }
       }
     },
     {
       "id": "search-phrase",
       "group": "search",
       "label": "Full-text search, “machine learning”",
-      "method": "Two-word search over 1M spans (in 0.6% of spans).",
+      "method": "Full-text search for a two-word phrase ('machine learning') inside prompts and responses across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 13.46, "min": 13.15, "max": 14.08, "hits": 500 },
-        "langfuse": { "value": 541.38, "min": 526.04, "max": 554.9, "hits": 500 },
-        "laminar": { "value": 353.03, "min": 352.64, "max": 353.78, "hits": 500 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 13.46,
+          "min": 13.15,
+          "max": 14.08,
+          "hits": 500
+        },
+        "langfuse": {
+          "value": 541.38,
+          "min": 526.04,
+          "max": 554.9,
+          "hits": 500
+        },
+        "laminar": {
+          "value": 353.03,
+          "min": 352.64,
+          "max": 353.78,
+          "hits": 500
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 49454.12,
+          "min": 49152.86,
+          "max": 49666.99,
+          "hits": 500
+        },
+        "opik": {
+          "value": 3883.07,
+          "min": 3852.61,
+          "max": 3908.07,
+          "hits": 500
+        }
       }
     },
     {
       "id": "search-long",
       "group": "search",
       "label": "A 75-byte phrase",
-      "method": "A sentence longer than 64 bytes.",
+      "method": "Full-text search for a long 75-character sentence across 1 million spans. Tests whether long queries slow down the search index.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 148.39, "min": 145.55, "max": 152.46, "hits": 168 },
-        "langfuse": { "value": 6726.75, "min": 6720.25, "max": 6735.17, "hits": 153 },
-        "laminar": { "value": 377.33, "min": 373.33, "max": 402.45, "hits": 168 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 148.39,
+          "min": 145.55,
+          "max": 152.46,
+          "hits": 168
+        },
+        "langfuse": {
+          "value": 6726.75,
+          "min": 6720.25,
+          "max": 6735.17,
+          "hits": 153
+        },
+        "laminar": {
+          "value": 377.33,
+          "min": 373.33,
+          "max": 402.45,
+          "hits": 168
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 54174.96,
+          "min": 53318.66,
+          "max": 55087.74,
+          "hits": 168
+        },
+        "opik": {
+          "value": 3962.61,
+          "min": 3938.44,
+          "max": 3987.89,
+          "hits": 168
+        }
       }
     },
     {
       "id": "search-short",
       "group": "search",
       "label": "“ai”, two letters",
-      "method": "A word too short for a trigram index.",
+      "method": "Full-text search for a 2-letter word ('ai'). Many search indexes only index 3+ letter chunks, so short words can trigger slow full scans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 14.28, "min": 14.0, "max": 14.41, "hits": 500 },
-        "langfuse": { "value": 577.05, "min": 570.97, "max": 586.82, "hits": 500 },
-        "laminar": { "value": 354.77, "min": 349.63, "max": 359.38, "hits": 500 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 14.28,
+          "min": 14.0,
+          "max": 14.41,
+          "hits": 500
+        },
+        "langfuse": {
+          "value": 577.05,
+          "min": 570.97,
+          "max": 586.82,
+          "hits": 500
+        },
+        "laminar": {
+          "value": 354.77,
+          "min": 349.63,
+          "max": 359.38,
+          "hits": 500
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 201.41,
+          "min": 199.93,
+          "max": 211.48,
+          "hits": 500
+        },
+        "opik": {
+          "value": 4504.27,
+          "min": 4367.71,
+          "max": 4511.76,
+          "hits": 500
+        }
       }
     },
     {
       "id": "search-spanish",
       "group": "search",
       "label": "“programación”, Spanish",
-      "method": "A word with an accent.",
+      "method": "Full-text search for a Spanish word with an accent ('programación'). Tests non-English character handling across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 68.63, "min": 66.09, "max": 71.67, "hits": 161 },
-        "langfuse": { "value": 4697.01, "min": 4669.04, "max": 4730.87, "hits": 148 },
-        "laminar": { "value": 393.69, "min": 388.05, "max": 398.62, "hits": 161 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 68.63,
+          "min": 66.09,
+          "max": 71.67,
+          "hits": 161
+        },
+        "langfuse": {
+          "value": 4697.01,
+          "min": 4669.04,
+          "max": 4730.87,
+          "hits": 148
+        },
+        "laminar": {
+          "value": 393.69,
+          "min": 388.05,
+          "max": 398.62,
+          "hits": 161
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 50371.63,
+          "min": 50232.23,
+          "max": 50585.64,
+          "hits": 161
+        },
+        "opik": {
+          "value": 3608.02,
+          "min": 3593.82,
+          "max": 3677.7,
+          "hits": 161
+        }
       }
     },
     {
       "id": "search-russian",
       "group": "search",
       "label": "“привет”, Russian",
-      "method": "A word in Cyrillic.",
+      "method": "Full-text search for a Russian word in Cyrillic script ('привет'). Tests non-Latin alphabet indexing across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 50.1, "min": 50.07, "max": 52.3, "hits": 169 },
-        "langfuse": { "value": 4326.9, "min": 4257.3, "max": 4331.31, "hits": 153 },
-        "laminar": { "value": 386.77, "min": 371.27, "max": 393.8, "hits": 169 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 50.1,
+          "min": 50.07,
+          "max": 52.3,
+          "hits": 169
+        },
+        "langfuse": {
+          "value": 4326.9,
+          "min": 4257.3,
+          "max": 4331.31,
+          "hits": 153
+        },
+        "laminar": {
+          "value": 386.77,
+          "min": 371.27,
+          "max": 393.8,
+          "hits": 169
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 49940.23,
+          "min": 49724.24,
+          "max": 64358.23,
+          "hits": 168,
+          "note": "trace-level hits"
+        },
+        "opik": {
+          "value": 3395.69,
+          "min": 3359.27,
+          "max": 3405.93,
+          "hits": 169
+        }
       }
     },
     {
       "id": "search-chinese",
       "group": "search",
       "label": "“人工智能”, Chinese",
-      "method": "Four characters with no spaces.",
+      "method": "Full-text search for Chinese text with no spaces between words ('人工智能'). Word-based indexes often miss unspaced CJK text completely.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 51.98, "min": 51.17, "max": 53.99, "hits": 299 },
+        "cetra": {
+          "value": 51.98,
+          "min": 51.17,
+          "max": 53.99,
+          "hits": 299
+        },
         "langfuse": {
           "value": 19.62,
           "min": 19.61,
           "max": 21.54,
-          "hits": 0,
-          "note": "ClickHouse token index skips unspaced CJK"
+          "hits": 0
         },
         "laminar": {
           "value": 17.36,
           "min": 16.34,
           "max": 17.36,
-          "hits": 0,
-          "note": "Quickwit default tokenizer skips unspaced CJK"
+          "hits": 0
         },
-        "phoenix": { "timeoutSecs": 120 }
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 50170.95,
+          "min": 49503.8,
+          "max": 51692.31,
+          "hits": 299
+        },
+        "opik": {
+          "value": 3591.13,
+          "min": 3515.39,
+          "max": 3611.03,
+          "hits": 299
+        }
       }
     },
     {
       "id": "search-miss",
       "group": "search",
       "label": "A word in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for a word that does not exist in any span. Tests how fast the engine proves there are zero matches without reading every span.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 6.39, "min": 6.23, "max": 6.69, "hits": 0 },
-        "langfuse": { "value": 20.94, "min": 20.04, "max": 21.61, "hits": 0 },
-        "laminar": { "value": 16.43, "min": 15.93, "max": 17.78, "hits": 0 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 6.39,
+          "min": 6.23,
+          "max": 6.69,
+          "hits": 0
+        },
+        "langfuse": {
+          "value": 20.94,
+          "min": 20.04,
+          "max": 21.61,
+          "hits": 0
+        },
+        "laminar": {
+          "value": 16.43,
+          "min": 15.93,
+          "max": 17.78,
+          "hits": 0
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 51235.39,
+          "min": 51050.8,
+          "max": 51742.81,
+          "hits": 0
+        },
+        "opik": {
+          "value": 3768.51,
+          "min": 3767.89,
+          "max": 3815.03,
+          "hits": 0
+        }
       }
     },
     {
       "id": "search-miss-chinese",
       "group": "search",
       "label": "Chinese text in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for Chinese text that appears in zero spans. Tests whether non-Latin zero-hit queries avoid a slow full scan.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 6.43, "min": 6.38, "max": 6.51, "hits": 0 },
-        "langfuse": { "value": 20.92, "min": 19.58, "max": 24.19, "hits": 0 },
-        "laminar": { "value": 17.25, "min": 17.17, "max": 17.36, "hits": 0 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 6.43,
+          "min": 6.38,
+          "max": 6.51,
+          "hits": 0
+        },
+        "langfuse": {
+          "value": 20.92,
+          "min": 19.58,
+          "max": 24.19,
+          "hits": 0
+        },
+        "laminar": {
+          "value": 17.25,
+          "min": 17.17,
+          "max": 17.36,
+          "hits": 0
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 49571.51,
+          "min": 48892.62,
+          "max": 59184.95,
+          "hits": 0
+        },
+        "opik": {
+          "value": 3171.51,
+          "min": 3158.03,
+          "max": 3193.56,
+          "hits": 0
+        }
       }
     },
     {
       "id": "search-miss-long",
       "group": "search",
       "label": "An 84-byte error message in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for a long 84-character error message that appears in zero spans. Tests worst-case scan pruning.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 7.76, "min": 7.76, "max": 8.74, "hits": 0 },
-        "langfuse": { "value": 19.26, "min": 19.08, "max": 19.79, "hits": 0 },
-        "laminar": { "value": 16.65, "min": 15.85, "max": 17.32, "hits": 0 },
-        "phoenix": { "timeoutSecs": 120 }
+        "cetra": {
+          "value": 7.76,
+          "min": 7.76,
+          "max": 8.74,
+          "hits": 0
+        },
+        "langfuse": {
+          "value": 19.26,
+          "min": 19.08,
+          "max": 19.79,
+          "hits": 0
+        },
+        "laminar": {
+          "value": 16.65,
+          "min": 15.85,
+          "max": 17.32,
+          "hits": 0
+        },
+        "phoenix": {
+          "timeoutSecs": 120
+        },
+        "mlflow": {
+          "value": 57680.18,
+          "min": 53547.81,
+          "max": 63439.52,
+          "hits": 0
+        },
+        "opik": {
+          "value": 3631.72,
+          "min": 3624.27,
+          "max": 3677.81,
+          "hits": 0
+        }
       }
     },
     {
       "id": "load-list",
       "group": "load",
       "label": "Trace list",
-      "method": "The trace-list call, during the load.",
+      "method": "How fast the Traces page loads its first page while 1,000 new spans per second are actively being written.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 5.6, "min": 5.4, "max": 7.3, "p95": 15.0 },
-        "langfuse": { "value": 36.9, "min": 36.9, "max": 37.5, "p95": 60.2 },
-        "laminar": { "value": 502.3, "min": 497.6, "max": 621.2, "p95": 652.5 },
-        "phoenix": { "value": 27.9, "min": 26.7, "max": 38.5, "note": "at 50 spans/s" }
+        "cetra": {
+          "value": 5.6,
+          "min": 5.4,
+          "max": 7.3,
+          "p95": 15.0
+        },
+        "langfuse": {
+          "value": 36.9,
+          "min": 36.9,
+          "max": 37.5,
+          "p95": 60.2
+        },
+        "laminar": {
+          "value": 502.3,
+          "min": 497.6,
+          "max": 621.2,
+          "p95": 652.5
+        },
+        "phoenix": {
+          "value": 27.9,
+          "min": 26.7,
+          "max": 38.5,
+          "note": "at 50 spans/s"
+        },
+        "mlflow": {
+          "value": 13.5,
+          "min": 12.7,
+          "max": 13.5,
+          "p95": 17.3
+        },
+        "opik": {
+          "value": 331.1,
+          "min": 319.9,
+          "max": 333.6,
+          "note": "at 50 spans/s"
+        }
       }
     },
     {
       "id": "load-detail",
       "group": "load",
       "label": "One trace of 30 spans",
-      "method": "The trace-detail call, during the load.",
+      "method": "How fast a 30-span trace opens while 1,000 new spans per second are actively being written.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 4.5, "min": 4.3, "max": 4.6, "p95": 5.1 },
-        "langfuse": { "value": 234.3, "min": 219.6, "max": 240.0, "p95": 335.1 },
-        "laminar": { "value": 123.7, "min": 123.1, "max": 125.5, "p95": 160.1 },
-        "phoenix": { "value": 43.4, "min": 42.5, "max": 43.6, "note": "at 50 spans/s" }
+        "cetra": {
+          "value": 4.5,
+          "min": 4.3,
+          "max": 4.6,
+          "p95": 5.1
+        },
+        "langfuse": {
+          "value": 234.3,
+          "min": 219.6,
+          "max": 240.0,
+          "p95": 335.1
+        },
+        "laminar": {
+          "value": 123.7,
+          "min": 123.1,
+          "max": 125.5,
+          "p95": 160.1
+        },
+        "phoenix": {
+          "value": 43.4,
+          "min": 42.5,
+          "max": 43.6,
+          "note": "at 50 spans/s"
+        },
+        "mlflow": {
+          "value": 36.1,
+          "min": 33.6,
+          "max": 36.3,
+          "p95": 128.7
+        },
+        "opik": {
+          "value": 131.6,
+          "min": 120.1,
+          "max": 134.1,
+          "note": "at 50 spans/s"
+        }
       }
     },
     {
       "id": "load-visibility",
       "group": "load",
       "label": "Time until a new span shows",
-      "method": "From sending a span to finding it in the trace list, during the load.",
+      "method": "How long it takes a brand-new span to appear in the Traces list while 1,000 spans per second are arriving on top of 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
-        "cetra": { "value": 9.8, "min": 9.5, "max": 10.8, "p95": 17.6 },
-        "langfuse": { "value": 1447.4, "min": 1309.9, "max": 1601.5, "p95": 2044.5 },
+        "cetra": {
+          "value": 9.8,
+          "min": 9.5,
+          "max": 10.8,
+          "p95": 17.6
+        },
+        "langfuse": {
+          "value": 1447.4,
+          "min": 1309.9,
+          "max": 1601.5,
+          "p95": 2044.5
+        },
         "laminar": {
           "value": 21316.2,
           "min": 19909.0,
           "max": 30820.7,
           "note": "51 errors run 1, 2 timeouts run 2"
         },
-        "phoenix": { "value": 291.3, "min": 289.3, "max": 297.6, "note": "at 50 spans/s" }
+        "phoenix": {
+          "value": 291.3,
+          "min": 289.3,
+          "max": 297.6,
+          "note": "at 50 spans/s"
+        },
+        "mlflow": {
+          "value": 117.5,
+          "min": 114.7,
+          "max": 121.9,
+          "p95": 275.1
+        },
+        "opik": {
+          "value": 660.7,
+          "min": 641.5,
+          "max": 783.9,
+          "note": "at 50 spans/s"
+        }
       }
     },
     {
       "id": "load-memory",
       "group": "load",
       "label": "Memory",
-      "method": "Median memory of the whole stack during the load.",
+      "method": "Typical total RAM used by the whole stack while serving reads and ingesting 1,000 spans per second at the same time.",
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 575.0, "min": 556.3, "max": 580.9 },
-        "langfuse": { "value": 3748.2, "min": 3700.7, "max": 3767.5 },
-        "laminar": { "value": 3287.1, "min": 3218.1, "max": 3503.2 },
-        "phoenix": { "value": 851.6, "min": 719.2, "max": 1005.6, "note": "at 50 spans/s" }
+        "cetra": {
+          "value": 575.0,
+          "min": 556.3,
+          "max": 580.9
+        },
+        "langfuse": {
+          "value": 3748.2,
+          "min": 3700.7,
+          "max": 3767.5
+        },
+        "laminar": {
+          "value": 3287.1,
+          "min": 3218.1,
+          "max": 3503.2
+        },
+        "phoenix": {
+          "value": 851.6,
+          "min": 719.2,
+          "max": 1005.6,
+          "note": "at 50 spans/s"
+        },
+        "mlflow": {
+          "value": 3136.0,
+          "min": 3133.3,
+          "max": 3181.3
+        },
+        "opik": {
+          "value": 4329.6,
+          "min": 4240.8,
+          "max": 4331.4,
+          "note": "at 50 spans/s"
+        }
       }
     },
     {
       "id": "idle-memory",
       "group": "resources",
       "label": "Memory after start, idle",
-      "method": "Memory of the whole stack after a cold start.",
+      "method": "Total RAM used by all services right after a clean startup, before any traces have been sent.",
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 86.7, "min": 86.4, "max": 87.8 },
-        "langfuse": { "value": 2920.7, "min": 2614.5, "max": 2930.0 },
-        "laminar": { "value": 835.2, "min": 829.7, "max": 1004.4 },
-        "phoenix": { "value": 524.8, "min": 524.8, "max": 854.1 }
+        "cetra": {
+          "value": 86.7,
+          "min": 86.4,
+          "max": 87.8
+        },
+        "langfuse": {
+          "value": 2920.7,
+          "min": 2614.5,
+          "max": 2930.0
+        },
+        "laminar": {
+          "value": 835.2,
+          "min": 829.7,
+          "max": 1004.4
+        },
+        "phoenix": {
+          "value": 524.8,
+          "min": 524.8,
+          "max": 854.1
+        },
+        "mlflow": {
+          "value": 2629.8,
+          "min": 2621.9,
+          "max": 2629.9
+        },
+        "opik": {
+          "value": 2858.4,
+          "min": 2757.4,
+          "max": 2907.9
+        },
+        "helicone": {
+          "value": 1083.8,
+          "min": 1080.2,
+          "max": 1098.2
+        },
+        "langwatch": {
+          "value": 3435.0,
+          "min": 3422.6,
+          "max": 3522.6
+        }
       }
     },
     {
       "id": "settled-memory",
       "group": "resources",
       "label": "Memory with 1 million spans stored",
-      "method": "Memory of the whole stack once the data has settled.",
+      "method": "Total RAM used at rest after 1 million spans have been stored and background indexing has finished.",
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 151.1, "min": 148.2, "max": 153.3 },
-        "langfuse": { "value": 2888.3, "min": 2888.2, "max": 3231.2 },
-        "laminar": { "value": 964.1, "min": 879.5, "max": 968.9 },
-        "phoenix": { "value": 632.5, "min": 504.0, "max": 662.6 }
+        "cetra": {
+          "value": 151.1,
+          "min": 148.2,
+          "max": 153.3
+        },
+        "langfuse": {
+          "value": 2888.3,
+          "min": 2888.2,
+          "max": 3231.2
+        },
+        "laminar": {
+          "value": 964.1,
+          "min": 879.5,
+          "max": 968.9
+        },
+        "phoenix": {
+          "value": 632.5,
+          "min": 504.0,
+          "max": 662.6
+        },
+        "mlflow": {
+          "value": 2308.7,
+          "min": 2237.5,
+          "max": 2556.3
+        },
+        "opik": {
+          "value": 3145.8,
+          "min": 3104.2,
+          "max": 3196.3
+        }
       }
     },
     {
       "id": "disk",
       "group": "resources",
       "label": "Disk per million spans",
-      "method": "Bytes on disk once compaction and merges have settled.",
+      "method": "Total disk space used across all databases, indexes, and object storage to store 1 million spans after background cleanup finishes.",
       "unit": "MiB",
       "better": "lower",
       "values": {
-        "cetra": { "value": 869.76 },
-        "langfuse": { "value": 10965.31 },
-        "laminar": { "value": 24541.89 },
-        "phoenix": { "value": 8844.36 }
+        "cetra": {
+          "value": 869.76
+        },
+        "langfuse": {
+          "value": 10965.31
+        },
+        "laminar": {
+          "value": 24541.89
+        },
+        "phoenix": {
+          "value": 8844.36
+        },
+        "mlflow": {
+          "value": 9141.97
+        },
+        "opik": {
+          "value": 15883.88
+        }
       }
     },
     {
       "id": "cold-start",
       "group": "resources",
       "label": "Start-up",
-      "method": "From the start command to the first successful call.",
+      "method": "How long it takes from starting the server (or Docker Compose stack) until it is ready to accept its first request.",
       "unit": "s",
       "better": "lower",
       "values": {
-        "cetra": { "value": 2.79, "min": 2.74, "max": 2.88 },
-        "langfuse": { "value": 43.66, "min": 41.87, "max": 54.55 },
-        "laminar": { "value": 33.78, "min": 33.17, "max": 37.64 },
-        "phoenix": { "value": 27.11, "min": 24.32, "max": 29.65 }
+        "cetra": {
+          "value": 2.79,
+          "min": 2.74,
+          "max": 2.88
+        },
+        "langfuse": {
+          "value": 43.66,
+          "min": 41.87,
+          "max": 54.55
+        },
+        "laminar": {
+          "value": 33.78,
+          "min": 33.17,
+          "max": 37.64
+        },
+        "phoenix": {
+          "value": 27.11,
+          "min": 24.32,
+          "max": 29.65
+        },
+        "mlflow": {
+          "value": 14.77,
+          "min": 14.35,
+          "max": 14.87
+        },
+        "opik": {
+          "value": 109.4,
+          "min": 106.13,
+          "max": 109.65
+        },
+        "helicone": {
+          "value": 24.71,
+          "min": 24.14,
+          "max": 24.98
+        },
+        "langwatch": {
+          "value": 121.87,
+          "min": 121.46,
+          "max": 123.81
+        }
       }
     },
     {
       "id": "restore",
       "group": "resources",
       "label": "Restart with 1 million spans stored",
-      "method": "From the start command to ready, on a restored snapshot.",
+      "method": "How long it takes to restart the stack and become ready again when 1 million spans are already on disk.",
       "unit": "s",
       "better": "lower",
       "values": {
-        "cetra": { "value": 0.48, "min": 0.41, "max": 0.48 },
-        "langfuse": { "value": 47.27, "min": 46.82, "max": 65.64 },
-        "laminar": { "value": 49.48, "min": 47.09, "max": 54.13 },
-        "phoenix": { "value": 31.89, "min": 30.41, "max": 36.62 }
+        "cetra": {
+          "value": 0.48,
+          "min": 0.41,
+          "max": 0.48
+        },
+        "langfuse": {
+          "value": 47.27,
+          "min": 46.82,
+          "max": 65.64
+        },
+        "laminar": {
+          "value": 49.48,
+          "min": 47.09,
+          "max": 54.13
+        },
+        "phoenix": {
+          "value": 31.89,
+          "min": 30.41,
+          "max": 36.62
+        },
+        "mlflow": {
+          "value": 19.76,
+          "min": 19.44,
+          "max": 19.91
+        },
+        "opik": {
+          "value": 51.7,
+          "min": 50.95,
+          "max": 53.08
+        }
       }
     },
     {
       "id": "services",
       "group": "resources",
       "label": "Services to run",
-      "method": "Processes or containers in the documented setup.",
+      "method": "How many separate processes or containers you have to deploy, monitor, and keep running in the official self-hosted setup.",
       "unit": "services",
       "better": "lower",
       "values": {
-        "cetra": { "value": 1 },
-        "langfuse": { "value": 7 },
-        "laminar": { "value": 7 },
-        "phoenix": { "value": 2 }
+        "cetra": {
+          "value": 1
+        },
+        "langfuse": {
+          "value": 7
+        },
+        "laminar": {
+          "value": 7
+        },
+        "phoenix": {
+          "value": 2
+        },
+        "mlflow": {
+          "value": 2
+        },
+        "opik": {
+          "value": 8
+        },
+        "helicone": {
+          "value": 7
+        },
+        "langwatch": {
+          "value": 7
+        }
       }
     }
   ],
@@ -642,16 +1712,20 @@
   "home": ["ingest-rate", "idle-memory", "disk"],
   "whereOthersLead": [
     {
+      "title": "Post-hold visibility at 32×–4,073× lower ingest rates",
+      "detail": "After 600 s holds, Helicone measured 29.1 ms at 9.9/s and MLflow 80.9 ms at 1,250/s vs cetra's 94.2 ms at 40,281/s (56.4 ms at 40k/s). On half-rate live visibility cetra leads both (16.7 ms at 21k/s vs 28.0 ms and 31.6 ms)."
+    },
+    {
       "title": "Lower peak memory at low ingest rates",
       "detail": "Phoenix uses 723 MiB peak memory during its 600-second hold at 150 spans/s and 885 MiB during the 4-user concurrency test at 1.03 req/s; cetra uses 5.3 GiB peak at 40,281 spans/s and 1.1 GiB at 179 req/s."
     },
     {
-      "title": "One run at the 42,000 spans/s target missed the 95% bar",
-      "detail": "Two of three 600-second runs for cetra passed at 40,281 and 40,753 spans/s with zero errors; the second run achieved 39,497 spans/s (94.0%, zero errors). A 600-second hold at 40,000 spans/s achieved 38,879 spans/s (97.2%, zero errors, 56.4 ms visibility)."
+      "title": "Run-to-run variance at top passing rates",
+      "detail": "cetra passed 2 of 3 runs at 42,000/s (run 2: 39,497/s, 94.0%, 0 errors). MLflow (1,250/s), Opik (100/s), and Helicone (10/s) each passed 2 of 3 runs with 0 errors and recorded 1, 3, and 156 errors on run 3."
     },
     {
       "title": "User-id filter matches",
-      "detail": "On the user-id filter test, Langfuse returned in 20.1 ms with zero matches, whereas cetra took 77.2 ms and returned the 7 matching traces."
+      "detail": "On the user-id filter test, Langfuse returned in 20.1 ms with zero matches, whereas cetra (77.2 ms), Opik (760 ms), and MLflow (29.0 s) returned the 7 matching traces."
     }
   ],
   "visibilitySweep": {
@@ -661,45 +1735,607 @@
     "rates": [100, 200, 500, 1000, 1500, 5000, 20000, 40000],
     "series": {
       "cetra": [
-        { "rate": 100, "achieved": 100.5, "ms": 16.8, "errors": 0 },
-        { "rate": 200, "achieved": 200.5, "ms": 12.5, "errors": 0 },
-        { "rate": 500, "achieved": 500.3, "ms": 12.2, "errors": 0 },
-        { "rate": 1000, "achieved": 1000.2, "ms": 14.8, "errors": 0 },
-        { "rate": 1500, "achieved": 1500.3, "ms": 13.6, "errors": 0 },
-        { "rate": 5000, "achieved": 4999.9, "ms": 10.6, "errors": 0 },
-        { "rate": 20000, "achieved": 19970.2, "ms": 24.0, "errors": 0 },
-        { "rate": 40000, "achieved": 38340.8, "ms": 28.7, "errors": 0 }
+        {
+          "rate": 100,
+          "achieved": 100.5,
+          "ms": 16.8,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.5,
+          "ms": 12.5,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 500.3,
+          "ms": 12.2,
+          "errors": 0
+        },
+        {
+          "rate": 1000,
+          "achieved": 1000.2,
+          "ms": 14.8,
+          "errors": 0
+        },
+        {
+          "rate": 1500,
+          "achieved": 1500.3,
+          "ms": 13.6,
+          "errors": 0
+        },
+        {
+          "rate": 5000,
+          "achieved": 4999.9,
+          "ms": 10.6,
+          "errors": 0
+        },
+        {
+          "rate": 20000,
+          "achieved": 19970.2,
+          "ms": 24.0,
+          "errors": 0
+        },
+        {
+          "rate": 40000,
+          "achieved": 38340.8,
+          "ms": 28.7,
+          "errors": 0
+        }
       ],
       "langfuse": [
-        { "rate": 100, "achieved": 100.5, "ms": 713.3, "errors": 0 },
-        { "rate": 200, "achieved": 200.4, "ms": 680.4, "errors": 0 },
-        { "rate": 500, "achieved": 500.3, "ms": 993.5, "errors": 0 },
-        { "rate": 1000, "achieved": 1000.2, "ms": 1148.6, "errors": 0 },
-        { "rate": 1500, "achieved": 1499.9, "ms": 41869.2, "errors": 0 },
-        { "rate": 5000, "achieved": 3790.4, "ms": 303317.9, "errors": 0 },
-        { "rate": 20000, "achieved": 3563.2, "ms": 312438.5, "errors": 22345 },
-        { "rate": 40000, "achieved": 3593.5, "ms": 282727.7, "errors": 22882 }
+        {
+          "rate": 100,
+          "achieved": 100.5,
+          "ms": 713.3,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.4,
+          "ms": 680.4,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 500.3,
+          "ms": 993.5,
+          "errors": 0
+        },
+        {
+          "rate": 1000,
+          "achieved": 1000.2,
+          "ms": 1148.6,
+          "errors": 0
+        },
+        {
+          "rate": 1500,
+          "achieved": 1499.9,
+          "ms": 41869.2,
+          "errors": 0
+        },
+        {
+          "rate": 5000,
+          "achieved": 3790.4,
+          "ms": 303317.9,
+          "errors": 0
+        },
+        {
+          "rate": 20000,
+          "achieved": 3563.2,
+          "ms": 312438.5,
+          "errors": 22345
+        },
+        {
+          "rate": 40000,
+          "achieved": 3593.5,
+          "ms": 282727.7,
+          "errors": 22882
+        }
       ],
       "laminar": [
-        { "rate": 100, "achieved": 100.4, "ms": 409.0, "errors": 0 },
-        { "rate": 200, "achieved": 200.3, "ms": 785.8, "errors": 0 },
-        { "rate": 500, "achieved": 500.1, "ms": 633.2, "errors": 0 },
-        { "rate": 1000, "achieved": 998.9, "ms": 35513.0, "errors": 0 },
-        { "rate": 1500, "achieved": 1498.3, "ms": 114383.9, "errors": 0 },
-        { "rate": 5000, "achieved": 4401.1, "ms": 664903.7, "errors": 0 },
-        { "rate": 20000, "achieved": 4585.7, "ms": 662792.6, "errors": 0 },
-        { "rate": 40000, "achieved": 4741.3, "ms": 777860.3, "errors": 0 }
+        {
+          "rate": 100,
+          "achieved": 100.4,
+          "ms": 409.0,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.3,
+          "ms": 785.8,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 500.1,
+          "ms": 633.2,
+          "errors": 0
+        },
+        {
+          "rate": 1000,
+          "achieved": 998.9,
+          "ms": 35513.0,
+          "errors": 0
+        },
+        {
+          "rate": 1500,
+          "achieved": 1498.3,
+          "ms": 114383.9,
+          "errors": 0
+        },
+        {
+          "rate": 5000,
+          "achieved": 4401.1,
+          "ms": 664903.7,
+          "errors": 0
+        },
+        {
+          "rate": 20000,
+          "achieved": 4585.7,
+          "ms": 662792.6,
+          "errors": 0
+        },
+        {
+          "rate": 40000,
+          "achieved": 4741.3,
+          "ms": 777860.3,
+          "errors": 0
+        }
       ],
       "phoenix": [
-        { "rate": 100, "achieved": 100.5, "ms": 465.0, "errors": 0 },
-        { "rate": 200, "achieved": 200.5, "ms": 28577.3, "errors": 0 },
-        { "rate": 500, "achieved": 315.6, "ms": 113952.7, "errors": 22549 },
-        { "rate": 1000, "achieved": 280.6, "ms": 115722.7, "errors": 87837 },
-        { "rate": 1500, "achieved": 305.4, "rejected": true, "errors": 145838 },
-        { "rate": 5000, "achieved": 347.7, "rejected": true, "errors": 567842 },
-        { "rate": 20000, "achieved": 690.2, "rejected": true, "errors": 187709 },
-        { "rate": 40000, "achieved": 704.5, "rejected": true, "errors": 208426 }
+        {
+          "rate": 100,
+          "achieved": 100.5,
+          "ms": 465.0,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.5,
+          "ms": 28577.3,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 315.6,
+          "ms": 113952.7,
+          "errors": 22549
+        },
+        {
+          "rate": 1000,
+          "achieved": 280.6,
+          "ms": 115722.7,
+          "errors": 87837
+        },
+        {
+          "rate": 1500,
+          "achieved": 305.4,
+          "rejected": true,
+          "errors": 145838
+        },
+        {
+          "rate": 5000,
+          "achieved": 347.7,
+          "rejected": true,
+          "errors": 567842
+        },
+        {
+          "rate": 20000,
+          "achieved": 690.2,
+          "rejected": true,
+          "errors": 187709
+        },
+        {
+          "rate": 40000,
+          "achieved": 704.5,
+          "rejected": true,
+          "errors": 208426
+        }
+      ],
+      "mlflow": [
+        {
+          "rate": 100,
+          "achieved": 100.4,
+          "ms": 31.6,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.2,
+          "ms": 32.3,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 500.1,
+          "ms": 36.1,
+          "errors": 0
+        },
+        {
+          "rate": 1000,
+          "achieved": 998.9,
+          "ms": 88.8,
+          "errors": 0
+        },
+        {
+          "rate": 1500,
+          "achieved": 1288.2,
+          "ms": 89.6,
+          "errors": 0
+        },
+        {
+          "rate": 5000,
+          "achieved": 1320.0,
+          "ms": 27.3,
+          "errors": 0
+        },
+        {
+          "rate": 20000,
+          "achieved": 1304.6,
+          "ms": 33.9,
+          "errors": 0
+        },
+        {
+          "rate": 40000,
+          "achieved": 1265.4,
+          "ms": 100.1,
+          "errors": 0
+        }
+      ],
+      "opik": [
+        {
+          "rate": 100,
+          "achieved": 100.3,
+          "ms": 593.5,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 11.6,
+          "rejected": true,
+          "errors": 3725
+        },
+        {
+          "rate": 500,
+          "achieved": 23.1,
+          "rejected": true,
+          "errors": 3540
+        },
+        {
+          "rate": 1000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 15120
+        },
+        {
+          "rate": 1500,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 15023
+        },
+        {
+          "rate": 5000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 15396
+        },
+        {
+          "rate": 20000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 60456
+        },
+        {
+          "rate": 40000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 61054
+        }
+      ],
+      "langwatch": [
+        {
+          "rate": 100,
+          "achieved": 100.5,
+          "ms": 305987.8,
+          "errors": 0
+        },
+        {
+          "rate": 200,
+          "achieved": 200.4,
+          "ms": 722148.7,
+          "errors": 0
+        },
+        {
+          "rate": 500,
+          "achieved": 500.2,
+          "rejected": true,
+          "errors": 0
+        },
+        {
+          "rate": 1000,
+          "achieved": 1000.0,
+          "rejected": true,
+          "errors": 0
+        },
+        {
+          "rate": 1500,
+          "achieved": 1257.5,
+          "rejected": true,
+          "errors": 0
+        },
+        {
+          "rate": 5000,
+          "achieved": 1312.0,
+          "rejected": true,
+          "errors": 0
+        },
+        {
+          "rate": 20000,
+          "achieved": 1106.5,
+          "rejected": true,
+          "errors": 0
+        },
+        {
+          "rate": 40000,
+          "achieved": 1303.0,
+          "rejected": true,
+          "errors": 0
+        }
+      ],
+      "helicone": [
+        {
+          "rate": 100,
+          "achieved": 2.1,
+          "ms": 7054.8,
+          "errors": 3674
+        },
+        {
+          "rate": 200,
+          "achieved": 1.5,
+          "ms": 4022.9,
+          "errors": 3682
+        },
+        {
+          "rate": 500,
+          "achieved": 2.5,
+          "ms": 1511.2,
+          "errors": 3622
+        },
+        {
+          "rate": 1000,
+          "achieved": 0.0,
+          "ms": 33729.2,
+          "errors": 15120
+        },
+        {
+          "rate": 1500,
+          "achieved": 0.0,
+          "ms": 15378.1,
+          "errors": 15023
+        },
+        {
+          "rate": 5000,
+          "achieved": 0.0,
+          "ms": 16518.1,
+          "errors": 15396
+        },
+        {
+          "rate": 20000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 60456
+        },
+        {
+          "rate": 40000,
+          "achieved": 0.0,
+          "rejected": true,
+          "errors": 61054
+        }
       ]
+    }
+  },
+  "diskBreakdown": {
+    "cetra": [
+      {
+        "label": "compressed columnar objects (with embedded UTF-8 byte-trigram posting indexes and bloom filters)",
+        "mib": 864.3
+      },
+      {
+        "label": "catalog SQLite DB",
+        "mib": 3.3
+      },
+      {
+        "label": "metadata SQLite DB",
+        "mib": 2.2
+      },
+      {
+        "label": "WAL",
+        "mib": 0.0
+      }
+    ],
+    "phoenix": [
+      {
+        "label": "PostgreSQL 17 tables and B-tree indexes (no full-text search index)",
+        "mib": 8845.3
+      }
+    ],
+    "langfuse": [
+      {
+        "label": "MinIO object blobs",
+        "mib": 7675.1
+      },
+      {
+        "label": "ClickHouse data",
+        "mib": 3161.2
+      },
+      {
+        "label": "ClickHouse logs",
+        "mib": 84.4
+      },
+      {
+        "label": "Postgres",
+        "mib": 45.1
+      },
+      {
+        "label": "Redis",
+        "mib": 0.2
+      }
+    ],
+    "laminar": [
+      {
+        "label": "Quickwit search index",
+        "mib": 17500.0
+      },
+      {
+        "label": "Valkey dump",
+        "mib": 3535.8
+      },
+      {
+        "label": "ClickHouse data",
+        "mib": 3110.6
+      },
+      {
+        "label": "ClickHouse logs",
+        "mib": 329.5
+      },
+      {
+        "label": "Postgres",
+        "mib": 66.2
+      }
+    ],
+    "mlflow": [
+      {
+        "label": "PostgreSQL 17 database",
+        "mib": 9142.0
+      },
+      {
+        "label": "MLflow artifacts",
+        "mib": 0.0
+      }
+    ],
+    "opik": [
+      {
+        "label": "ClickHouse data",
+        "mib": 12673.8
+      },
+      {
+        "label": "ZooKeeper",
+        "mib": 1726.0
+      },
+      {
+        "label": "ClickHouse logs",
+        "mib": 1120.1
+      },
+      {
+        "label": "MySQL",
+        "mib": 350.4
+      },
+      {
+        "label": "Redis",
+        "mib": 14.2
+      },
+      {
+        "label": "MinIO",
+        "mib": 0.0
+      }
+    ]
+  },
+  "failedProbes": [
+    {
+      "product": "cetra",
+      "target": "42,000 spans/s (2 of 3 passed)",
+      "probe": "43,000 spans/s",
+      "outcome": "Achieved 39,693 spans/s (92.3%, below the 95% bar); 0 errors, 82.8 ms visibility"
+    },
+    {
+      "product": "Langfuse",
+      "target": "1,000 spans/s (3 of 3 passed)",
+      "probe": "1,250 and 1,500 spans/s",
+      "outcome": "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)"
+    },
+    {
+      "product": "Laminar",
+      "target": "500 spans/s (3 of 3 passed)",
+      "probe": "750 and 850 spans/s",
+      "outcome": "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)"
+    },
+    {
+      "product": "Phoenix",
+      "target": "150 spans/s (3 of 3 passed)",
+      "probe": "200 spans/s",
+      "outcome": "174 ingest errors (171 rejected spans, 3 HTTP 5xx) and visibility timed out (> 60 s)"
+    },
+    {
+      "product": "Opik",
+      "target": "100 spans/s (2 of 3 passed)",
+      "probe": "150, 200, and 250 spans/s",
+      "outcome": "18,731 errors and visibility timed out (> 60 s; achieved 6.1 spans/s)"
+    },
+    {
+      "product": "MLflow",
+      "target": "1,250 spans/s (2 of 3 passed)",
+      "probe": "1,500 spans/s",
+      "outcome": "0 errors; achieved 1,378 spans/s (91.8%, below the 95% bar)"
+    },
+    {
+      "product": "LangWatch",
+      "target": "10 spans/s (3 of 3 passed)",
+      "probe": "25, 50, and 100 spans/s",
+      "outcome": "0 HTTP errors, but the hold's final trace did not appear within 60 s (visibility timed out)"
+    },
+    {
+      "product": "Helicone",
+      "target": "10 spans/s (2 of 3 passed)",
+      "probe": "15 spans/s",
+      "outcome": "1,660 ingest errors (achieved 11.9 spans/s)"
+    }
+  ],
+  "exclusions": [
+    {
+      "name": "Braintrust",
+      "reason": "Closed-source SaaS with proprietary Brainstore and a vendor-hosted control plane."
+    },
+    {
+      "name": "LangSmith",
+      "reason": "Closed-source SaaS; self-hosted deployment requires an enterprise license key."
+    }
+  ],
+  "methodologyNotes": [
+    {
+      "title": "1M-span suites omitted for LangWatch and Helicone",
+      "detail": "LangWatch (10.1/s) and Helicone (9.9/s) plateaued near 10 spans/s in the 600 s hold. Preloading 1M spans over OTLP at <= 8/s would take ~35 h each, so both are omitted from 1M-span tables rather than extrapolating."
+    },
+    {
+      "title": "Helicone OpenLLMetry OTLP dialect and synchronous ingest",
+      "detail": "Helicone received the same oasst2 text via --otlp-dialect=openllmetry with Helicone-Session-Id grouping because Jawn does not parse OTel GenAI 1.37+ arrays. Official Compose leaves QUEUE_PROVIDER unset, serializing S3 and DB writes per span."
+    },
+    {
+      "title": "LangWatch uncapped ClickHouse and 30-minute sweep cap",
+      "detail": "LangWatch's upstream 2 GiB / 1 CPU ClickHouse cap was lifted to match other stacks. On the 120 s sweep it queued up to 1,312/s with 0 HTTP errors, but worker drain exceeded the 30-minute cap from 500/s onward."
+    },
+    {
+      "title": "MLflow synchronous Postgres backpressure and trace-level search",
+      "detail": "MLflow writes synchronously to Postgres 17 (4 workers), capping sweep throughput at 1,265–1,320/s from 1,500/s onward while keeping 27–100 ms visibility. Its search API counts unique traces (168 vs 169 spans on Russian)."
+    },
+    {
+      "title": "Opik OTLP trace-ID mapping and merge settle",
+      "detail": "Opik maps OTLP 16-byte trace IDs to UUIDv7 suffixes in ClickHouse and MySQL; the harness resolves traces via Opik's REST API. Settled 1M-span disk (15.5 GiB) was recorded after ClickHouse background merges settled."
+    }
+  ],
+  "omissions": {
+    "phoenix": {
+      "short": "No API",
+      "detail": "Phoenix does not expose a matching filter, pagination, or hourly timeseries API."
+    },
+    "langwatch": {
+      "short": "Too slow for 1M",
+      "detail": "Not tested because ingest was too slow: at ~10 spans/s, loading 1 million spans takes ~35 hours each."
+    },
+    "helicone": {
+      "short": "Too slow for 1M",
+      "detail": "Not tested because ingest was too slow: at ~10 spans/s, loading 1 million spans takes ~35 hours each."
     }
   }
 }

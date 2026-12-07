@@ -13,8 +13,12 @@ from adapters.base import (
     utc_window_24h,
 )
 from adapters.cetra import CetraAdapter, CetraDockerAdapter
+from adapters.helicone import HeliconeAdapter
 from adapters.laminar import LaminarAdapter
 from adapters.langfuse import LangfuseAdapter
+from adapters.langwatch import LangWatchAdapter
+from adapters.mlflow import MlflowAdapter
+from adapters.opik import OpikAdapter
 from adapters.phoenix import PhoenixAdapter
 from adapters.registry import (
     ALL_TOOLS,
@@ -36,9 +40,13 @@ __all__ = [
     "CetraDockerAdapter",
     "DockerComposeAdapter",
     "EndpointRunners",
+    "HeliconeAdapter",
     "IngestConfig",
     "LaminarAdapter",
+    "LangWatchAdapter",
     "LangfuseAdapter",
+    "MlflowAdapter",
+    "OpikAdapter",
     "PhoenixAdapter",
     "ToolAdapter",
     "ToolSpec",

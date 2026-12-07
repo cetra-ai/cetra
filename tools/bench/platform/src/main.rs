@@ -16,7 +16,7 @@ use serde::Serialize;
 use crate::corpus::Corpus;
 use crate::error::BenchError;
 use crate::sender::{LoadConfig, now_ns, parse_headers, run_load, send_probe};
-use crate::workload::{TraceShape, Workload, span_attr_bytes};
+use crate::workload::{OtlpDialect, TraceShape, Workload, span_attr_bytes};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -38,6 +38,9 @@ struct Cli {
     /// Tokio runtime worker threads (default 2 to avoid stealing CPU from co-located targets).
     #[arg(long, default_value_t = 2)]
     threads: usize,
+    /// OTLP attribute dialect (`genai` default; `openllmetry` for Helicone's OTLP parser).
+    #[arg(long, value_enum, default_value_t = OtlpDialect::Genai)]
+    otlp_dialect: OtlpDialect,
     #[command(subcommand)]
     command: Command,
 }
@@ -117,7 +120,7 @@ fn write_json<T: Serialize>(value: &T) -> Result<(), BenchError> {
 
 async fn run(cli: Cli) -> Result<(), BenchError> {
     let corpus = Corpus::load(&cli.corpus)?;
-    let workload = Workload::new(corpus, cli.seed);
+    let workload = Workload::new(corpus, cli.seed, cli.otlp_dialect);
 
     match cli.command {
         Command::Inspect { traces } => {

@@ -1,18 +1,18 @@
 ---
+import { findResult, type loadBenchmarks } from "../data/benchmarks.mjs";
 import {
-  barPercent,
-  findResult,
-  formatEntry,
-  formatRatio,
-  lead,
-  type loadBenchmarks,
-} from "../data/benchmarks.mjs";
+  computeSearchCardModel,
+  type PageResult,
+  type ProductMeta,
+  productColor,
+} from "../lib/bench-focus.mjs";
 
 type Benchmarks = ReturnType<typeof loadBenchmarks>;
 interface Props {
   benchmarks: Benchmarks;
+  featuredIds?: string[];
 }
-const { benchmarks } = Astro.props;
+const { benchmarks, featuredIds = benchmarks.featuredProducts } = Astro.props;
 
 const FEATURED = [
   { id: "search-phrase", title: "“machine learning”", kind: "two words" },
@@ -23,42 +23,20 @@ const FEATURED = [
   { id: "search-chinese", title: "“人工智能” (Chinese)", kind: "unspaced CJK" },
 ] as const;
 
+const productsById: Record<string, ProductMeta> = Object.fromEntries(
+  benchmarks.products.map((p) => [p.id, { id: p.id, name: p.name, color: productColor(p) }]),
+);
+
 const cards = FEATURED.map((item) => {
-  const r = findResult(benchmarks, item.id);
-  const best = lead(r);
+  const r = findResult(benchmarks, item.id) as PageResult;
   const cetraHits = r.values.cetra?.hits;
-  const numeric = Object.values(r.values).flatMap((v) => (v.value !== undefined ? [v.value] : []));
-  const max = Math.max(1, ...numeric);
-  const rows = benchmarks.products.map((p) => {
-    const v = r.values[p.id];
-    const ours = p.id === "cetra";
-    const isTimeout = v?.timeoutSecs !== undefined;
-    const missedHits =
-      !ours &&
-      !isTimeout &&
-      cetraHits !== undefined &&
-      v?.hits !== undefined &&
-      v.hits !== cetraHits;
-    const tip = missedHits
-      ? `${p.name} incorrectly returned 0 matches for Chinese text (${cetraHits} matching spans exist).`
-      : null;
-    return {
-      product: p,
-      ours,
-      isTimeout,
-      missedHits,
-      tip,
-      hits: v?.hits,
-      valueText: v ? formatEntry(v, r.unit) : "—",
-      width: isTimeout ? 100 : v?.value !== undefined ? barPercent(v.value, max) : 0,
-    };
-  });
+  const note = cetraHits !== undefined ? `${item.kind} · ${cetraHits} hits` : item.kind;
+  const model = computeSearchCardModel(r, productsById, featuredIds);
   return {
     id: item.id,
     title: item.title,
-    note: cetraHits !== undefined ? `${item.kind} · ${cetraHits} hits` : item.kind,
-    badge: best ? `${formatRatio(best.ratio)} faster` : "only tool with hits",
-    rows,
+    note,
+    ...model,
   };
 });
 ---
@@ -66,13 +44,19 @@ const cards = FEATURED.map((item) => {
 <div class="search-grid" data-visual-bars>
   {
     cards.map((card) => (
-      <article class="s-card">
+      <article class="s-card" data-search-id={card.id}>
         <div class="s-head">
           <div>
             <h3 class="s-title">{card.title}</h3>
             <p class="s-note muted">{card.note}</p>
           </div>
-          <span class="s-badge">{card.badge}</span>
+          <span
+            class:list={["s-badge", card.badgeNeutral && "s-badge--neutral"]}
+            data-search-badge
+            hidden={card.badgeText === null}
+          >
+            {card.badgeText ?? ""}
+          </span>
         </div>
         <ul class="s-rows" role="list">
           {card.rows.map((row) => (
@@ -83,9 +67,9 @@ const cards = FEATURED.map((item) => {
                 row.isTimeout && "s-row--timeout",
                 row.missedHits && "s-row--miss",
               ]}
-              data-product={row.product.id}
+              data-product={row.id}
             >
-              <span class="s-name">{row.product.name}</span>
+              <span class="s-name">{row.name}</span>
               <span class="s-track" aria-hidden="true">
                 <span
                   class:list={[
@@ -97,13 +81,16 @@ const cards = FEATURED.map((item) => {
                 />
               </span>
               {row.tip ? (
-                <span class="s-val s-val--tip" tabindex="0" data-tip={row.tip} title={row.tip}>
-                  {row.valueText} ({row.hits} hits)
+                <span
+                  class:list={["s-val s-val--tip", row.hasNeutralNote && "s-val--tip-neutral"]}
+                  tabindex="0"
+                  data-tip={row.tip}
+                  title={row.tip}
+                >
+                  {row.displayValue}
                 </span>
               ) : (
-                <span class="s-val">
-                  {row.isTimeout ? "> 120 s" : row.valueText}
-                </span>
+                <span class="s-val">{row.displayValue}</span>
               )}
             </li>
           ))}
@@ -152,16 +139,24 @@ const cards = FEATURED.map((item) => {
     border: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
     background: color-mix(in srgb, var(--accent) 10%, transparent);
   }
+  .s-badge--neutral {
+    color: var(--fg-muted);
+    border-color: var(--line-strong);
+    background: var(--band-bg);
+  }
+  .s-badge[hidden] {
+    display: none;
+  }
   .s-rows {
     list-style: none;
     margin: var(--space-4) 0 0;
     padding: 0;
     display: grid;
-    grid-template-columns: 4.8rem minmax(0, 1fr) auto;
+    grid-template-columns: 5.5rem minmax(0, 1fr) auto;
     column-gap: var(--space-2);
     row-gap: 0.45rem;
   }
-  .s-row {
+  .s-rows :global(.s-row) {
     display: grid;
     grid-column: 1 / -1;
     grid-template-columns: subgrid;
@@ -169,17 +164,17 @@ const cards = FEATURED.map((item) => {
     font-size: var(--text-xs);
     transition: opacity 0.2s ease;
   }
-  .s-name {
+  .s-rows :global(.s-name) {
     color: var(--fg-muted);
   }
-  .s-track {
+  .s-rows :global(.s-track) {
     height: 0.45rem;
     border-radius: 999px;
     background: var(--band-bg);
     border: 1px solid var(--line);
     overflow: hidden;
   }
-  .s-fill {
+  .s-rows :global(.s-fill) {
     display: block;
     height: 100%;
     border-radius: 999px;
@@ -187,27 +182,27 @@ const cards = FEATURED.map((item) => {
     transform-origin: left center;
     transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .search-grid.is-armed .s-fill {
+  .search-grid.is-armed :global(.s-fill) {
     transform: scaleX(0);
     transition: none;
   }
-  .search-grid.is-armed.is-visible .s-fill {
+  .search-grid.is-armed.is-visible :global(.s-fill) {
     transform: scaleX(1);
     transition: transform 0.7s cubic-bezier(0.22, 1, 0.36, 1);
   }
-  .s-row--ours .s-name,
-  .s-row--ours .s-val {
+  .s-rows :global(.s-row--ours .s-name),
+  .s-rows :global(.s-row--ours .s-val) {
     color: var(--accent);
     font-weight: 600;
   }
-  .s-row--ours .s-fill {
+  .s-rows :global(.s-row--ours .s-fill) {
     background: var(--accent);
     box-shadow: 0 0 8px rgb(45 212 191 / 0.55);
   }
-  .s-row--timeout .s-val {
+  .s-rows :global(.s-row--timeout .s-val) {
     color: #fca5a5;
   }
-  .s-fill--timeout {
+  .s-rows :global(.s-fill--timeout) {
     background: repeating-linear-gradient(
       -45deg,
       rgb(251 113 133 / 0.5),
@@ -216,26 +211,30 @@ const cards = FEATURED.map((item) => {
       rgb(251 113 133 / 0.16) 8px
     );
   }
-  .s-row--miss .s-val {
+  .s-rows :global(.s-row--miss .s-val) {
     color: #fcd34d;
   }
-  .s-fill--miss {
+  .s-rows :global(.s-fill--miss) {
     background: rgb(251 191 36 / 0.45);
   }
-  .s-val {
+  .s-rows :global(.s-val) {
     font-family: var(--font-mono);
     font-size: 0.75rem;
     text-align: right;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
   }
-  .s-val--tip {
+  .s-rows :global(.s-val--tip) {
     position: relative;
     cursor: help;
     text-decoration: underline dotted rgb(252 211 77 / 0.65);
     text-underline-offset: 3px;
   }
-  .s-val--tip::after {
+  .s-rows :global(.s-val--tip-neutral) {
+    color: var(--fg-muted);
+    text-decoration-color: var(--line-strong);
+  }
+  .s-rows :global(.s-val--tip::after) {
     content: attr(data-tip);
     position: absolute;
     right: 0;
@@ -260,8 +259,11 @@ const cards = FEATURED.map((item) => {
     transition: opacity 0.15s ease, transform 0.15s ease;
     z-index: 30;
   }
-  .s-val--tip:hover::after,
-  .s-val--tip:focus-visible::after {
+  .s-rows :global(.s-val--tip-neutral::after) {
+    border-color: var(--line-strong);
+  }
+  .s-rows :global(.s-val--tip:hover::after),
+  .s-rows :global(.s-val--tip:focus-visible::after) {
     opacity: 1;
     transform: translateY(0);
   }
@@ -276,3 +278,86 @@ const cards = FEATURED.map((item) => {
     }
   }
 </style>
+
+<script>
+  import {
+    activeProductIds,
+    computeSearchCardModel,
+    escapeHtml,
+    type PageResult,
+    type ProductMeta,
+  } from "../lib/bench-focus.mjs";
+
+  interface PageData {
+    featuredIds: string[];
+    products: Record<string, ProductMeta>;
+    results: Record<string, PageResult>;
+  }
+
+  const page = document.querySelector<HTMLElement>("[data-bench-page]");
+  if (page) {
+    let cachedData: PageData | null = null;
+    const getPageData = (): PageData | null => {
+      if (cachedData) return cachedData;
+      const el = document.getElementById("bench-page-data");
+      if (!el?.textContent) return null;
+      cachedData = JSON.parse(el.textContent) as PageData;
+      return cachedData;
+    };
+
+    page.addEventListener("bench:focus", (event) => {
+      const data = getPageData();
+      if (!data) return;
+      const focused = (event as CustomEvent<{ product?: string }>).detail?.product ?? "all";
+      const visibleIds = activeProductIds(data.featuredIds, focused);
+
+      const cards = page.querySelectorAll<HTMLElement>("[data-search-id]");
+      for (const card of cards) {
+        const resultId = card.dataset.searchId;
+        const r = resultId ? data.results[resultId] : undefined;
+        if (!r) continue;
+
+        const model = computeSearchCardModel(r, data.products, visibleIds);
+        const rowsHost = card.querySelector<HTMLElement>(".s-rows");
+        if (rowsHost) {
+          rowsHost.innerHTML = model.rows
+            .map((row) => {
+              const rowCls = [
+                "s-row",
+                row.ours ? "s-row--ours" : "",
+                row.isTimeout ? "s-row--timeout" : "",
+                row.missedHits ? "s-row--miss" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              const fillCls = [
+                "s-fill",
+                row.isTimeout ? "s-fill--timeout" : "",
+                row.missedHits ? "s-fill--miss" : "",
+              ]
+                .filter(Boolean)
+                .join(" ");
+              const valHtml = row.tip
+                ? `<span class="s-val s-val--tip${row.hasNeutralNote ? " s-val--tip-neutral" : ""}" tabindex="0" data-tip="${escapeHtml(row.tip)}" title="${escapeHtml(row.tip)}">${escapeHtml(row.displayValue)}</span>`
+                : `<span class="s-val">${escapeHtml(row.displayValue)}</span>`;
+              return `<li class="${rowCls}" data-product="${escapeHtml(row.id)}">
+                <span class="s-name">${escapeHtml(row.name)}</span>
+                <span class="s-track" aria-hidden="true">
+                  <span class="${fillCls}" style="width: ${row.width}%"></span>
+                </span>
+                ${valHtml}
+              </li>`;
+            })
+            .join("");
+        }
+
+        const badge = card.querySelector<HTMLElement>("[data-search-badge]");
+        if (badge) {
+          badge.hidden = model.badgeText === null;
+          badge.textContent = model.badgeText ?? "";
+          badge.classList.toggle("s-badge--neutral", model.badgeNeutral);
+        }
+      }
+    });
+  }
+</script>

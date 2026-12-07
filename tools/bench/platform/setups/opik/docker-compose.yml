@@ -1,0 +1,315 @@
+# Official Opik 2.4.7 self-hosted Docker Compose setup
+# Source: comet-ml/opik@2.4.7 deployment/docker-compose/docker-compose.yaml (images pinned by digest)
+# Adapted for benchmarking: core 8+3 stack only, plain named volumes, direct backend port 127.0.0.1:8081:8080.
+services:
+  mysql:
+    image: docker.io/library/mysql:8.4.2@sha256:ac80b6e09e5b12b4f9d5cd4f6425e43464247aa4ba4f6169da5daf59e5877f7d
+    hostname: mysql
+    environment:
+      MYSQL_ROOT_PASSWORD: opik
+      MYSQL_DATABASE: opik
+      MYSQL_USER: opik
+      MYSQL_PASSWORD: opik
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "--silent"]
+      timeout: 1s
+      interval: 1s
+      retries: 300
+    volumes:
+      - mysql:/var/lib/mysql
+
+  redis:
+    image: docker.io/library/redis:7.2.4-alpine3.19@sha256:c8bb255c3559b3e458766db810aa7b3c7af1235b204cfdb304e79ff388fe1a5a
+    hostname: redis
+    command: redis-server --requirepass opik
+    healthcheck:
+      test: ["CMD", "nc", "-z", "localhost", "6379"]
+      interval: 2s
+      timeout: 4s
+      retries: 20
+      start_period: 30s
+    volumes:
+      - redis-data:/data
+
+  clickhouse-init:
+    image: docker.io/library/alpine:3.21@sha256:bc21487101ae47172509130ee1092cc273a831968d64b617776d1f69c81e42ab
+    volumes:
+      - ./clickhouse_config:/clickhouse_config_files
+      - clickhouse-config:/config
+    command: |
+      sh -c "
+        cp -r /clickhouse_config_files/* /config/ &&
+        chown -R 1000:1000 /config
+      "
+
+  clickhouse:
+    image: docker.io/clickhouse/clickhouse-server:26.3.62.3-alpine@sha256:1d45e52080e6ed136a6377863046a0e53d69fb0418d799f12e23184ed6460c55
+    hostname: clickhouse
+    environment:
+      CLICKHOUSE_DB: opik
+      CLICKHOUSE_USER: opik
+      CLICKHOUSE_PASSWORD: opik
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: 1
+    volumes:
+      - clickhouse:/var/lib/clickhouse
+      - clickhouse-server:/var/log/clickhouse-server
+      - clickhouse-config:/etc/clickhouse-server/config.d
+      - ./clickhouse_config/users.d/enable_time_type.xml:/etc/clickhouse-server/users.d/enable_time_type.xml
+      - ./clickhouse_config/users.d/distributed_insert_queue.xml:/etc/clickhouse-server/users.d/distributed_insert_queue.xml
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "-q", "http://127.0.0.1:8123/ping"]
+      interval: 1s
+      timeout: 1s
+      retries: 300
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    depends_on:
+      zookeeper:
+        condition: service_healthy
+      clickhouse-init:
+        condition: service_completed_successfully
+
+  zookeeper:
+    image: docker.io/library/zookeeper:3.9.7@sha256:3b6f2194309c5db3314a1c3a27ac6698b3e1145679983782a9402510b8789086
+    hostname: zookeeper
+    user: root
+    entrypoint:
+      - /bin/bash
+      - -c
+      - |
+        mkdir -p /bitnami/zookeeper/data
+        chown -R zookeeper:zookeeper /bitnami/zookeeper
+        exec gosu zookeeper /docker-entrypoint.sh zkServer.sh start-foreground
+    environment:
+      JVMFLAGS: "-Xmx512m"
+      ZOO_4LW_COMMANDS_WHITELIST: "srvr,ruok"
+      ZOO_DATA_DIR: /bitnami/zookeeper/data
+      ZOO_DATA_LOG_DIR: /bitnami/zookeeper/data
+    healthcheck:
+      test: ["CMD-SHELL", "echo ruok | nc localhost 2181 | grep -q imok"]
+      interval: 1s
+      timeout: 1s
+      retries: 300
+    volumes:
+      - zookeeper:/bitnami/zookeeper
+
+  minio-init:
+    image: docker.io/cloudpirates/image-minio:RELEASE.2025-10-15T17-29-55Z-hardened@sha256:8dc02a7e509336c8bbb67962086d691bdcde20a2c9327ed68e5081a681f6dbfc
+    user: "0:0"
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["chown -R --from=0 1001:1001 /data || echo 'minio-init: could not re-own /data to 1001:1001; see the self-host troubleshooting guide' >&2"]
+    restart: "no"
+    volumes:
+      - minio-data:/data
+
+  minio:
+    image: docker.io/cloudpirates/image-minio:RELEASE.2025-10-15T17-29-55Z-hardened@sha256:8dc02a7e509336c8bbb67962086d691bdcde20a2c9327ed68e5081a681f6dbfc
+    depends_on:
+      minio-init:
+        condition: service_completed_successfully
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["mkdir -p /data && exec minio server --console-address ':9090' /data"]
+    healthcheck:
+      test: ["CMD-SHELL", "MC_HOST_local=http://localhost:9000 mc ready local"]
+      interval: 1s
+      timeout: 10s
+      retries: 30
+      start_period: 5s
+    volumes:
+      - minio-data:/data
+
+  mc:
+    image: docker.io/cloudpirates/image-minio:RELEASE.2025-10-15T17-29-55Z-hardened@sha256:8dc02a7e509336c8bbb67962086d691bdcde20a2c9327ed68e5081a681f6dbfc
+    depends_on:
+      minio:
+        condition: service_healthy
+    environment:
+      MC_USER: minioadmin
+      MC_PASSWORD: minioadmin
+    entrypoint: >
+      /bin/sh -c "
+      set -e;
+      /usr/bin/mc alias set s3 http://minio:9000 $$MC_USER $$MC_PASSWORD --api S3v4 ;
+      /usr/bin/mc mb --ignore-existing s3/public;
+      /usr/bin/mc anonymous set download s3/public/;
+      "
+
+  backend:
+    image: ghcr.io/comet-ml/opik/opik-backend:2.4.7@sha256:1f05b1bf8947a0bf54dafed58a8991d7a34d00091919ba7dd37b707362aa5072
+    hostname: backend
+    command: ["bash", "-c", "./run_db_migrations.sh && ./provision_agent_insights_readonly_user.sh && ./entrypoint.sh"]
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      STATE_DB_PROTOCOL: "jdbc:mysql://"
+      STATE_DB_URL: "mysql:3306/opik?createDatabaseIfNotExist=true&rewriteBatchedStatements=true&connectionTimeZone=UTC&forceConnectionTimeZoneToSession=true"
+      STATE_DB_DATABASE_NAME: opik
+      STATE_DB_USER: opik
+      STATE_DB_PASS: opik
+      ANALYTICS_DB_MIGRATIONS_URL: "jdbc:clickhouse://clickhouse:8123"
+      ANALYTICS_DB_MIGRATIONS_USER: opik
+      ANALYTICS_DB_MIGRATIONS_PASS: opik
+      ANALYTICS_DB_PROTOCOL: "HTTP"
+      ANALYTICS_DB_HOST: clickhouse
+      ANALYTICS_DB_PORT: "8123"
+      ANALYTICS_DB_DATABASE_NAME: opik
+      ANALYTICS_DB_USERNAME: opik
+      ANALYTICS_DB_PASS: opik
+      TOGGLE_OLLIE_ENABLED: "false"
+      TOGGLE_CUSTOM_CHARTS_ENABLED: "false"
+      TOGGLE_CUSTOM_CHARTS_PUBLIC_ENDPOINTS_ENABLED: "false"
+      LLM_PROVIDER_TOKEN_AUTH_DESTINATION_GUARD: "strict"
+      LLM_PROVIDER_DESTINATION_GUARD: "strict"
+      LLM_PROVIDER_DESTINATION_SCHEME: "plaintext_or_tls"
+      LLM_PROVIDER_VIDEO_URL_DESTINATION_GUARD: "strict"
+      WEBHOOK_DESTINATION_GUARD: "strict"
+      ANALYTICS_DB_READ_ONLY_FREEFORM_SQL_USER: comet_readonly_freeform_sql_user
+      ANALYTICS_DB_READ_ONLY_FREEFORM_SQL_PASS: opik
+      ANALYTICS_DB_READ_ONLY_FREEFORM_EXTENDED_SQL_USER_ENABLED: "false"
+      ANALYTICS_DB_READ_ONLY_FREEFORM_EXTENDED_SQL_USER: comet_readonly_freeform_extended_sql_user
+      ANALYTICS_DB_READ_ONLY_FREEFORM_EXTENDED_SQL_PASS: opik
+      ANALYTICS_DB_DATA_MODEL_TRACE_DELETION_EVENTS_CAPTURE_ENABLED: "false"
+      ANALYTICS_DB_DATA_MODEL_SPAN_DELETION_EVENTS_CAPTURE_ENABLED: "false"
+      ANALYTICS_DB_ASYNC_INSERT_BUSY_TIMEOUT_MAX_MS: ""
+      ANALYTICS_DB_ASYNC_INSERT_BUSY_TIMEOUT_MIN_MS: ""
+      ANALYTICS_DB_ASYNC_INSERT_MAX_DATA_SIZE: ""
+      ANALYTICS_DB_HTTP_HEADERS_PROGRESS_INTERVAL_MS: "3000"
+      ANALYTICS_DB_DATA_MODEL_TRACE_COLUMNS_NON_NULLABLE: "false"
+      ANALYTICS_DB_DATA_MODEL_SPAN_COLUMNS_NON_NULLABLE: "false"
+      ANALYTICS_DB_DATA_MODEL_TRACES_DISTRIBUTED_WRAP_ENABLED: "false"
+      ANALYTICS_DB_DATA_MODEL_SPANS_DISTRIBUTED_WRAP_ENABLED: "false"
+      ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_BACKFILL_ENABLED: "false"
+      ANALYTICS_DB_DATA_MODEL_SPAN_WEEKS_READ_ENABLED: "false"
+      ANALYTICS_DB_CLUSTER_HEALTH_CHECK_ENABLED: "false"
+      ANALYTICS_DB_COLD_STORAGE_DISK_HEALTH_CHECK_ENABLED: "false"
+      UUID_VALIDATION_ENABLED: "false"
+      UUID_VALIDATION_AUDIT_ONLY: "false"
+      UUID_VALIDATION_WINDOW: "24h"
+      ANALYTICS_DB_DATA_MODEL_DELETION_EVENTS_INSERT_BATCH_SIZE: "1000"
+      PARTITION_METRICS_ENABLED: "false"
+      PARTITION_METRICS_INTERVAL: "5m"
+      PARTITION_METRICS_LWD_TABLES: "traces,spans"
+      JAVA_OPTS: "-Dliquibase.propertySubstitutionEnabled=true -XX:+UseG1GC -XX:MaxRAMPercentage=80.0"
+      REDIS_URL: redis://:opik@redis:6379/
+      OPIK_OTEL_SDK_ENABLED: "false"
+      OPIK_USAGE_REPORT_ENABLED: "false"
+      AUTH_ENABLED: "false"
+      RATE_LIMIT_ENABLED: "false"
+      IS_MINIO: "true"
+      S3_URL: http://minio:9000
+      S3_BUCKET: public
+      AWS_ACCESS_KEY_ID: minioadmin
+      AWS_SECRET_ACCESS_KEY: minioadmin
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+      PYTHON_EVALUATOR_URL: http://python-backend:8000
+      TOGGLE_OPIK_AI_ENABLED: "false"
+      TOGGLE_GUARDRAILS_ENABLED: "false"
+      TOGGLE_WELCOME_WIZARD_ENABLED: "true"
+      TOGGLE_ANNOTATION_QUEUE_AUTOMATION_ENABLED: "true"
+      TOGGLE_MODEL_PRICES_ENABLED: "false"
+      LLM_MODEL_REGISTRY_DEFAULT_RESOURCE: llm-models-default.yaml
+      LLM_MODEL_REGISTRY_LOCAL_OVERRIDE_PATH: ""
+      LLM_MODEL_REGISTRY_REMOTE_ENABLED: "false"
+      LLM_MODEL_REGISTRY_REMOTE_URL: ""
+      LLM_MODEL_REGISTRY_REFRESH_INTERVAL_SECONDS: "300"
+      CORS: "false"
+      ATTACHMENTS_STRIP_MIN_SIZE: "256000"
+      JACKSON_MAX_STRING_LENGTH: "104857600"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health-check"]
+      interval: 1s
+      timeout: 600s
+      retries: 600
+      start_period: 1s
+    depends_on:
+      mysql:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    tmpfs:
+      - /tmp
+
+  python-backend:
+    image: ghcr.io/comet-ml/opik/opik-python-backend:2.4.7@sha256:60b157c142feb74e4402ef1ba2b7ad73cee0ed373765a40b29154accb909473d
+    hostname: python-backend
+    privileged: false
+    environment:
+      OPIK_OTEL_SDK_ENABLED: "false"
+      PYTHON_CODE_EXECUTOR_IMAGE_TAG: "2.4.7"
+      PYTHON_CODE_EXECUTOR_STRATEGY: process
+      PYTHON_CODE_EXECUTOR_CONTAINERS_NUM: "5"
+      PYTHON_CODE_EXECUTOR_EXEC_TIMEOUT_IN_SECS: "3"
+      PYTHON_CODE_EXECUTOR_ALLOW_NETWORK: "false"
+      PYTHON_CODE_EXECUTOR_PROCESS_NETWORK_ISOLATION: "true"
+      PYTHON_CODE_EXECUTOR_READY_TIMEOUT_SECONDS: "10"
+      PYTHON_CODE_EXECUTOR_MAX_RESULT_SIZE_IN_BYTES: "67108864"
+      PYTHON_CODE_EXECUTOR_CPU_SHARES: "512"
+      PYTHON_CODE_EXECUTOR_MEM_LIMIT: "256m"
+      PYTHON_CODE_EXECUTOR_DOCKER_HARDENING: "true"
+      PYTHON_CODE_EXECUTOR_DOCKER_PIDS_LIMIT: "64"
+      PYTHON_CODE_EXECUTOR_DOCKER_TMPFS_SIZE: "16m"
+      OPIK_VERSION: "2.4.7"
+      OPIK_REVERSE_PROXY_URL: http://frontend:5173/api
+      PYTHON_BACKEND_PORT: "8000"
+      REDIS_URL: redis://:opik@redis:6379/0
+      RQ_WORKER_ENABLED: "true"
+      OPTSTUDIO_MAX_CONCURRENT_JOBS: "5"
+      OPTSTUDIO_LOG_LEVEL: INFO
+      OPTSTUDIO_LLM_MAX_TOKENS: "8192"
+      RQ_WORKER_TTL_FAILURE: "86400"
+      OPIK_URL_OVERRIDE: http://backend:8080
+    depends_on:
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "sh", "-c", "if [ -f /opt/opik-python-backend/src/opik_backend/healthcheck.py ]; then wget --spider --quiet http://127.0.0.1:$${PYTHON_BACKEND_PORT:-8000}/healthcheck; else exit 0; fi"]
+      interval: 2s
+      timeout: 60s
+      retries: 30
+      start_period: 2s
+    tmpfs:
+      - /var/lib/docker
+
+  frontend:
+    image: ghcr.io/comet-ml/opik/opik-frontend:2.4.7@sha256:ad9469b11dd25ba426daa067e833795f0e1b1aa63dd584873831d0df3fd27575
+    hostname: frontend
+    ports:
+      - "127.0.0.1:5173:5173"
+    volumes:
+      - ./nginx_default_local.conf:/etc/nginx/templates/default.conf.template:ro
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail --fail-early http://localhost:5173/health"]
+      interval: 1s
+      timeout: 30s
+      retries: 10
+      start_period: 1s
+    environment:
+      OPIK_VERSION: "2.4.7"
+      NGINX_PORT: "5173"
+      NGINX_CONF_SUFFIX: local
+      OTEL_TRACE: "off"
+
+networks:
+  default:
+
+volumes:
+  clickhouse:
+  clickhouse-server:
+  clickhouse-config:
+  mysql:
+  zookeeper:
+  redis-data:
+  minio-data:

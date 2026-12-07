@@ -1,0 +1,116 @@
+# Official LangWatch self-hosted Docker Compose setup
+# Source: langwatch/langwatch main infra/compose.yml as of 2026-12-06 (images pinned by SHA-256 digest)
+# Versions: langwatch/langwatch:latest, langwatch/langwatch_nlp:latest, langwatch/langevals:latest,
+#           langwatch/clickhouse-serverless:0.4.0, postgres:16, redis:alpine
+# Adapted for benchmarking:
+# - Uses plain named volume `stored-objects` at /var/lib/langwatch/objects (matching upstream main
+#   infra/compose.yml) so local object storage stays inside Docker volumes for disk_bytes() and snapshots.
+# - Lifts upstream ClickHouse resource cap (2g RAM / 1.0 CPU) per D-CB-6 so ClickHouse runs uncapped
+#   like all other benchmarked ClickHouse stacks.
+# - Only `app` publishes a host port (127.0.0.1:5560:5560); internal services stay on the Compose network.
+services:
+  app:
+    image: docker.io/langwatch/langwatch:latest@sha256:b1663395b3d3de02aca2bf7647bcc2f8e90b4c8fcb9972ae4745e2396ff4fede
+    ports:
+      - "127.0.0.1:5560:5560"
+    volumes:
+      - stored-objects:/var/lib/langwatch/objects
+    environment: &langwatch-env
+      DATABASE_URL: postgresql://prisma:prisma@postgres:5432/mydb?schema=mydb
+      CLICKHOUSE_URL: http://default:langwatch@clickhouse:8123/langwatch
+      CLICKHOUSE_BACKUP_METRICS_ENABLED: "false"
+      REDIS_URL: redis://redis:6379
+      LANGWATCH_NLP_SERVICE: http://langwatch_nlp:5561
+      LANGEVALS_ENDPOINT: http://langevals:5562
+      LANGWATCH_ENDPOINT: http://app:5560
+      BASE_HOST: http://localhost:5560
+      NEXTAUTH_URL: http://localhost:5560
+      LANGWATCH_API_URL: http://localhost:5560
+      NEXTAUTH_SECRET: "cetra-bench-langwatch-nextauth-secret-32b"
+      CREDENTIALS_SECRET: "0000000000000000000000000000000000000000000000000000000000000000"
+      API_KEY_PEPPER: "cetra-bench-langwatch-api-key-pepper"
+      LEGACY_PROJECT_KEY_FULL_ACCESS: "1"
+      INSTALL_METHOD: docker
+      NODE_ENV: production
+    depends_on: &langwatch-depends-on
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    restart: unless-stopped
+
+  workers:
+    image: docker.io/langwatch/langwatch:latest@sha256:b1663395b3d3de02aca2bf7647bcc2f8e90b4c8fcb9972ae4745e2396ff4fede
+    command: ["pnpm", "run", "start"]
+    working_dir: /app/apps/worker
+    volumes:
+      - stored-objects:/var/lib/langwatch/objects
+    environment:
+      <<: *langwatch-env
+    depends_on: *langwatch-depends-on
+    restart: always
+
+  langwatch_nlp:
+    image: docker.io/langwatch/langwatch_nlp:latest@sha256:dc3ed184dda4b1a5471a6718528fb383ad1b9d26cbad587b1e3fddf042562f9b
+    command: [nlpgo]
+    environment:
+      SERVER_ADDR: ":5561"
+      LANGWATCH_ENDPOINT: http://app:5560
+    restart: always
+
+  langevals:
+    image: docker.io/langwatch/langevals:latest@sha256:dee1fc4400b32a0cf1e33fd84dcad3fae93990b06f41eca2faa86159f45144a8
+    environment:
+      DISABLE_EVALUATORS_PRELOAD: "true"
+    restart: always
+
+  postgres:
+    image: docker.io/library/postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a
+    restart: always
+    environment:
+      POSTGRES_DB: mydb
+      POSTGRES_USER: prisma
+      POSTGRES_PASSWORD: prisma
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U prisma -d mydb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: docker.io/library/redis:alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  clickhouse:
+    image: docker.io/langwatch/clickhouse-serverless:0.4.0@sha256:8b9c714f2260fa9953092ba417e71006f68a9f4a5686a2ca8fe232c88b299029
+    environment:
+      CLICKHOUSE_PASSWORD: langwatch
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:8123/ping || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: always
+
+volumes:
+  db-data:
+    driver: local
+  redis-data:
+    driver: local
+  clickhouse-data:
+    driver: local
+  stored-objects:
+    driver: local

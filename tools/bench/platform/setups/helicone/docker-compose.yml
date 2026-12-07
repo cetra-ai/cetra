@@ -1,0 +1,162 @@
+# Official Helicone self-hosted Docker Compose setup (include-helicone multi-container topology)
+# Source: Helicone/helicone docker/docker-compose.yml (published Docker Hub images, pinned by digest)
+# Adapted for benchmarking: 7 persistent services + 2 init containers, no Kafka, zero host bind mounts on
+# migrations, plain named volumes, and loopback-only host ports (jawn 8585, web 3005).
+services:
+  db:
+    image: docker.io/library/postgres:17.4@sha256:304ab813518754228f9f792f79d6da36359b82d8ecf418096c636725f8c930ad
+    environment:
+      POSTGRES_DB: helicone_test
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: testpassword
+    volumes:
+      - postgres_flyway_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  clickhouse:
+    image: docker.io/clickhouse/clickhouse-server:24.3.13.40@sha256:363ae7df18768bcf16fd528e048f762e2d5fd13059f6757eeac6a0cb7b1eacba
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    environment:
+      CLICKHOUSE_DEFAULT_USER: default
+    restart: unless-stopped
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:8123/ping || exit 1",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  minio:
+    image: docker.io/pgsty/minio:RELEASE.2026-08-04T00-00-00Z@sha256:b6bfe7239bfc83fb90d31612d9704d86039dd714f7904b3f1ad68f211e602372
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    volumes:
+      - minio_data:/data
+    command: server /data --console-address ":9001"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 5s
+
+  minio-setup:
+    image: docker.io/pgsty/mc:RELEASE.2026-09-16T00-00-00Z@sha256:cfc83108c3abb371f8fb84d99c1fdc88f8c237e022409b0081fb7c0a3be634dd
+    depends_on:
+      minio:
+        condition: service_healthy
+    entrypoint: >
+      /bin/sh -c "
+      /usr/bin/mc alias set localminio http://minio:9000 minioadmin minioadmin;
+      /usr/bin/mc mb --ignore-existing localminio/request-response-storage;
+      /usr/bin/mc mb --ignore-existing localminio/prompt-body-storage;
+      /usr/bin/mc mb --ignore-existing localminio/hql-store;
+      exit 0;
+      "
+
+  mailhog:
+    image: docker.io/mailhog/mailhog:latest@sha256:8d76a3d4ffa32a3661311944007a415332c4bb855657f4f6c57996405c009bea
+
+  redis:
+    image: docker.io/library/redis:8.0.2-alpine@sha256:48501c5ad00d5563bc30c075c7bcef41d7d98de3e9a1e6c752068c66f0a8463b
+    restart: unless-stopped
+    environment:
+      REDIS_PASSWORD: helicone-redis-pw
+      REDIS_PORT: "6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+  migrations:
+    image: docker.io/helicone/migrations:latest@sha256:11f024de19a13b74ad3c8ff904bd34777c8b2286fbe7a54f5c84ec57b4a68946
+    depends_on:
+      db:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      FLYWAY_URL: jdbc:postgresql://db:5432/helicone_test
+      FLYWAY_USER: postgres
+      FLYWAY_PASSWORD: testpassword
+      CLICKHOUSE_HOST: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+
+  jawn:
+    image: docker.io/helicone/jawn:latest@sha256:0becc2fffc3a35096ca815dd83e1819c42593d6def7f335521268321ad21c776
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8585:8585"
+    depends_on:
+      db:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+      minio:
+        condition: service_healthy
+      minio-setup:
+        condition: service_completed_successfully
+      migrations:
+        condition: service_completed_successfully
+    environment:
+      PORT: "8585"
+      NEXT_PUBLIC_BETTER_AUTH: "true"
+      S3_ENDPOINT: http://minio:9000
+      S3_ACCESS_KEY: minioadmin
+      S3_SECRET_KEY: minioadmin
+      S3_BUCKET_NAME: request-response-storage
+      S3_PROMPT_BUCKET_NAME: prompt-body-storage
+      S3_ENDPOINT_PUBLIC: http://localhost:9000
+      CLICKHOUSE_CREDS: '{"CLICKHOUSE_HOST":"http://clickhouse:8123","CLICKHOUSE_USER":"default","CLICKHOUSE_PASSWORD":"","CLICKHOUSE_HQL_USER":"hql_user","CLICKHOUSE_HQL_PASSWORD":""}'
+      VERCEL_ENV: development
+      BETTER_AUTH_SECRET: your-secret-key
+      SUPABASE_DATABASE_URL: postgres://postgres:testpassword@db:5432/helicone_test
+      HELICONE_MANUAL_ACCESS_KEY: sk-helicone-rrrrrrr-xxxxxxx-vvvvvvv-wwwwwww
+
+  web:
+    image: docker.io/helicone/web:latest@sha256:c510db872fff45101a1da927efcce0a5fbe8f8d7de478f5d12d1875eb6ba5c38
+    ports:
+      - "127.0.0.1:3005:3000"
+    depends_on:
+      jawn:
+        condition: service_started
+      db:
+        condition: service_healthy
+    environment:
+      NEXT_PUBLIC_HELICONE_JAWN_SERVICE: http://localhost:8585
+      NEXT_PUBLIC_APP_URL: http://localhost:3005
+      DATABASE_URL: postgres://postgres:testpassword@db:5432/helicone_test
+      BETTER_AUTH_SECRET: your-secret-key
+      NEXT_PUBLIC_BETTER_AUTH: "true"
+      CLICKHOUSE_HOST: http://clickhouse:8123
+      CLICKHOUSE_USER: default
+      CLICKHOUSE_PASSWORD: ""
+      VERCEL_ENV: development
+      SMTP_HOST: mailhog
+      SMTP_PORT: "1025"
+      SMTP_SECURE: "false"
+      NODE_ENV: development
+
+volumes:
+  postgres_flyway_data:
+    driver: local
+  clickhouse_data:
+    driver: local
+  minio_data:
+    driver: local

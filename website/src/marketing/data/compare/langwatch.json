@@ -9,7 +9,7 @@
       "value": "App, Workers, NLP and LangEvals services, plus ClickHouse, PostgreSQL and Redis; object storage for older data",
       "sources": ["https://langwatch.ai/docs/self-hosting/overview"],
       "status": "yes",
-      "short": "8 services incl. ClickHouse"
+      "short": "7 services incl. ClickHouse"
     },
     "selfHostLicence": {
       "value": "Apache 2.0 core; enterprise/ directory is commercial. SSO, RBAC, SCIM, audit logs, extended retention need a licence",
@@ -115,16 +115,7 @@
       "short": "7 coding agents"
     }
   },
-  "stack": [
-    "App",
-    "Workers",
-    "NLP",
-    "LangEvals",
-    "ClickHouse",
-    "PostgreSQL",
-    "Redis",
-    "Object storage"
-  ],
+  "stack": ["App", "Workers", "NLP", "LangEvals", "ClickHouse", "PostgreSQL", "Redis"],
   "strengths": ["selfHostStack", "sql", "issueDetection"],
   "chooseThem": [
     "Agent simulation testing (scenarios) in the same product as tracing and evals",
