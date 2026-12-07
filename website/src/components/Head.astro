@@ -55,6 +55,11 @@ const docsJsonLd =
         breadcrumbSchema(docsBreadcrumbs(normalizedPath, entry.data.title)),
       ])
     : null;
+const cfAnalyticsToken =
+  typeof import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN === "string"
+    ? import.meta.env.PUBLIC_CF_WEB_ANALYTICS_TOKEN.trim()
+    : "";
+const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsToken }) : null;
 ---
 
 {transformedHead.map(({ tag: Tag, attrs, content }) => (
@@ -70,3 +75,13 @@ const docsJsonLd =
   </>
 )}
 {docsJsonLd && <script type="application/ld+json" is:inline set:html={docsJsonLd} />}
+{
+  cfBeacon && (
+    <script
+      defer
+      is:inline
+      src="https://static.cloudflareinsights.com/beacon.min.js"
+      data-cf-beacon={cfBeacon}
+    />
+  )
+}
