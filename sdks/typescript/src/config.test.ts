@@ -248,6 +248,35 @@ describe("baseUrl", () => {
       expect(text).not.toContain(baseUrl);
     },
   );
+
+  it("derives the cloud cell URL from a cell-encoded apiKey or CETRA_API_KEY", () => {
+    const cellKey = `sk-cetra-eu1-${"A".repeat(32)}`;
+    expect(resolve({ apiKey: cellKey }).baseUrl).toBe("https://eu1.cetra.sh");
+    expect(resolve({}, { CETRA_API_KEY: cellKey }).baseUrl).toBe("https://eu1.cetra.sh");
+  });
+
+  it("prefers explicit baseUrl and CETRA_BASE_URL over a cloud cell key", () => {
+    const cellKey = `sk-cetra-eu1-${"A".repeat(32)}`;
+    expect(resolve({ apiKey: cellKey, baseUrl: "http://localhost:8080" }).baseUrl).toBe(
+      "http://localhost:8080",
+    );
+    expect(
+      resolve({ apiKey: cellKey }, { CETRA_BASE_URL: "https://staging.example" }).baseUrl,
+    ).toBe("https://staging.example");
+  });
+
+  it.each([
+    `sk-cetra-${"A".repeat(32)}`,
+    `sk-cetra-eu1-${"A".repeat(32)}\n`,
+    "sk-cetra-test",
+    "sk-cetra-super-secret-key-42",
+    "sk-cetra-eu1-short",
+    `sk-cetra-EU1-${"A".repeat(32)}`,
+    `sk-cetra-eu_1-${"A".repeat(32)}`,
+    `sk-cetra-${"a".repeat(64)}-${"A".repeat(32)}`,
+  ])("falls back to default baseUrl for non-cell key %j", (apiKey) => {
+    expect(resolve({ apiKey }).baseUrl).toBe("http://localhost:8080");
+  });
 });
 
 describe("sampleRate from the env", () => {

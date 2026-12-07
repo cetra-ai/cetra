@@ -115,3 +115,14 @@ export function hasHttpAuthority(value: string): boolean {
   const name = host.split(":", 1)[0];
   return name !== undefined && name !== "";
 }
+
+const CLOUD_DOMAIN = "cetra.sh";
+const CELL_SECRET_KEY = /^sk-cetra-([a-z0-9]{1,63})-[0-9A-Za-z]{32}$/;
+const CELL_PUBLIC_KEY = /^pk-cetra-([a-z0-9]{1,63})-[0-9A-Za-z]{24}$/;
+
+/** Cloud base URL encoded in a full Cloud key (`sk` or `pk`), or `undefined`. */
+export function cloudCellUrl(key: string, kind: "secret" | "public"): string | undefined {
+  const pattern = kind === "secret" ? CELL_SECRET_KEY : CELL_PUBLIC_KEY;
+  const match = pattern.exec(key);
+  return match?.[1] === undefined ? undefined : `https://${match[1]}.${CLOUD_DOMAIN}`;
+}

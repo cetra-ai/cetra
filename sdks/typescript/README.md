@@ -41,6 +41,10 @@ nothing (D-F-15). Without an API key (argument and `CETRA_API_KEY` both
 unset) it warns once and runs disabled; `CETRA_ENABLED=false` silences the
 warning.
 
+Cloud API keys (`sk-cetra-<cell>-…`) infer the Cloud server URL from `apiKey`
+or `CETRA_API_KEY` automatically; set `CETRA_BASE_URL` (or `baseUrl`) only for
+self-hosted servers or custom URLs.
+
 ## Documentation
 
 The full guide and reference are at https://cetra.sh/docs/reference/typescript/ (configuration,

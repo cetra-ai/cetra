@@ -524,3 +524,41 @@ def test_env_none_reads_os_environ(monkeypatch: pytest.MonkeyPatch) -> None:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(ENV_API_KEY, KEY)
     assert resolve_config().api_key == KEY
+
+
+def test_cloud_cell_key_resolves_base_url() -> None:
+    cell_key = "sk-cetra-eu1-" + "A" * 32
+    assert resolve_config(api_key=cell_key, env={}).base_url == "https://eu1.cetra.sh"
+    assert resolve_config(env={ENV_API_KEY: cell_key}).base_url == "https://eu1.cetra.sh"
+
+
+def test_explicit_base_url_overrides_cloud_cell_key() -> None:
+    cell_key = "sk-cetra-eu1-" + "A" * 32
+    assert (
+        resolve_config(api_key=cell_key, base_url="http://localhost:8080", env={}).base_url
+        == "http://localhost:8080"
+    )
+    assert (
+        resolve_config(
+            api_key=cell_key,
+            env={ENV_BASE_URL: "https://staging.example"},
+        ).base_url
+        == "https://staging.example"
+    )
+
+
+@pytest.mark.parametrize(
+    "api_key",
+    [
+        "sk-cetra-" + "A" * 32,
+        "sk-cetra-eu1-" + "A" * 32 + "\n",
+        "sk-cetra-test",
+        "sk-cetra-super-secret-key-42",
+        "sk-cetra-eu1-short",
+        "sk-cetra-EU1-" + "A" * 32,
+        "sk-cetra-eu_1-" + "A" * 32,
+        "sk-cetra-" + "a" * 64 + "-" + "A" * 32,
+    ],
+)
+def test_non_cell_and_invalid_keys_fall_back_to_default_base_url(api_key: str) -> None:
+    assert resolve_config(api_key=api_key, env={}).base_url == "http://localhost:8080"

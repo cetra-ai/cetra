@@ -29,6 +29,8 @@ _KEY_PREFIX = "sk-cetra-"
 # Reserved environments (the server's set is cetra_core::names::environment::RESERVED).
 _RESERVED_ENVIRONMENTS = frozenset({"cetra-eval", "cetra-playground", "cetra-assistant"})
 _DEFAULT_BASE_URL = "http://localhost:8080"
+_CLOUD_DOMAIN = "cetra.sh"
+_CELL_SECRET_KEY = re.compile(r"^sk-cetra-([a-z0-9]{1,63})-[0-9A-Za-z]{32}$")
 _TRUE = frozenset({"true", "1", "yes", "on"})
 _FALSE = frozenset({"false", "0", "no", "off"})
 # D-F-3: exact text, pinned by the tests and spec 10 § Configuration rule 11.
@@ -92,7 +94,7 @@ def resolve_config(
     return Config(
         enabled=True,
         api_key=api_key,
-        base_url=_resolve_base_url(base_url, source),
+        base_url=_resolve_base_url(base_url, source, api_key),
         environment=_resolve_environment(environment, source),
         release=_resolve_release(release, source),
         capture_content=_resolve_bool(
@@ -173,13 +175,20 @@ def _resolve_api_key(value: object, source: Mapping[str, str]) -> str | None:
     return raw
 
 
-def _resolve_base_url(value: object, source: Mapping[str, str]) -> str:
+def _cloud_cell_url(api_key: str) -> str | None:
+    match = _CELL_SECRET_KEY.fullmatch(api_key)
+    if match is None:
+        return None
+    return f"https://{match.group(1)}.{_CLOUD_DOMAIN}"
+
+
+def _resolve_base_url(value: object, source: Mapping[str, str], api_key: str) -> str:
     if value is not None:
         return _check_base_url(value, "base_url")
     raw = _read_env(source, ENV_BASE_URL)
-    if raw is None:
-        return _DEFAULT_BASE_URL
-    return _check_base_url(raw, ENV_BASE_URL)
+    if raw is not None:
+        return _check_base_url(raw, ENV_BASE_URL)
+    return _cloud_cell_url(api_key) or _DEFAULT_BASE_URL
 
 
 _BASE_URL = re.compile(r"^(https?)://([^/?#]+)", re.IGNORECASE)
