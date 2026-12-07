@@ -42,6 +42,13 @@ const STEP_KEYS: [&str; 6] = [
     "cache.hit",
 ];
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, clap::ValueEnum)]
+pub(crate) enum OtlpDialect {
+    #[default]
+    Genai,
+    Openllmetry,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TraceShape {
     Chat,
@@ -61,6 +68,7 @@ pub(crate) struct BuiltTrace {
 pub(crate) struct Workload {
     corpus: Corpus,
     seed: u64,
+    dialect: OtlpDialect,
     system_prompts: Vec<String>,
 }
 
@@ -69,7 +77,7 @@ impl Workload {
         self.seed
     }
 
-    pub(crate) fn new(corpus: Corpus, seed: u64) -> Self {
+    pub(crate) fn new(corpus: Corpus, seed: u64, dialect: OtlpDialect) -> Self {
         let mut rng = Rng::stream(seed, 0x5157);
         let system_prompts = (0..16)
             .map(|_| {
@@ -87,6 +95,7 @@ impl Workload {
         Self {
             corpus,
             seed,
+            dialect,
             system_prompts,
         }
     }
@@ -306,6 +315,23 @@ impl Workload {
             }
         }
 
+        if self.dialect == OtlpDialect::Openllmetry {
+            for span in &mut spans {
+                span.attributes.push(kv_str(
+                    "traceloop.association.properties.Helicone-Session-Id",
+                    &trace_id_hex,
+                ));
+                span.attributes.push(kv_str(
+                    "traceloop.association.properties.Helicone-User-Id",
+                    &user_id,
+                ));
+                span.attributes.push(kv_str(
+                    "traceloop.association.properties.Helicone-Property-Span-Name",
+                    &span.name,
+                ));
+            }
+        }
+
         let resource_spans = ResourceSpans {
             resource: Some(Resource {
                 attributes: vec![
@@ -361,7 +387,7 @@ impl Workload {
         ]))
         .unwrap_or_default();
 
-        let mut messages: Vec<Value> = Vec::new();
+        let mut history_turns: Vec<(&str, &str)> = Vec::new();
         let mut approx_bytes = system_json.len() + output_json.len() + final_prompt.len() + 64;
 
         while approx_bytes < target_bytes {
@@ -370,37 +396,68 @@ impl Workload {
             if p.len() + a.len() + 120 > remaining {
                 if remaining > 64 {
                     let p_cut = cut(p, remaining.min(p.len()));
-                    messages.push(
-                        json!({"role": "user", "parts": [{"type": "text", "content": p_cut}]}),
-                    );
+                    history_turns.push(("user", p_cut));
                 }
                 break;
             }
-            messages.push(json!({"role": "user", "parts": [{"type": "text", "content": p}]}));
-            messages.push(json!({"role": "assistant", "parts": [{"type": "text", "content": a}]}));
+            history_turns.push(("user", p));
+            history_turns.push(("assistant", a));
             approx_bytes += p.len() + a.len() + 120;
         }
-        messages
-            .push(json!({"role": "user", "parts": [{"type": "text", "content": final_prompt}]}));
+        history_turns.push(("user", final_prompt));
 
+        let messages: Vec<Value> = history_turns
+            .iter()
+            .map(|(role, content)| {
+                json!({"role": role, "parts": [{"type": "text", "content": content}]})
+            })
+            .collect();
         let input_json = serde_json::to_string(&messages).unwrap_or_default();
         let input_tokens = ((input_json.len() + system_json.len()) / 4).max(1) as i64;
         let output_tokens = (output_json.len() / 4).max(1) as i64;
 
-        vec![
-            kv_str("gen_ai.operation.name", "chat"),
-            kv_str("gen_ai.provider.name", provider),
-            kv_str("gen_ai.request.model", model),
-            kv_str("gen_ai.response.model", model),
-            kv_int("gen_ai.usage.input_tokens", input_tokens),
-            kv_int("gen_ai.usage.output_tokens", output_tokens),
-            kv_str("gen_ai.system_instructions", &system_json),
-            kv_str("gen_ai.input.messages", &input_json),
-            kv_str("gen_ai.output.messages", &output_json),
-            kv_str("gen_ai.conversation.id", session_id),
-            kv_str("enduser.id", user_id),
-            kv_str("bench.tag", tag),
-        ]
+        match self.dialect {
+            OtlpDialect::Genai => vec![
+                kv_str("gen_ai.operation.name", "chat"),
+                kv_str("gen_ai.provider.name", provider),
+                kv_str("gen_ai.request.model", model),
+                kv_str("gen_ai.response.model", model),
+                kv_int("gen_ai.usage.input_tokens", input_tokens),
+                kv_int("gen_ai.usage.output_tokens", output_tokens),
+                kv_str("gen_ai.system_instructions", &system_json),
+                kv_str("gen_ai.input.messages", &input_json),
+                kv_str("gen_ai.output.messages", &output_json),
+                kv_str("gen_ai.conversation.id", session_id),
+                kv_str("enduser.id", user_id),
+                kv_str("bench.tag", tag),
+            ],
+            OtlpDialect::Openllmetry => {
+                let mut prompt_turns = Vec::with_capacity(history_turns.len() + 1);
+                prompt_turns.push(("system", system_text.as_str()));
+                prompt_turns.extend_from_slice(&history_turns);
+
+                let mut attrs = Vec::with_capacity(11 + prompt_turns.len() * 2);
+                attrs.push(kv_str("gen_ai.system", provider));
+                attrs.push(kv_str("gen_ai.request.model", model));
+                attrs.push(kv_str("gen_ai.response.model", model));
+                attrs.push(kv_str("llm.request.type", "chat"));
+                attrs.push(kv_int("gen_ai.usage.prompt_tokens", input_tokens));
+                attrs.push(kv_int("gen_ai.usage.completion_tokens", output_tokens));
+                attrs.push(kv_int(
+                    "llm.usage.total_tokens",
+                    input_tokens + output_tokens,
+                ));
+                for (i, (role, content)) in prompt_turns.iter().enumerate() {
+                    attrs.push(kv_str(&format!("gen_ai.prompt.{i}.role"), role));
+                    attrs.push(kv_str(&format!("gen_ai.prompt.{i}.content"), content));
+                }
+                attrs.push(kv_str("gen_ai.completion.0.role", "assistant"));
+                attrs.push(kv_str("gen_ai.completion.0.content", final_answer));
+                attrs.push(kv_str("gen_ai.completion.0.finish_reason", "stop"));
+                attrs.push(kv_str("bench.tag", tag));
+                attrs
+            }
+        }
     }
 
     fn small_root_attributes(
@@ -571,7 +628,7 @@ mod tests {
 
     #[test]
     fn workload_build_trace_encodes_valid_distinct_otlp_traces() {
-        let workload = Workload::new(Corpus::synthetic(), 42);
+        let workload = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Genai);
         let now = 1_800_000_000_000_000_000_u64;
         let mut trace_ids = HashSet::new();
         let mut span_ids = HashSet::new();
@@ -593,5 +650,127 @@ mod tests {
         let encoded = req.encode_to_vec();
         let decoded = ExportTraceServiceRequest::decode(encoded.as_slice()).unwrap();
         assert_eq!(decoded.resource_spans.len(), 20);
+    }
+
+    fn attr_str<'a>(span: &'a Span, key: &str) -> Option<&'a str> {
+        span.attributes.iter().find_map(|kv| {
+            if kv.key != key {
+                return None;
+            }
+            match kv.value.as_ref()?.value.as_ref()? {
+                AnyVal::StringValue(s) => Some(s.as_str()),
+                _ => None,
+            }
+        })
+    }
+
+    fn attr_int(span: &Span, key: &str) -> Option<i64> {
+        span.attributes.iter().find_map(|kv| {
+            if kv.key != key {
+                return None;
+            }
+            match kv.value.as_ref()?.value.as_ref()? {
+                AnyVal::IntValue(v) => Some(*v),
+                _ => None,
+            }
+        })
+    }
+
+    #[test]
+    fn genai_dialect_matches_existing_trace_ids_and_attributes() {
+        let workload = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Genai);
+        let now = 1_800_000_000_000_000_000_u64;
+
+        for i in 0..10 {
+            let built = workload.build_trace(i, now);
+            let spans = &built.resource_spans.scope_spans[0].spans;
+            for sp in spans {
+                for kv in &sp.attributes {
+                    assert!(
+                        !kv.key.starts_with("traceloop.association.properties."),
+                        "unexpected openllmetry association attr {} under genai",
+                        kv.key
+                    );
+                }
+                if sp.name == "chat" || sp.name == "llm" {
+                    assert!(attr_str(sp, "gen_ai.input.messages").is_some());
+                    assert!(attr_str(sp, "gen_ai.output.messages").is_some());
+                    assert!(attr_str(sp, "gen_ai.system_instructions").is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn openllmetry_dialect_emits_helicone_attrs_with_same_span_count() {
+        let genai = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Genai);
+        let ol = Workload::new(Corpus::synthetic(), 42, OtlpDialect::Openllmetry);
+        let now = 1_800_000_000_000_000_000_u64;
+
+        for i in 0..20 {
+            let g_trace = genai.build_trace(i, now);
+            let o_trace = ol.build_trace(i, now);
+            assert_eq!(o_trace.trace_id_hex, g_trace.trace_id_hex);
+            assert_eq!(o_trace.shape, g_trace.shape);
+            assert_eq!(o_trace.span_count, g_trace.span_count);
+
+            let g_spans = &g_trace.resource_spans.scope_spans[0].spans;
+            let o_spans = &o_trace.resource_spans.scope_spans[0].spans;
+            assert_eq!(o_spans.len(), g_spans.len());
+
+            for (g_sp, o_sp) in g_spans.iter().zip(o_spans.iter()) {
+                assert_eq!(o_sp.span_id, g_sp.span_id);
+                assert_eq!(o_sp.name, g_sp.name);
+
+                let sess = attr_str(o_sp, "traceloop.association.properties.Helicone-Session-Id")
+                    .expect("missing Helicone-Session-Id");
+                assert_eq!(sess.len(), 32);
+                assert_eq!(sess, o_trace.trace_id_hex);
+
+                let user = attr_str(o_sp, "traceloop.association.properties.Helicone-User-Id")
+                    .expect("missing Helicone-User-Id");
+                assert!(user.starts_with("u-"));
+
+                let sname = attr_str(
+                    o_sp,
+                    "traceloop.association.properties.Helicone-Property-Span-Name",
+                )
+                .expect("missing Helicone-Property-Span-Name");
+                assert_eq!(sname, o_sp.name);
+
+                if o_sp.name == "chat" || o_sp.name == "llm" {
+                    assert!(attr_str(o_sp, "gen_ai.system").is_some());
+                    assert_eq!(attr_str(o_sp, "llm.request.type"), Some("chat"));
+                    assert_eq!(attr_str(o_sp, "gen_ai.prompt.0.role"), Some("system"));
+                    assert!(attr_str(o_sp, "gen_ai.prompt.0.content").is_some());
+                    assert_eq!(
+                        attr_str(o_sp, "gen_ai.completion.0.role"),
+                        Some("assistant")
+                    );
+                    assert!(attr_str(o_sp, "gen_ai.completion.0.content").is_some());
+                    assert_eq!(
+                        attr_str(o_sp, "gen_ai.completion.0.finish_reason"),
+                        Some("stop")
+                    );
+
+                    let in_tok = attr_int(o_sp, "gen_ai.usage.prompt_tokens").unwrap();
+                    let out_tok = attr_int(o_sp, "gen_ai.usage.completion_tokens").unwrap();
+                    let tot_tok = attr_int(o_sp, "llm.usage.total_tokens").unwrap();
+                    assert_eq!(tot_tok, in_tok + out_tok);
+                    assert_eq!(in_tok, attr_int(g_sp, "gen_ai.usage.input_tokens").unwrap());
+                    assert_eq!(
+                        out_tok,
+                        attr_int(g_sp, "gen_ai.usage.output_tokens").unwrap()
+                    );
+
+                    let g_bytes = span_attr_bytes(g_sp);
+                    let o_bytes = span_attr_bytes(o_sp);
+                    assert!(
+                        o_bytes.abs_diff(g_bytes) < g_bytes / 2 + 2048,
+                        "payload size diverged: genai={g_bytes}, openllmetry={o_bytes}"
+                    );
+                }
+            }
+        }
     }
 }

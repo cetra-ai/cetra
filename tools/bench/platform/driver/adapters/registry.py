@@ -10,8 +10,10 @@ from target import Target
 
 from adapters.base import ToolAdapter
 from adapters.cetra import CetraAdapter, CetraDockerAdapter
+from adapters.helicone import HeliconeAdapter
 from adapters.laminar import LaminarAdapter
 from adapters.langfuse import LangfuseAdapter
+from adapters.langwatch import LangWatchAdapter
 from adapters.mlflow import MlflowAdapter
 from adapters.opik import OpikAdapter
 from adapters.phoenix import PhoenixAdapter
@@ -125,6 +127,30 @@ def _make_mlflow(
     return MlflowAdapter(target, repo_root, profile, cpus=cpus, memory=memory)
 
 
+def _make_langwatch(
+    target: Target,
+    repo_root: Path,
+    profile: str = "default",
+    *,
+    cpus: float | None = None,
+    memory: str | None = None,
+) -> ToolAdapter:
+    del cpus, memory
+    return LangWatchAdapter(target, repo_root, profile)
+
+
+def _make_helicone(
+    target: Target,
+    repo_root: Path,
+    profile: str = "default",
+    *,
+    cpus: float | None = None,
+    memory: str | None = None,
+) -> ToolAdapter:
+    del cpus, memory
+    return HeliconeAdapter(target, repo_root, profile)
+
+
 TOOL_REGISTRY: dict[str, ToolSpec] = {
     "cetra": ToolSpec(
         name="cetra",
@@ -167,9 +193,9 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="opik",
         factory=_make_opik,
         in_default_suite=True,
-        truemax_candidate_rates=(2000, 1500, 1000, 750, 500, 250),
-        default_preload_rate=1000.0,
-        default_mixed_rates=(1000.0,),
+        truemax_candidate_rates=(250, 200, 150, 100, 50),
+        default_preload_rate=80.0,
+        default_mixed_rates=(50.0,),
         wow_search_iters=10,
         extended_search_timeout_secs=45.0,
         extended_search_warm_iters=5,
@@ -180,13 +206,39 @@ TOOL_REGISTRY: dict[str, ToolSpec] = {
         name="mlflow",
         factory=_make_mlflow,
         in_default_suite=True,
-        truemax_candidate_rates=(500, 250, 150, 100, 50),
-        default_preload_rate=100.0,
-        default_mixed_rates=(50.0,),
+        truemax_candidate_rates=(1500, 1250, 1000, 750, 500),
+        default_preload_rate=750.0,
+        default_mixed_rates=(1000.0,),
         wow_search_iters=3,
         extended_search_timeout_secs=120.0,
         extended_search_warm_iters=2,
         extended_search_budget_secs=130.0,
+        default_top_model_override=None,
+    ),
+    "langwatch": ToolSpec(
+        name="langwatch",
+        factory=_make_langwatch,
+        in_default_suite=True,
+        truemax_candidate_rates=(100, 50, 25, 10),
+        default_preload_rate=8.0,
+        default_mixed_rates=(5.0,),
+        wow_search_iters=10,
+        extended_search_timeout_secs=45.0,
+        extended_search_warm_iters=5,
+        extended_search_budget_secs=25.0,
+        default_top_model_override=None,
+    ),
+    "helicone": ToolSpec(
+        name="helicone",
+        factory=_make_helicone,
+        in_default_suite=True,
+        truemax_candidate_rates=(15, 10, 5, 2),
+        default_preload_rate=5.0,
+        default_mixed_rates=(5.0,),
+        wow_search_iters=10,
+        extended_search_timeout_secs=45.0,
+        extended_search_warm_iters=5,
+        extended_search_budget_secs=25.0,
         default_top_model_override=None,
     ),
     "cetra-docker": ToolSpec(
