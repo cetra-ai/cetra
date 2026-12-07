@@ -100,7 +100,7 @@
       "id": "ingest-rate",
       "group": "ingest",
       "label": "Sustained ingest",
-      "method": "Spans/s achieved over a 600 s hold at each product's top passing rate, 50 spans per request.",
+      "method": "How many spans per second the server can accept non-stop for 10 minutes without dropping data, rejecting requests, or falling behind by more than 60 seconds.",
       "unit": "spans/s",
       "better": "higher",
       "values": {
@@ -150,7 +150,7 @@
       "id": "visibility-lag",
       "group": "ingest",
       "label": "Live visibility at half top rate",
-      "method": "Time until a new span appears while ingesting at half each product's top passing rate.",
+      "method": "How long you wait before a newly sent trace shows up in the UI while the server is busy ingesting at half its top speed.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -216,7 +216,7 @@
       "id": "post-hold-visibility",
       "group": "ingest",
       "label": "Visibility after the 600 s hold",
-      "method": "Time polling until the final trace sent during the 600 s hold appears in the trace list.",
+      "method": "How long it takes for the very last trace sent during a 10-minute heavy load test to become searchable and visible in the UI.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -274,7 +274,7 @@
       "id": "trace-list",
       "group": "browse",
       "label": "Trace list, first page",
-      "method": "The trace-list API, first page.",
+      "method": "How fast the main Traces page loads the first 50 recent traces when 1 million spans are stored.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -320,7 +320,7 @@
       "id": "trace-list-filtered",
       "group": "browse",
       "label": "Trace list filtered by name",
-      "method": "The same call filtered by span name.",
+      "method": "How fast the Traces page loads when you filter the list by a specific trace or span name (such as 'chat').",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -366,7 +366,7 @@
       "id": "trace-detail",
       "group": "browse",
       "label": "One trace of 30 spans",
-      "method": "The trace API for one trace of 30 spans.",
+      "method": "How fast a single complex AI agent trace (30 nested LLM and tool calls) opens when you click into it.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -412,7 +412,7 @@
       "id": "filter-errors",
       "group": "browse",
       "label": "Spans with errors",
-      "method": "The span list with an error filter, first page.",
+      "method": "How fast you can pull up the first 50 failed spans when debugging errors across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -452,7 +452,7 @@
       "id": "filter-model",
       "group": "browse",
       "label": "Spans of one model",
-      "method": "The span list filtered by model, first page.",
+      "method": "How fast you can list the first 50 calls made to a specific LLM model (such as gpt-4o) across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -492,7 +492,7 @@
       "id": "filter-slow",
       "group": "browse",
       "label": "Spans slower than 2 s",
-      "method": "The span list filtered by duration (> 2 s), first page.",
+      "method": "How fast you can find the first 50 slow calls taking longer than 2 seconds across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -532,7 +532,7 @@
       "id": "filter-user",
       "group": "browse",
       "label": "Traces of one user",
-      "method": "The trace list filtered by user id, first page.",
+      "method": "How fast you can find all traces belonging to one specific end user across 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -572,7 +572,7 @@
       "id": "pagination",
       "group": "browse",
       "label": "Ten pages of the trace list",
-      "method": "Pages 1 to 10, one after the other, total time.",
+      "method": "Total time to click through pages 1 to 10 of the Traces list back to back (50 traces per page).",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -607,7 +607,7 @@
       "id": "dashboard-timeseries",
       "group": "browse",
       "label": "Dashboard time series, 24 h by hour",
-      "method": "The dashboard's 24-hour time-series query grouped into 1-hour buckets.",
+      "method": "How fast the overview dashboard computes an hourly chart of trace counts over the last 24 hours.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -642,7 +642,7 @@
       "id": "dashboard-by-model",
       "group": "browse",
       "label": "Dashboard breakdown by model",
-      "method": "The dashboard's group-by-model query.",
+      "method": "How fast the dashboard breaks down total requests and usage grouped by LLM model over the last 24 hours.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -682,7 +682,7 @@
       "id": "concurrent-throughput",
       "group": "concurrency",
       "label": "Requests per second, 4 users at once",
-      "method": "Requests answered per second, all calls together.",
+      "method": "How many requests per second the server completes when 4 users browse traces, search, and open dashboards at the same time.",
       "unit": "req/s",
       "better": "higher",
       "values": {
@@ -724,7 +724,7 @@
       "id": "concurrent-memory",
       "group": "concurrency",
       "label": "Peak memory, 4 users at once",
-      "method": "Peak memory of the whole stack during those 15 s.",
+      "method": "Highest total RAM used by all running containers or processes while 4 users query 1 million spans at once.",
       "unit": "MiB",
       "better": "lower",
       "values": {
@@ -765,7 +765,7 @@
       "id": "search-rare",
       "group": "search",
       "label": "“photosynthesis”, a rare word",
-      "method": "In 0.04% of spans.",
+      "method": "Full-text search for a rare word ('photosynthesis') found in only 4 out of 10,000 spans. Tests how quickly search finds a needle in a haystack.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -808,7 +808,7 @@
       "id": "search-python",
       "group": "search",
       "label": "“python”, a common word",
-      "method": "In 2.9% of spans.",
+      "method": "Full-text search for a common word ('python') appearing in ~3% of all prompts and replies, returning up to 500 matches.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -851,7 +851,7 @@
       "id": "search-error",
       "group": "search",
       "label": "“error”",
-      "method": "In 1.4% of spans.",
+      "method": "Full-text search for 'error' across 1 million spans (appearing in 1.4% of spans), a typical production debugging query.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -894,7 +894,7 @@
       "id": "search-phrase",
       "group": "search",
       "label": "Full-text search, “machine learning”",
-      "method": "Two-word search over 1M spans (in 0.6% of spans).",
+      "method": "Full-text search for a two-word phrase ('machine learning') inside prompts and responses across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -937,7 +937,7 @@
       "id": "search-long",
       "group": "search",
       "label": "A 75-byte phrase",
-      "method": "A sentence longer than 64 bytes.",
+      "method": "Full-text search for a long 75-character sentence across 1 million spans. Tests whether long queries slow down the search index.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -980,7 +980,7 @@
       "id": "search-short",
       "group": "search",
       "label": "“ai”, two letters",
-      "method": "A word too short for a trigram index.",
+      "method": "Full-text search for a 2-letter word ('ai'). Many search indexes only index 3+ letter chunks, so short words can trigger slow full scans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1023,7 +1023,7 @@
       "id": "search-spanish",
       "group": "search",
       "label": "“programación”, Spanish",
-      "method": "A word with an accent.",
+      "method": "Full-text search for a Spanish word with an accent ('programación'). Tests non-English character handling across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1066,7 +1066,7 @@
       "id": "search-russian",
       "group": "search",
       "label": "“привет”, Russian",
-      "method": "A word in Cyrillic.",
+      "method": "Full-text search for a Russian word in Cyrillic script ('привет'). Tests non-Latin alphabet indexing across 1 million spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1110,7 +1110,7 @@
       "id": "search-chinese",
       "group": "search",
       "label": "“人工智能”, Chinese",
-      "method": "Four characters with no spaces.",
+      "method": "Full-text search for Chinese text with no spaces between words ('人工智能'). Word-based indexes often miss unspaced CJK text completely.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1155,7 +1155,7 @@
       "id": "search-miss",
       "group": "search",
       "label": "A word in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for a word that does not exist in any span. Tests how fast the engine proves there are zero matches without reading every span.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1198,7 +1198,7 @@
       "id": "search-miss-chinese",
       "group": "search",
       "label": "Chinese text in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for Chinese text that appears in zero spans. Tests whether non-Latin zero-hit queries avoid a slow full scan.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1241,7 +1241,7 @@
       "id": "search-miss-long",
       "group": "search",
       "label": "An 84-byte error message in no span",
-      "method": "Every span must be ruled out.",
+      "method": "Full-text search for a long 84-character error message that appears in zero spans. Tests worst-case scan pruning.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1284,7 +1284,7 @@
       "id": "load-list",
       "group": "load",
       "label": "Trace list",
-      "method": "The trace-list call, during the load.",
+      "method": "How fast the Traces page loads its first page while 1,000 new spans per second are actively being written.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1330,7 +1330,7 @@
       "id": "load-detail",
       "group": "load",
       "label": "One trace of 30 spans",
-      "method": "The trace-detail call, during the load.",
+      "method": "How fast a 30-span trace opens while 1,000 new spans per second are actively being written.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1376,7 +1376,7 @@
       "id": "load-visibility",
       "group": "load",
       "label": "Time until a new span shows",
-      "method": "From sending a span to finding it in the trace list, during the load.",
+      "method": "How long it takes a brand-new span to appear in the Traces list while 1,000 spans per second are arriving on top of 1 million stored spans.",
       "unit": "ms",
       "better": "lower",
       "values": {
@@ -1422,7 +1422,7 @@
       "id": "load-memory",
       "group": "load",
       "label": "Memory",
-      "method": "Median memory of the whole stack during the load.",
+      "method": "Typical total RAM used by the whole stack while serving reads and ingesting 1,000 spans per second at the same time.",
       "unit": "MiB",
       "better": "lower",
       "values": {
@@ -1464,7 +1464,7 @@
       "id": "idle-memory",
       "group": "resources",
       "label": "Memory after start, idle",
-      "method": "Memory of the whole stack after a cold start.",
+      "method": "Total RAM used by all services right after a clean startup, before any traces have been sent.",
       "unit": "MiB",
       "better": "lower",
       "values": {
@@ -1514,7 +1514,7 @@
       "id": "settled-memory",
       "group": "resources",
       "label": "Memory with 1 million spans stored",
-      "method": "Memory of the whole stack once the data has settled.",
+      "method": "Total RAM used at rest after 1 million spans have been stored and background indexing has finished.",
       "unit": "MiB",
       "better": "lower",
       "values": {
@@ -1554,7 +1554,7 @@
       "id": "disk",
       "group": "resources",
       "label": "Disk per million spans",
-      "method": "Bytes on disk once compaction and merges have settled.",
+      "method": "Total disk space used across all databases, indexes, and object storage to store 1 million spans after background cleanup finishes.",
       "unit": "MiB",
       "better": "lower",
       "values": {
@@ -1582,7 +1582,7 @@
       "id": "cold-start",
       "group": "resources",
       "label": "Start-up",
-      "method": "From the start command to the first successful call.",
+      "method": "How long it takes from starting the server (or Docker Compose stack) until it is ready to accept its first request.",
       "unit": "s",
       "better": "lower",
       "values": {
@@ -1632,7 +1632,7 @@
       "id": "restore",
       "group": "resources",
       "label": "Restart with 1 million spans stored",
-      "method": "From the start command to ready, on a restored snapshot.",
+      "method": "How long it takes to restart the stack and become ready again when 1 million spans are already on disk.",
       "unit": "s",
       "better": "lower",
       "values": {
@@ -1672,7 +1672,7 @@
       "id": "services",
       "group": "resources",
       "label": "Services to run",
-      "method": "Processes or containers in the documented setup.",
+      "method": "How many separate processes or containers you have to deploy, monitor, and keep running in the official self-hosted setup.",
       "unit": "services",
       "better": "lower",
       "values": {
@@ -2332,12 +2332,12 @@
       "detail": "Phoenix does not expose a matching filter, pagination, or hourly timeseries API."
     },
     "langwatch": {
-      "short": "1M omitted",
-      "detail": "Omitted from 1M-span suites (~10 spans/s ceiling; ~35 h OTLP preload)."
+      "short": "Too slow for 1M",
+      "detail": "Not tested because ingest was too slow: at ~10 spans/s, loading 1 million spans takes ~35 hours each."
     },
     "helicone": {
-      "short": "1M omitted",
-      "detail": "Omitted from 1M-span suites (~10 spans/s ceiling; ~35 h OTLP preload)."
+      "short": "Too slow for 1M",
+      "detail": "Not tested because ingest was too slow: at ~10 spans/s, loading 1 million spans takes ~35 hours each."
     }
   }
 }

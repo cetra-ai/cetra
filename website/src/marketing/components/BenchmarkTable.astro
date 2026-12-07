@@ -18,22 +18,21 @@ interface Props {
 }
 const { group, results, products, omissions } = Astro.props;
 
-// Collect distinct products that have at least one empty cell in this table,
-// grouped by identical omission detail so the table footnote stays concise.
-const missingProductIds = new Set<string>();
-for (const r of results) {
-  for (const p of products) {
-    if (!(p.id in r.values)) missingProductIds.add(p.id);
-  }
-}
+// Hide products that have zero measured rows in this table so tables stay compact
+// instead of showing entire empty columns, and explain both hidden columns and
+// partial empty cells directly below the table.
+const visibleProducts = products.filter(
+  (p) => p.id === "cetra" || results.some((r) => p.id in r.values),
+);
+const hiddenProducts = products.filter(
+  (p) => p.id !== "cetra" && !results.some((r) => p.id in r.values),
+);
 
-const footnoteGroups = new Map<string, string[]>();
-for (const p of products) {
-  if (!missingProductIds.has(p.id)) continue;
-  const detail = omissions?.[p.id]?.detail ?? "Not measured in this suite.";
-  const names = footnoteGroups.get(detail) ?? [];
-  names.push(p.name);
-  footnoteGroups.set(detail, names);
+const partialMissingIds = new Set<string>();
+for (const r of results) {
+  for (const p of visibleProducts) {
+    if (!(p.id in r.values)) partialMissingIds.add(p.id);
+  }
 }
 
 const formatList = (names: string[]): string =>
@@ -43,19 +42,36 @@ const formatList = (names: string[]): string =>
       ? `${names[0]} and ${names[1]}`
       : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
 
-const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
-  who: formatList(names),
-  detail,
-}));
+const groupByDetail = (list: Benchmarks["products"]) => {
+  const byDetail = new Map<string, string[]>();
+  for (const p of list) {
+    const detail = omissions?.[p.id]?.detail ?? "Not measured in this suite.";
+    const names = byDetail.get(detail) ?? [];
+    names.push(p.name);
+    byDetail.set(detail, names);
+  }
+  return [...byDetail.entries()].map(([detail, names]) => ({
+    who: formatList(names),
+    detail,
+  }));
+};
+
+const hiddenParts = groupByDetail(hiddenProducts);
+const emptyCellParts = groupByDetail(visibleProducts.filter((p) => partialMissingIds.has(p.id)));
+const hasFootnotes = hiddenParts.length > 0 || emptyCellParts.length > 0;
 ---
 
 <div class="table-wrap" tabindex="0" role="region" aria-label={group.title} data-bench-table>
-  <table class="fact-table" data-wide={products.length > 4 ? "true" : undefined}>
+  <table
+    class="fact-table"
+    data-wide={visibleProducts.length > 4 ? "true" : undefined}
+    data-cols={visibleProducts.length > 6 ? "8" : visibleProducts.length > 4 ? "6" : undefined}
+  >
     <thead>
       <tr>
         <th scope="col" class="col-test">Test</th>
         {
-          products.map((p) => (
+          visibleProducts.map((p) => (
             <th scope="col" class:list={[p.id === "cetra" && "ours"]} data-col={p.id}>
               {p.name}
             </th>
@@ -86,7 +102,7 @@ const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
                   </button>
                 </span>
               </th>
-              {products.map((p) => {
+              {visibleProducts.map((p) => {
                 const v = r.values[p.id];
                 const isOurs = p.id === "cetra";
                 const omit = !v ? omissions?.[p.id] : undefined;
@@ -199,17 +215,38 @@ const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
 </div>
 
 {
-  footnoteParts.length > 0 && (
-    <p class="table-footnote muted">
-      <span class="footnote-tag">Empty cells (—):</span>{" "}
-      {footnoteParts.map((part, idx) => (
-        <>
-          {idx > 0 && " · "}
-          <strong>{part.who}:</strong> {part.detail}
-        </>
-      ))}{" "}
-      <a href="#where-others-lead">Methodology &amp; caveats</a>
-    </p>
+  hasFootnotes && (
+    <div class="table-footnotes">
+      {hiddenParts.length > 0 && (
+        <p class="table-footnote muted">
+          <span class="footnote-tag">Not shown:</span>{" "}
+          {hiddenParts.map((part, idx) => (
+            <>
+              {idx > 0 && " · "}
+              <strong>{part.who}:</strong> {part.detail}
+            </>
+          ))}{" "}
+          <a href="#where-others-lead">Methodology &amp; caveats</a>
+        </p>
+      )}
+      {emptyCellParts.length > 0 && (
+        <p class="table-footnote muted">
+          <span class="footnote-tag">Empty cells (—):</span>{" "}
+          {emptyCellParts.map((part, idx) => (
+            <>
+              {idx > 0 && " · "}
+              <strong>{part.who}:</strong> {part.detail}
+            </>
+          ))}
+          {hiddenParts.length === 0 && (
+            <>
+              {" "}
+              <a href="#where-others-lead">Methodology &amp; caveats</a>
+            </>
+          )}
+        </p>
+      )}
+    </div>
   )
 }
 
@@ -223,7 +260,10 @@ const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
   table {
     min-width: 680px;
   }
-  table[data-wide="true"] {
+  table[data-cols="6"] {
+    min-width: 780px;
+  }
+  table[data-cols="8"] {
     min-width: 960px;
   }
   table[data-wide="true"] th,
@@ -299,7 +339,7 @@ const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
     left: 0;
     bottom: calc(100% + 6px);
     width: max-content;
-    max-width: 18rem;
+    max-width: 21rem;
     padding: 0.45rem 0.65rem;
     border-radius: var(--radius-sm);
     border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--c-line-strong));
@@ -518,8 +558,13 @@ const footnoteParts = [...footnoteGroups.entries()].map(([detail, names]) => ({
     color: var(--accent);
     font-weight: 600;
   }
-  .table-footnote {
+  .table-footnotes {
     margin-top: var(--space-3);
+    display: grid;
+    gap: var(--space-2);
+  }
+  .table-footnote {
+    margin: 0;
     font-size: var(--text-xs);
     line-height: 1.5;
   }
