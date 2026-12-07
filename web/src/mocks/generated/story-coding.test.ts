@@ -4,16 +4,18 @@ import {
   CODING_STORY_PROFILE,
   type CodingFacts,
   codingFacts,
+  hourTargetUsd,
+  TARGET_TRACES,
 } from "@/mocks/generated/story-coding";
+import { STORY_TRACE_COUNTS } from "@/mocks/projects-data";
 
 const NOW = Date.parse("2026-11-19T12:00:00Z");
 const LATER = Date.parse("2026-12-03T09:30:00Z");
 const SEED = 1;
-/**
- * The runs the coding facts are pinned on. The hours since the step are solved to a fixed cost, so the story
- * holds only while the hours' unmarked runs cost well under it.
- */
-const TRACES = 1460;
+/** The coding facts are pinned on the runs the app builds. */
+const TRACES = STORY_TRACE_COUNTS.coding;
+/** The hourly targets scale with the traces (`hourTargetUsd`): 41 to 49 USD at `TARGET_TRACES` traces. */
+const SCALE = TRACES / TARGET_TRACES;
 
 function build(now: number): Dataset {
   return createDataset({ seed: SEED, now, traces: TRACES, profile: CODING_STORY_PROFILE });
@@ -31,12 +33,12 @@ function expectWithinRanges(value: CodingFacts): void {
   expect(value.costPerRunRatio).toBeLessThanOrEqual(3.4);
   expect(value.hourlyCostSinceStep).toHaveLength(14);
   for (const hour of value.hourlyCostSinceStep) {
-    expect(hour).toBeGreaterThanOrEqual(40.5);
-    expect(hour).toBeLessThanOrEqual(49.5);
+    expect(hour).toBeGreaterThanOrEqual(40.5 * SCALE);
+    expect(hour).toBeLessThanOrEqual(49.5 * SCALE);
   }
   expect(value.hourlyCostBefore).toHaveLength(10);
   for (const hour of value.hourlyCostBefore) {
-    expect(hour).toBeLessThan(40);
+    expect(hour).toBeLessThan(40 * SCALE);
   }
   expect(Math.abs(value.contextWindowShare - 0.09)).toBeLessThanOrEqual(0.01);
   expect(value.contextWindowBeforeMonday).toBe(0);
@@ -44,28 +46,29 @@ function expectWithinRanges(value: CodingFacts): void {
 }
 
 it("pins the share of the runs that retry since the step at 18%", () => {
-  expect(facts.retryShare).toBeCloseTo(0.1785, 3);
+  expect(facts.retryShare).toBeCloseTo(0.1796, 3);
 });
 
 it("pins the share of the cost of the retried runs since the step at about 70%", () => {
-  expect(facts.retryCostShare).toBeCloseTo(0.7023, 3);
+  expect(facts.retryCostShare).toBeCloseTo(0.7011, 3);
 });
 
 it("pins the cost per run since the step at 2.72 times the cost per run before it", () => {
-  expect(facts.costPerRunRatio).toBeCloseTo(2.7221, 3);
+  expect(facts.costPerRunRatio).toBeCloseTo(2.7205, 3);
 });
 
-it("keeps every whole hour since the step between 40.5 and 49.5 USD", () => {
+it("keeps every whole hour since the step between 40.5 and 49.5 USD times the traffic scale", () => {
   expect(facts.hourlyCostSinceStep).toHaveLength(14);
   for (const hour of facts.hourlyCostSinceStep) {
-    expect(hour).toBeGreaterThanOrEqual(40.5);
-    expect(hour).toBeLessThanOrEqual(49.5);
+    expect(hour).toBeGreaterThanOrEqual(40.5 * SCALE);
+    expect(hour).toBeLessThanOrEqual(49.5 * SCALE);
   }
 });
 
-it("solves each whole hour since the step to 41 + ((hour index × 7) mod 9) USD", () => {
-  const targets = Array.from({ length: 14 }, (_unused, hour) => 41 + ((hour * 7) % 9));
-  expect(targets).toEqual([41, 48, 46, 44, 42, 49, 47, 45, 43, 41, 48, 46, 44, 42]);
+it("solves each whole hour since the step to (41 + ((hour index × 7) mod 9)) USD times the traffic scale", () => {
+  const base = Array.from({ length: 14 }, (_unused, hour) => hourTargetUsd(hour, TARGET_TRACES));
+  expect(base).toEqual([41, 48, 46, 44, 42, 49, 47, 45, 43, 41, 48, 46, 44, 42]);
+  const targets = base.map((target) => target * SCALE);
   expect(facts.hourlyCostSinceStep).toHaveLength(targets.length);
   facts.hourlyCostSinceStep.forEach((hour, index) => {
     expect(hour).toBeCloseTo(targets[index] ?? Number.NaN, 1);
@@ -75,15 +78,15 @@ it("solves each whole hour since the step to 41 + ((hour index × 7) mod 9) USD"
   expect(distinct.size).toBeGreaterThanOrEqual(9);
 });
 
-it("keeps every whole hour in the 24 hours before the step under 40 USD", () => {
+it("keeps every whole hour in the 24 hours before the step under 40 USD times the traffic scale", () => {
   expect(facts.hourlyCostBefore).toHaveLength(10);
   for (const hour of facts.hourlyCostBefore) {
-    expect(hour).toBeLessThan(40);
+    expect(hour).toBeLessThan(40 * SCALE);
   }
 });
 
 it("pins the share of the runs with a context-window error since Monday at 9%", () => {
-  expect(facts.contextWindowShare).toBeCloseTo(0.0896, 3);
+  expect(facts.contextWindowShare).toBeCloseTo(0.0899, 3);
 });
 
 it("has no context-window error before Monday", () => {
@@ -92,8 +95,8 @@ it("has no context-window error before Monday", () => {
 
 it("pins the tests_pass rate before the step and since it, the second lower", () => {
   // Context-window runs since Monday fail tests_pass too (M1), so the rate before the step is lower as well.
-  expect(facts.testsPassRateBefore).toBeCloseTo(0.7496, 3);
-  expect(facts.testsPassRateSince).toBeCloseTo(0.5738, 3);
+  expect(facts.testsPassRateBefore).toBeCloseTo(0.7613, 3);
+  expect(facts.testsPassRateSince).toBeCloseTo(0.5607, 3);
   expect(facts.testsPassRateSince).toBeLessThan(facts.testsPassRateBefore);
 });
 

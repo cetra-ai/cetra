@@ -31,7 +31,7 @@ import { EXTRACTION_STORY_PROFILE, extractionFacts } from "@/mocks/generated/sto
 import { SUPPORT_STORY_PROFILE, supportFacts } from "@/mocks/generated/story-support";
 import { VOICE_STORY_PROFILE, voiceFacts } from "@/mocks/generated/story-voice";
 import { server } from "@/mocks/node";
-import { type StoryId, storyProject } from "@/mocks/projects";
+import { STORY_TRACE_COUNTS, type StoryId, storyProject } from "@/mocks/projects";
 import { STORY_DASHBOARD_IDS, storyDashboards } from "@/mocks/story-dashboards";
 
 const OTHER_ID = "01900000-0000-7000-8000-000000001a01";
@@ -52,18 +52,12 @@ const RANGE_MS: Record<string, number> = {
   "30d": 30 * DAY_MS,
 };
 
-/** Each story's profile and trace count: the counts the story tests pin their facts on (M17). */
+/** Each story's profile; the traces are the counts the app builds (`STORY_TRACE_COUNTS`, M17). */
 const STORY_PROFILES: Record<StoryId, Profile> = {
   support: SUPPORT_STORY_PROFILE,
   coding: CODING_STORY_PROFILE,
   voice: VOICE_STORY_PROFILE,
   extraction: EXTRACTION_STORY_PROFILE,
-};
-const STORY_TRACES: Record<StoryId, number> = {
-  support: 5_000,
-  coding: 1_460,
-  voice: 2_000,
-  extraction: 2_000,
 };
 
 const datasets = new Map<StoryId, Dataset>();
@@ -77,7 +71,7 @@ function storyDataset(story: StoryId): Dataset {
   const dataset = createDataset({
     seed: 1,
     now: NOW,
-    traces: STORY_TRACES[story],
+    traces: STORY_TRACE_COUNTS[story],
     profile: STORY_PROFILES[story],
   });
   datasets.set(story, dataset);

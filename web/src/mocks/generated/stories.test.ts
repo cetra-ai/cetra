@@ -31,7 +31,7 @@ import {
 } from "@/mocks/generated/story-support";
 import { VOICE_STORY_PROFILE } from "@/mocks/generated/story-voice";
 import { server } from "@/mocks/node";
-import { type StoryId, storyProject } from "@/mocks/projects";
+import { STORY_TRACE_COUNTS, type StoryId, storyProject } from "@/mocks/projects";
 import alertEventsFixture from "../../../../fixtures/api/static/alert-events.json";
 import alertRulesFixture from "../../../../fixtures/api/static/alert-rules.json";
 
@@ -77,14 +77,6 @@ const STORY_OBJECT_IDS = new Set(
   [...STORY_ISSUES, ...STORY_RULES, ...STORY_QUEUES].map((object) => object.id),
 );
 
-/** Each story's traces in the story tests: support 5,000, coding 1,460 (`story-coding.test.ts`), the others 2,000. */
-const TRACES: Record<StoryId, number> = {
-  support: 5_000,
-  coding: 1_460,
-  voice: 2_000,
-  extraction: 2_000,
-};
-
 const PROFILES: Record<StoryId, Profile> = {
   support: SUPPORT_STORY_PROFILE,
   coding: CODING_STORY_PROFILE,
@@ -94,7 +86,12 @@ const PROFILES: Record<StoryId, Profile> = {
 
 /** A story's dataset at the screenshot clock, from its story profile. */
 function datasetOf(story: StoryId): Dataset {
-  return createDataset({ seed: 1, now: NOW, traces: TRACES[story], profile: PROFILES[story] });
+  return createDataset({
+    seed: 1,
+    now: NOW,
+    traces: STORY_TRACE_COUNTS[story],
+    profile: PROFILES[story],
+  });
 }
 
 /** The API base of a story's project: `/api/v1/projects/<encoded ref>`. */

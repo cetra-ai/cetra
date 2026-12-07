@@ -8,7 +8,7 @@ import { EXTRACTION_STORY_PROFILE } from "@/mocks/generated/story-extraction";
 import { SUPPORT_STORY_PROFILE } from "@/mocks/generated/story-support";
 import { VOICE_STORY_PROFILE } from "@/mocks/generated/story-voice";
 import { server } from "@/mocks/node";
-import { type StoryId, storyProject } from "@/mocks/projects";
+import { STORY_TRACE_COUNTS, type StoryId, storyProject } from "@/mocks/projects";
 import channelsFixture from "../../../../fixtures/api/static/channels.json";
 import evaluatorsFixture from "../../../../fixtures/api/static/evaluators.json";
 import onlineRulesFixture from "../../../../fixtures/api/static/online-rules.json";
@@ -17,12 +17,6 @@ import onlineRulesFixture from "../../../../fixtures/api/static/online-rules.jso
 const NOW = Date.parse("2026-11-19T12:00:00Z");
 const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
-const TRACES: Record<StoryId, number> = {
-  support: 5_000,
-  coding: 1_460,
-  voice: 2_000,
-  extraction: 2_000,
-};
 const PROFILES = {
   support: SUPPORT_STORY_PROFILE,
   coding: CODING_STORY_PROFILE,
@@ -46,7 +40,12 @@ beforeAll(() => {
   stories = Object.fromEntries(
     STORY_IDS.map((story) => [
       story,
-      createDataset({ seed: 1, now: NOW, traces: TRACES[story], profile: PROFILES[story] }),
+      createDataset({
+        seed: 1,
+        now: NOW,
+        traces: STORY_TRACE_COUNTS[story],
+        profile: PROFILES[story],
+      }),
     ]),
   ) as Record<StoryId, Dataset>;
 });

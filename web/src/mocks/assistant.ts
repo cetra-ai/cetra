@@ -630,8 +630,8 @@ export const STORIES: Story[] = [
         result: {
           columns: ["retried", "runs", "cost"],
           rows: [
-            { retried: false, runs: 359, cost: 186.34 },
-            { retried: true, runs: 78, cost: 439.66 },
+            { retried: false, runs: 2005, cost: 1069.29 },
+            { retried: true, runs: 439, cost: 2507.85 },
           ],
         },
         rows: 2,
