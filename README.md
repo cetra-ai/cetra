@@ -50,10 +50,7 @@ Also built in: vectorized SQL console, prompt versioning & playground, budgeted 
 
 ## Benchmarks (1M spans)
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="assets/readme/benchmarks-dark.svg">
-  <img alt="cetra 1M-span head-to-head benchmarks against Langfuse, Laminar and Phoenix: 40,281 spans/s ingest, 13.5 ms search, 179 req/s concurrency, 86.7 MiB idle RAM, 870 MiB disk, 0.5 s restart." src="assets/readme/benchmarks-light.svg" width="900">
-</picture>
+<img alt="cetra 1M-span head-to-head benchmarks against Langfuse, Laminar and Phoenix: 40,281 spans/s ingest, 13.5 ms search, 179 req/s concurrency, 86.7 MiB idle RAM, 870 MiB disk, 0.5 s restart." src="assets/readme/benchmarks.svg" width="900">
 
 <details>
 <summary>Full 1M-span numbers table (including live visibility lag and CJK search)</summary>
