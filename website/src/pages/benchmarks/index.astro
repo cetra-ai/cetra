@@ -244,6 +244,16 @@ const buildRivalProfile = (p: (typeof b.products)[number]): HeroProfile => {
   const pt = (sweep.series[p.id] ?? []).find((x) => x.rate === defaultRate);
   const visStat: HeroStat = (() => {
     if (pt?.rejected) {
+      if (pt.errors === 0) {
+        const queued = new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(
+          Math.round(pt.achieved),
+        );
+        return {
+          num: "Timed out",
+          label: `Live visibility at ${defaultRateLabel}`,
+          detail: `> 30m drain (queued ${queued}/s, 0 errors)`,
+        };
+      }
       return {
         num: "Rejected",
         label: `Live visibility at ${defaultRateLabel}`,
@@ -253,24 +263,28 @@ const buildRivalProfile = (p: (typeof b.products)[number]): HeroProfile => {
     if (pt?.ms !== undefined && cetraSweepMs !== undefined && cetraSweepMs > 0) {
       const ratio = pt.ms / cetraSweepMs;
       const inv = cetraSweepMs / pt.ms;
+      const errSuffix =
+        pt.errors > 0
+          ? ` (${new Intl.NumberFormat("en-US", { maximumFractionDigits: 0 }).format(Math.round(pt.achieved))}/s, ${formatCompactCount(pt.errors)} errors)`
+          : ` at ${defaultRateLabel}`;
       if (ratio >= MIN_HEADLINE_LEAD) {
         return {
           num: formatRatio(ratio),
           label: "Faster visibility",
-          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)}${errSuffix}`,
         };
       }
       if (inv >= MIN_HEADLINE_LEAD) {
         return {
           num: `${p.name} ${formatRatio(inv)} faster`,
           label: "Live visibility",
-          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+          detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)}${errSuffix}`,
         };
       }
       return {
         num: formatSweepDuration(cetraSweepMs),
         label: "Live visibility",
-        detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)} at ${defaultRateLabel}`,
+        detail: `${formatSweepDuration(cetraSweepMs)} vs. ${formatSweepDuration(pt.ms)}${errSuffix}`,
       };
     }
     return { num: "—", label: "Live visibility", detail: "Not measured" };
@@ -419,6 +433,10 @@ const diskRows = b.products
   .sort((a, z) => a.settledMib - z.settledMib);
 
 const toolIdsCsv = b.products.map((p) => p.id).join(",");
+const oneMToolIdsCsv = b.products
+  .filter((p) => p.id in diskResult.values)
+  .map((p) => p.id)
+  .join(",");
 const toolIdsSpace = b.products.map((p) => p.id).join(" ");
 const firstSweepRate = new Intl.NumberFormat("en-US").format(sweep.rates[0]);
 const lastSweepRate = new Intl.NumberFormat("en-US").format(sweep.rates.at(-1) ?? 40000);
@@ -437,14 +455,14 @@ uv --project tools/bench/platform/driver run python tools/bench/platform/driver/
 
 # 4. Suites 2 and 3: 1M settled disk, mixed load, search and 4-user concurrency (${b.runs} runs)
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_equal_1m_suites.py \\
-  --tools ${toolIdsCsv} \\
+  --tools ${oneMToolIdsCsv} \\
   --runs ${b.runs} \\
   --snapshots-dir target/bench-snapshots \\
   --wow-out target/bench-results/equal-wow-1m \\
   --ext-out target/bench-results/equal-extended-1m \\
   --limit 500
 
-# 5. Equal-rate ${sweep.holdSecs} s burst visibility sweep (${firstSweepRate} to ${lastSweepRate} spans/s, no visibility timeout)
+# 5. Equal-rate ${sweep.holdSecs} s burst visibility sweep (${firstSweepRate} to ${lastSweepRate} spans/s; LangWatch capped at --timeout-secs 1800)
 uv --project tools/bench/platform/driver run python tools/bench/platform/driver/run_visibility_sweep.py \\
   --tools ${toolIdsSpace} \\
   --hold-secs ${sweep.holdSecs} \\

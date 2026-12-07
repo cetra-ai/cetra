@@ -223,42 +223,50 @@
         "cetra": {
           "value": 94.2,
           "min": 83.6,
-          "max": 98.4
+          "max": 98.4,
+          "context": "at 40.3k/s"
         },
         "langfuse": {
           "value": 1120.6,
           "min": 1044.3,
-          "max": 1186.4
+          "max": 1186.4,
+          "context": "at 1,000/s"
         },
         "laminar": {
           "value": 1179.5,
           "min": 949.9,
-          "max": 1919.7
+          "max": 1919.7,
+          "context": "at 500/s"
         },
         "phoenix": {
           "value": 603.4,
           "min": 385.5,
-          "max": 8568.0
+          "max": 8568.0,
+          "context": "at 150/s"
         },
         "mlflow": {
           "value": 80.9,
           "min": 64.5,
-          "max": 80.9
+          "max": 80.9,
+          "context": "at 1,250/s"
         },
         "opik": {
           "value": 616.8,
           "min": 571.0,
-          "max": 619.5
+          "max": 619.5,
+          "context": "at 100/s"
         },
         "helicone": {
           "value": 29.1,
           "min": 28.9,
-          "max": 31.7
+          "max": 31.7,
+          "context": "at 9.9/s"
         },
         "langwatch": {
           "value": 2527.0,
           "min": 2226.4,
-          "max": 3114.2
+          "max": 3114.2,
+          "context": "at 10.1/s"
         }
       }
     },
@@ -702,7 +710,8 @@
         "mlflow": {
           "value": 1.17,
           "min": 1.17,
-          "max": 1.18
+          "max": 1.18,
+          "note": "4 search errors per run"
         },
         "opik": {
           "value": 2.14,

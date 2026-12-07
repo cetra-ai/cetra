@@ -246,29 +246,42 @@ export function ahead(result, id) {
  * @returns {CardModel}
  */
 export function computeCardModel(result, productsById, visibleIds) {
-  /** @type {{ id: string, product: ProductMeta, v: MetricValue }[]} */
+  /** @type {{ id: string, product: ProductMeta, v: MetricValue | undefined }[]} */
   const entries = [];
   for (const id of visibleIds) {
     const product = productsById[id];
-    const v = result.values[id];
-    if (product && v) entries.push({ id, product, v });
+    if (product) entries.push({ id, product, v: result.values[id] });
   }
 
-  const numericValues = entries.flatMap(({ v }) => (v.value !== undefined ? [v.value] : []));
+  const numericValues = entries.flatMap(({ v }) => (v?.value !== undefined ? [v.value] : []));
   const max = numericValues.length > 0 ? Math.max(...numericValues) : 1;
 
-  const rows = entries.map(({ id, product, v }) => ({
-    id,
-    name: product.name,
-    ours: id === "cetra",
-    isTimeout: v.timeoutSecs !== undefined || v.value === undefined,
-    width: v.value === undefined ? 100 : barPercent(v.value, max),
-    valueText: formatEntry(v, result.unit),
-    sub: [v.context, v.note].filter(Boolean).join(" · "),
-  }));
+  const rows = entries.map(({ id, product, v }) => {
+    if (!v) {
+      return {
+        id,
+        name: product.name,
+        ours: id === "cetra",
+        isTimeout: false,
+        width: 0,
+        valueText: "Not measured",
+        sub: "",
+      };
+    }
+    return {
+      id,
+      name: product.name,
+      ours: id === "cetra",
+      isTimeout: v.timeoutSecs !== undefined || v.value === undefined,
+      width: v.value === undefined ? 100 : barPercent(v.value, max),
+      valueText: formatEntry(v, result.unit),
+      sub: [v.context, v.note].filter(Boolean).join(" · "),
+    };
+  });
 
   const own = result.values.cetra;
-  const rivalIds = entries.filter(({ id }) => id !== "cetra").map(({ id }) => id);
+  const rivalEntries = entries.filter(({ id }) => id !== "cetra");
+  const measuredRivalIds = rivalEntries.filter(({ v }) => v !== undefined).map(({ id }) => id);
   const best = lead(result, visibleIds);
 
   /** @type {string | null} */
@@ -292,11 +305,14 @@ export function computeCardModel(result, productsById, visibleIds) {
       }
     }
   } else if (
-    rivalIds.length > 0 &&
-    rivalIds.every((id) => result.values[id]?.timeoutSecs !== undefined)
+    measuredRivalIds.length > 0 &&
+    measuredRivalIds.every((id) => result.values[id]?.timeoutSecs !== undefined)
   ) {
     pillTone = "timeout";
     pillText = "timed out";
+  } else if (measuredRivalIds.length === 0 && rivalEntries.length > 0) {
+    pillTone = "neutral";
+    pillText = "not measured";
   }
 
   return { rows, pillText, pillTone, leadText };
@@ -330,23 +346,31 @@ export function computeCardModel(result, productsById, visibleIds) {
 export function computeFootprintPanelModel(result, productsById, visibleIds) {
   const cetra = result.values.cetra;
   const cetraVal = cetra?.value ?? 1;
-  /** @type {{ id: string, product: ProductMeta, v: MetricValue }[]} */
+  /** @type {{ id: string, product: ProductMeta, v: MetricValue | undefined }[]} */
   const visibleEntries = [];
   for (const id of visibleIds) {
     const product = productsById[id];
-    const v = result.values[id];
-    if (product && v) visibleEntries.push({ id, product, v });
+    if (product) visibleEntries.push({ id, product, v: result.values[id] });
   }
 
-  const maxVal = Math.max(
-    1,
-    ...visibleEntries.flatMap(({ v }) => (v.value !== undefined ? [v.value] : [])),
-  );
+  const numeric = visibleEntries.flatMap(({ v }) => (v?.value !== undefined ? [v.value] : []));
+  const maxVal = numeric.length > 0 ? Math.max(...numeric) : 1;
 
   const rows = visibleEntries
     .map(({ id, product, v }) => {
-      const val = v.value ?? 0;
       const ours = id === "cetra";
+      if (!v) {
+        return {
+          id,
+          name: product.name,
+          ours,
+          valueText: "Not measured",
+          ratioText: null,
+          width: 0,
+          missing: true,
+        };
+      }
+      const val = v.value ?? 0;
       const ratio = !ours && val > 0 && cetraVal > 0 ? val / cetraVal : null;
       return {
         id,
@@ -355,11 +379,19 @@ export function computeFootprintPanelModel(result, productsById, visibleIds) {
         valueText: formatEntry(v, result.unit),
         ratioText: ratio !== null && ratio >= 1.1 ? formatRatio(ratio) : null,
         width: v.value === undefined ? 100 : barPercent(val, maxVal),
+        missing: false,
       };
     })
-    .sort((a, z) => (a.ours ? -1 : z.ours ? 1 : a.width - z.width));
+    .sort((a, z) =>
+      a.ours ? -1 : z.ours ? 1 : a.missing !== z.missing ? (a.missing ? 1 : -1) : a.width - z.width,
+    )
+    .map(({ missing: _missing, ...row }) => row);
 
-  const rivals = visibleEntries.filter(({ id }) => id !== "cetra");
+  const allRivals = visibleEntries.filter(({ id }) => id !== "cetra");
+  const rivals = allRivals.filter(
+    /** @returns {e is { id: string, product: ProductMeta, v: MetricValue }} */
+    (e) => e.v !== undefined,
+  );
   const comparableRivals = rivals.filter(
     ({ v }) => cetra && comparable(cetra, v) && (v.value ?? 0) > 0 && cetraVal > 0,
   );
@@ -367,7 +399,10 @@ export function computeFootprintPanelModel(result, productsById, visibleIds) {
   /** @type {string | null} */
   let badgeText = null;
   let badgeNeutral = false;
-  if (rivals.length === 1) {
+  if (rivals.length === 0 && allRivals.length > 0) {
+    badgeText = "not measured";
+    badgeNeutral = true;
+  } else if (rivals.length === 1) {
     const rival = rivals[0];
     if (comparableRivals.length === 1) {
       const rivalVal = /** @type {number} */ (rival.v.value);
@@ -438,20 +473,32 @@ export function computeFootprintPanelModel(result, productsById, visibleIds) {
  * @returns {SearchCardModel}
  */
 export function computeSearchCardModel(result, productsById, visibleIds) {
-  /** @type {{ id: string, product: ProductMeta, v: MetricValue }[]} */
+  /** @type {{ id: string, product: ProductMeta, v: MetricValue | undefined }[]} */
   const entries = [];
   for (const id of visibleIds) {
     const product = productsById[id];
-    const v = result.values[id];
-    if (product && v) entries.push({ id, product, v });
+    if (product) entries.push({ id, product, v: result.values[id] });
   }
 
   const cetraHits = result.values.cetra?.hits;
-  const numeric = entries.flatMap(({ v }) => (v.value !== undefined ? [v.value] : []));
-  const max = Math.max(1, ...numeric);
+  const numeric = entries.flatMap(({ v }) => (v?.value !== undefined ? [v.value] : []));
+  const max = numeric.length > 0 ? Math.max(...numeric) : 1;
 
   const rows = entries.map(({ id, product, v }) => {
     const ours = id === "cetra";
+    if (!v) {
+      return {
+        id,
+        name: product.name,
+        ours,
+        isTimeout: false,
+        missedHits: false,
+        hasNeutralNote: false,
+        tip: null,
+        displayValue: "Not measured",
+        width: 0,
+      };
+    }
     const isTimeout = v.timeoutSecs !== undefined;
     const missedHits =
       !ours &&
@@ -487,14 +534,21 @@ export function computeSearchCardModel(result, productsById, visibleIds) {
     };
   });
 
-  const visibleRivals = entries.filter(({ id }) => id !== "cetra");
+  const allRivals = entries.filter(({ id }) => id !== "cetra");
+  const visibleRivals = allRivals.filter(
+    /** @returns {e is { id: string, product: ProductMeta, v: MetricValue }} */
+    (e) => e.v !== undefined,
+  );
   const best = lead(result, visibleIds);
 
   /** @type {string | null} */
   let badgeText = null;
   let badgeNeutral = false;
 
-  if (best && best.ratio >= MIN_HEADLINE_LEAD) {
+  if (visibleRivals.length === 0 && allRivals.length > 0) {
+    badgeText = "not measured";
+    badgeNeutral = true;
+  } else if (best && best.ratio >= MIN_HEADLINE_LEAD) {
     badgeText = `${formatRatio(best.ratio)} faster`;
   } else {
     const aheadMatch =
@@ -598,14 +652,26 @@ export function buildSweepFootnote(sweep, visibleProducts) {
     const pts = sweep.series[p.id] ?? [];
     const measured = pts.filter((pt) => !pt.rejected && pt.ms !== undefined);
     const firstRej = pts.find((pt) => pt.rejected);
+    const firstErr = measured.find((pt) => pt.errors > 0);
     if (measured.length === 0 && firstRej) {
       rivalParts.push(
-        `${p.name} rejects spans at every tested rate (${formatRateLabel(firstRej.rate)}+)`,
+        firstRej.errors === 0
+          ? `${p.name} exceeds the 30m drain cap at every tested rate (${formatRateLabel(firstRej.rate)}+)`
+          : `${p.name} rejects spans at every tested rate (${formatRateLabel(firstRej.rate)}+)`,
       );
     } else if (measured.length > 0) {
       const peakMs = measured.reduce((best, pt) => ((pt.ms ?? 0) > (best.ms ?? 0) ? pt : best));
       const peakAch = measured.reduce((best, pt) => (pt.achieved > best.achieved ? pt : best));
-      if (firstRej) {
+      if (firstRej && firstRej.errors === 0) {
+        rivalParts.push(
+          `${p.name} reaches ${formatSweepDuration(/** @type {number} */ (peakMs.ms))} before exceeding the 30m drain cap at ${formatRateLabel(firstRej.rate)}`,
+        );
+      } else if (firstRej && firstErr) {
+        const peakErr = measured.reduce((best, pt) => (pt.errors > best.errors ? pt : best));
+        rivalParts.push(
+          `${p.name} drops spans from ${formatRateLabel(firstErr.rate)} (up to ${formatCompactCount(peakErr.errors)} errors) and rejects probes at ${formatRateLabel(firstRej.rate)}`,
+        );
+      } else if (firstRej) {
         rivalParts.push(
           `${p.name} reaches ${formatSweepDuration(/** @type {number} */ (peakMs.ms))} before rejecting spans at ${formatRateLabel(firstRej.rate)}`,
         );

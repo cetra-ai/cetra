@@ -262,3 +262,89 @@ test("computeSearchCardModel follows exact badge precedence and neutral trace-no
   assert.equal(mlf.rows[1].hasNeutralNote, true);
   assert.equal(mlf.rows[1].tip, "trace-level hits");
 });
+
+test("buildSweepFootnote distinguishes 0-error drain timeout and mid-sweep span drops", () => {
+  const sweep = {
+    holdSecs: 120,
+    rates: [100, 200, 500, 20000],
+    series: {
+      cetra: [
+        { rate: 100, achieved: 100, ms: 16.8, errors: 0 },
+        { rate: 200, achieved: 200, ms: 12.5, errors: 0 },
+        { rate: 500, achieved: 500, ms: 12.2, errors: 0 },
+        { rate: 20000, achieved: 19970, ms: 24.0, errors: 0 },
+      ],
+      langwatch: [
+        { rate: 100, achieved: 101, ms: 305987.8, errors: 0 },
+        { rate: 200, achieved: 200, ms: 722148.7, errors: 0 },
+        { rate: 500, achieved: 500, rejected: true, errors: 0 },
+        { rate: 20000, achieved: 1107, rejected: true, errors: 0 },
+      ],
+      helicone: [
+        { rate: 100, achieved: 2.1, ms: 7054.8, errors: 3674 },
+        { rate: 200, achieved: 1.5, ms: 4022.9, errors: 3682 },
+        { rate: 500, achieved: 2.5, ms: 1511.2, errors: 3622 },
+        { rate: 20000, achieved: 0, rejected: true, errors: 60456 },
+      ],
+    },
+  };
+  const lwNote = buildSweepFootnote(sweep, [
+    PRODUCTS.cetra,
+    { id: "langwatch", name: "LangWatch" },
+  ]);
+  assert.match(lwNote, /LangWatch reaches 12m 02s before exceeding the 30m drain cap at 500\/s/);
+
+  const hcNote = buildSweepFootnote(sweep, [PRODUCTS.cetra, { id: "helicone", name: "Helicone" }]);
+  assert.match(
+    hcNote,
+    /Helicone drops spans from 100\/s \(up to 3\.7k errors\) and rejects probes at 20k\/s/,
+  );
+});
+
+test("missing rivals render Not measured rows and sub-1 restore scales to 100%", () => {
+  const prods = {
+    ...PRODUCTS,
+    langwatch: { id: "langwatch", name: "LangWatch", color: "#fde047" },
+  };
+  const restore = {
+    id: "restore",
+    unit: /** @type {const} */ ("s"),
+    better: /** @type {const} */ ("lower"),
+    values: {
+      cetra: { value: 0.48 },
+      langfuse: { value: 47.27 },
+    },
+  };
+
+  const card = computeCardModel(restore, prods, ["cetra", "langwatch"]);
+  assert.equal(card.rows.length, 2);
+  assert.equal(card.rows[0].width, 100);
+  assert.equal(card.rows[1].valueText, "Not measured");
+  assert.equal(card.rows[1].width, 0);
+  assert.equal(card.pillTone, "neutral");
+  assert.equal(card.pillText, "not measured");
+
+  const fp = computeFootprintPanelModel(restore, prods, ["cetra", "langwatch"]);
+  assert.equal(fp.rows.length, 2);
+  assert.equal(fp.rows[0].id, "cetra");
+  assert.equal(fp.rows[0].width, 100);
+  assert.equal(fp.rows[1].id, "langwatch");
+  assert.equal(fp.rows[1].valueText, "Not measured");
+  assert.equal(fp.rows[1].width, 0);
+  assert.equal(fp.badgeText, "not measured");
+  assert.equal(fp.badgeNeutral, true);
+
+  const search = {
+    id: "search-phrase",
+    unit: /** @type {const} */ ("ms"),
+    better: /** @type {const} */ ("lower"),
+    values: { cetra: { value: 13.5, hits: 500 } },
+  };
+  const sc = computeSearchCardModel(search, prods, ["cetra", "langwatch"]);
+  assert.equal(sc.rows.length, 2);
+  assert.equal(sc.rows[0].width, 100);
+  assert.equal(sc.rows[1].displayValue, "Not measured");
+  assert.equal(sc.rows[1].width, 0);
+  assert.equal(sc.badgeText, "not measured");
+  assert.equal(sc.badgeNeutral, true);
+});

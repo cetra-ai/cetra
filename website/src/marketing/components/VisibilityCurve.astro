@@ -116,7 +116,9 @@ const defaultCards = visibleProducts.map((product) => {
   const color = productColor(product);
   const ours = product.id === "cetra";
   const valueText = pt?.rejected
-    ? "Rejected"
+    ? pt.errors === 0
+      ? "Timed out (> 30m)"
+      : "Rejected"
     : pt?.ms !== undefined
       ? formatSweepDuration(pt.ms)
       : "—";
@@ -159,7 +161,7 @@ const payloadJson = JSON.stringify({
       <p class="eyebrow">Equal-rate {sweep.holdSecs}-second burst sweep</p>
       <h3 class="sweep-title">{sweepTitle}</h3>
       <p class="muted sweep-lede">
-        Identical {sweep.holdSecs}-second burst sent to every product with no visibility timeout ({sweep.runs} {sweep.runs === 1 ? "run" : "runs"} per rate, clean reset between points).
+        Identical {sweep.holdSecs}-second burst sent to every product ({sweep.runs} {sweep.runs === 1 ? "run" : "runs"} per rate, clean reset between points; 30-minute drain cap where noted).
         Move your cursor across the chart to inspect exact lag, achieved throughput, and errors at each rate.
       </p>
     </div>
@@ -183,7 +185,7 @@ const payloadJson = JSON.stringify({
     }
     <span class="legend-item legend-item--muted">
       <span class="legend-x" aria-hidden="true">×</span>
-      <span>Endpoint rejected spans</span>
+      <span>Rejected or &gt; 30m timeout</span>
     </span>
     <span class="legend-item legend-item--muted legend-better">
       <span aria-hidden="true">↓</span>
@@ -719,7 +721,9 @@ const payloadJson = JSON.stringify({
           .map((prod) => {
             const pt = (data.series[prod.id] ?? []).find((p) => p.rate === rate);
             const valText = pt?.rejected
-              ? "Rejected"
+              ? pt.errors === 0
+                ? "Timed out (> 30m)"
+                : "Rejected"
               : pt?.ms !== undefined
                 ? formatSweepDuration(pt.ms)
                 : "—";
@@ -753,7 +757,7 @@ const payloadJson = JSON.stringify({
       legendHost.innerHTML = `${seriesItems}
         <span class="legend-item legend-item--muted">
           <span class="legend-x" aria-hidden="true">×</span>
-          <span>Endpoint rejected spans</span>
+          <span>Rejected or &gt; 30m timeout</span>
         </span>
         <span class="legend-item legend-item--muted legend-better">
           <span aria-hidden="true">↓</span>
