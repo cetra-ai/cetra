@@ -4,7 +4,7 @@
   "machine": "Intel Core i7-8700 (6 cores, 12 threads), 94 GiB RAM, virtio SSD, Linux x86_64 VM; one product at a time",
   "dataset": "OpenAssistant oasst2 (Apache-2.0) as span text, seed 42, about 7.4 KiB per span, sent over OTLP/HTTP protobuf",
   "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",
-  "featuredProducts": ["cetra", "langfuse", "opik", "phoenix"],
+  "featuredProducts": ["cetra", "langfuse", "laminar", "phoenix"],
   "products": [
     {
       "id": "cetra",

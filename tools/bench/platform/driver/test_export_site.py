@@ -614,7 +614,7 @@ class ExportSiteTest(unittest.TestCase):
             self.assertEqual(product_ids, ["cetra", "langfuse", "opik", "phoenix", "laminar"])
             opik_prod = next(p for p in data["products"] if p["id"] == "opik")
             self.assertEqual(opik_prod["color"], "#38bdf8")
-            self.assertEqual(data["featuredProducts"], ["cetra", "langfuse", "opik", "phoenix"])
+            self.assertEqual(data["featuredProducts"], ["cetra", "langfuse", "laminar", "phoenix"])
             self.assertEqual(
                 data["reproduce"],
                 "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",

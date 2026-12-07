@@ -1,6 +1,6 @@
 {
   "reproduce": "https://github.com/cetra-ai/cetra/tree/main/tools/bench/platform",
-  "featuredProducts": ["cetra", "langfuse", "opik", "phoenix"],
+  "featuredProducts": ["cetra", "langfuse", "laminar", "phoenix"],
   "products": [
     { "id": "cetra", "name": "cetra", "defaultVersion": "main (release build)", "setup": "1 process, no containers", "color": "#2dd4bf" },
     { "id": "langfuse", "name": "Langfuse", "defaultVersion": "4.86", "setup": "7 containers: web, worker, AI gateway, ClickHouse, Postgres, Redis, MinIO", "color": "#f59e0b" },
