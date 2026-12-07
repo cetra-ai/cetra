@@ -7,6 +7,10 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+### Fixed
+
+- The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.
+
 ## [0.1.0-rc.5] - 2026-12-07
 
 ### Upgrade notes

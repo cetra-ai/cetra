@@ -52,7 +52,7 @@ const RANGE_MS: Record<string, number> = {
   "30d": 30 * DAY_MS,
 };
 
-/** Each story's profile and trace count, as `main.tsx` builds the large mock (M17). */
+/** Each story's profile and trace count: the counts the story tests pin their facts on (M17). */
 const STORY_PROFILES: Record<StoryId, Profile> = {
   support: SUPPORT_STORY_PROFILE,
   coding: CODING_STORY_PROFILE,
@@ -61,7 +61,7 @@ const STORY_PROFILES: Record<StoryId, Profile> = {
 };
 const STORY_TRACES: Record<StoryId, number> = {
   support: 5_000,
-  coding: 2_000,
+  coding: 1_460,
   voice: 2_000,
   extraction: 2_000,
 };

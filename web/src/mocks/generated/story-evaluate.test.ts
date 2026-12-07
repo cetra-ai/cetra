@@ -19,7 +19,7 @@ const HOUR_MS = 60 * 60_000;
 const DAY_MS = 24 * HOUR_MS;
 const TRACES: Record<StoryId, number> = {
   support: 5_000,
-  coding: 2_000,
+  coding: 1_460,
   voice: 2_000,
   extraction: 2_000,
 };

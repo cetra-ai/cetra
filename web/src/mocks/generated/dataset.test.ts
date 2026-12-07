@@ -764,9 +764,10 @@ function digestOf(dataset: Dataset): string {
  * The digest of the support output before M16 (P1): the profile with every showcase keeps it (the default now
  * holds the support hero only). Retaken when the coding showcase gained its fixture `read_file` and the
  * costly "write patch" call, which it includes, again when generated support traces were named after
- * their topic's agent, and again when `SUPPORT_PROFILE` gained `metadata.feature` for Cost by feature.
+ * their topic's agent, again when `SUPPORT_PROFILE` gained `metadata.feature` for Cost by feature, and again
+ * when sessions became runs of traces adjacent in time.
  */
-const SUPPORT_DIGEST = "74589ed8f900ed1a42f02894c256445cf8f207bb400568cb0788b132ab600984";
+const SUPPORT_DIGEST = "b2e7932dc7708957eab54b3cc2e470f1f5bf39b6fc7f50cfc8b5ddbe395c4c56";
 
 it("keeps the support output byte-identical", () => {
   const explicit = createDataset({
@@ -1386,3 +1387,22 @@ it("a mark's name renames the trace and the root span of its detail, and nothing
     plain.traceDetail(plain.traces[4]?.trace_id ?? "")?.spans[0]?.span.name,
   );
 });
+
+it.each([
+  ["support", SUPPORT_PROFILE],
+  ["coding", CODING_PROFILE],
+] as const)(
+  "starts the %s sessions across the whole window, in runs of 2 to 8 turns",
+  (_, profile) => {
+    const dataset = createDataset({ seed: 1, now: NOW, traces: 2000, profile });
+    const sessions = dataset.sessions(true, true);
+    const ages = sessions.map((session) => NOW - Date.parse(session.start_time));
+    const day = 24 * 60 * 60 * 1000;
+    expect(ages.filter((age) => age < day).length).toBeGreaterThanOrEqual(10);
+    expect(ages.filter((age) => age > 7 * day).length).toBeGreaterThanOrEqual(10);
+    for (const session of sessions) {
+      expect(session.trace_count).toBeGreaterThanOrEqual(1);
+      expect(session.trace_count).toBeLessThanOrEqual(8);
+    }
+  },
+);

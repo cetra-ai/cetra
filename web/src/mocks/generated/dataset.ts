@@ -909,8 +909,11 @@ export type Dataset = {
 };
 
 export type Sessions =
-  /** A share of the traces joins a random session of the pool, as support does today. */
-  | { kind: "pool"; share: number; pool: number; prefix: string }
+  /**
+   * A `share` of the runs of `min` to `max` traces adjacent in time becomes a session (`runsOf`), so sessions
+   * start across the whole window, as the traces do.
+   */
+  | { kind: "runs"; share: number; min: number; max: number; prefix: string }
   /** Every generated trace belongs to a call: runs of `min` to `max` consecutive generated traces. */
   | { kind: "calls"; min: number; max: number; prefix: string }
   | { kind: "none" };
@@ -1061,6 +1064,53 @@ function callsOf(seed: number, traces: number, profile: Profile): Map<number, Ca
   return calls;
 }
 
+/** Salt of the run sizes and shares of a `runs` profile. */
+const RUN_SALT = 0x3c6ef372;
+
+/**
+ * The sessions of a profile with `sessions.kind === "runs"`, by trace index: the generated traces in start-time
+ * order (ties by index; showcase indices are skipped) are cut into runs of `min` to `max`, and a `share` of the
+ * runs becomes a session, numbered in time order. A run's traces are already close in time, so its turns move
+ * little when `spreadSessionTurns` spaces them, and sessions start across the whole window. A number whose id a
+ * showcase's hand-written session uses is skipped.
+ */
+function runsOf(
+  bases: readonly Schema<"TraceSummary">[],
+  seed: number,
+  profile: Profile,
+): Map<number, string> {
+  const runs = new Map<number, string>();
+  if (profile.sessions.kind !== "runs") {
+    return runs;
+  }
+  const { share, min, max, prefix } = profile.sessions;
+  const showcases = new Set(profile.showcases.map((showcase) => showcase.index));
+  const reserved = new Set(profile.showcases.flatMap((showcase) => showcase.session ?? []));
+  const starts = bases.map((trace) => Date.parse(trace.start_time));
+  const indices = bases
+    .map((_, index) => index)
+    .filter((index) => !showcases.has(index))
+    .sort((left, right) => (starts[left] ?? 0) - (starts[right] ?? 0) || left - right);
+  let position = 0;
+  let number = 0;
+  for (let run = 0; position < indices.length; run += 1) {
+    const random = mulberry32(mix(seed ^ RUN_SALT, run));
+    const size = min + Math.floor(random() * (max - min + 1));
+    if (random() < share) {
+      while (reserved.has(`${prefix}${String(number).padStart(4, "0")}`)) {
+        number += 1;
+      }
+      const session = `${prefix}${String(number).padStart(4, "0")}`;
+      number += 1;
+      for (const index of indices.slice(position, position + size)) {
+        runs.set(index, session);
+      }
+    }
+    position += size;
+  }
+  return runs;
+}
+
 export type ShowcaseTraceBundle = {
   detail: Schema<"TraceDetail">;
   spanDetail(spanId: string): Schema<"SpanDetail"> | undefined;
@@ -1127,6 +1177,13 @@ export function createDataset(options: {
   const bases: Schema<"TraceSummary">[] = [];
   for (let index = 0; index < options.traces; index += 1) {
     bases.push(traceSummary(options.seed, index, options.now, profile, calls.get(index)));
+  }
+  const runs = runsOf(bases, options.seed, profile);
+  for (const [index, session] of runs) {
+    const base = bases[index];
+    if (base) {
+      bases[index] = { ...base, session_id: session };
+    }
   }
   // A session's turns are spread out in time first: the session's turns depend on each other.
   const timed = spreadSessionTurns(bases, options.seed, options.now, profile);
@@ -1450,9 +1507,13 @@ function traceSummary(
   const model = profile.models[Math.floor(rng() * profile.models.length)] ?? profile.models[0];
   const inputTokens = profile.tokens.inMin + Math.floor(rng() * profile.tokens.inSpan);
   const outputTokens = profile.tokens.outMin + Math.floor(rng() * profile.tokens.outSpan);
-  // Each roll is drawn for every profile, so the draws after it keep their place.
+  const session = call?.session;
+  // Each roll is drawn for every profile, so the draws after it keep their place. A run profile also draws
+  // where the session pool drew a session's number, so the stories keep the traces they were tuned on.
   const sessionRoll = rng();
-  const session = sessionOf(profile.sessions, sessionRoll, rng, call);
+  if (profile.sessions.kind === "runs" && sessionRoll < profile.sessions.share) {
+    rng();
+  }
   const userRoll = rng();
   const user = userOf(profile.users, userRoll, rng, call);
   const tags = pickTags(rng, profile);
@@ -2178,7 +2239,7 @@ export const SUPPORT_PROFILE: Profile = {
   },
   tokens: { inMin: 100, inSpan: 1_900, outMin: 20, outSpan: 400 },
   price: { input: 3, output: 15 },
-  sessions: { kind: "pool", share: 0.5, pool: 120, prefix: "sess-" },
+  sessions: { kind: "runs", share: 0.5, min: 2, max: 8, prefix: "sess-" },
   turnGap: { min: TURN_GAP_MIN_MS, max: TURN_GAP_MAX_MS },
   users: { kind: "pool", share: 0.6, pool: 40, prefix: "user-", label: "User" },
   bigFirstTrace: true,
@@ -2957,25 +3018,6 @@ function pickTags(rng: () => number, profile: Profile): string[] {
     }
   }
   return [...tags].sort();
-}
-
-/** A trace's session under its profile: a pool share, the call's session, or none. */
-function sessionOf(
-  sessions: Sessions,
-  roll: number,
-  rng: () => number,
-  call: CallIds | undefined,
-): string | undefined {
-  switch (sessions.kind) {
-    case "pool":
-      return roll < sessions.share
-        ? `${sessions.prefix}${String(Math.floor(rng() * sessions.pool)).padStart(4, "0")}`
-        : undefined;
-    case "calls":
-      return call?.session;
-    case "none":
-      return undefined;
-  }
 }
 
 /** A trace's user under its profile: a pool share, the call's user, or none. */
