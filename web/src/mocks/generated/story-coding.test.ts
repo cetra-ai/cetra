@@ -9,7 +9,11 @@ import {
 const NOW = Date.parse("2026-11-19T12:00:00Z");
 const LATER = Date.parse("2026-12-03T09:30:00Z");
 const SEED = 1;
-const TRACES = 2000;
+/**
+ * The runs the coding facts are pinned on. The hours since the step are solved to a fixed cost, so the story
+ * holds only while the hours' unmarked runs cost well under it.
+ */
+const TRACES = 1460;
 
 function build(now: number): Dataset {
   return createDataset({ seed: SEED, now, traces: TRACES, profile: CODING_STORY_PROFILE });
@@ -44,11 +48,11 @@ it("pins the share of the runs that retry since the step at 18%", () => {
 });
 
 it("pins the share of the cost of the retried runs since the step at about 70%", () => {
-  expect(facts.retryCostShare).toBeCloseTo(0.6974, 3);
+  expect(facts.retryCostShare).toBeCloseTo(0.7023, 3);
 });
 
-it("pins the cost per run since the step at 2.71 times the cost per run before it", () => {
-  expect(facts.costPerRunRatio).toBeCloseTo(2.7125, 3);
+it("pins the cost per run since the step at 2.72 times the cost per run before it", () => {
+  expect(facts.costPerRunRatio).toBeCloseTo(2.7221, 3);
 });
 
 it("keeps every whole hour since the step between 40.5 and 49.5 USD", () => {
@@ -88,8 +92,8 @@ it("has no context-window error before Monday", () => {
 
 it("pins the tests_pass rate before the step and since it, the second lower", () => {
   // Context-window runs since Monday fail tests_pass too (M1), so the rate before the step is lower as well.
-  expect(facts.testsPassRateBefore).toBeCloseTo(0.7983, 3);
-  expect(facts.testsPassRateSince).toBeCloseTo(0.5787, 3);
+  expect(facts.testsPassRateBefore).toBeCloseTo(0.7496, 3);
+  expect(facts.testsPassRateSince).toBeCloseTo(0.5738, 3);
   expect(facts.testsPassRateSince).toBeLessThan(facts.testsPassRateBefore);
 });
 

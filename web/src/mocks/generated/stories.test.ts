@@ -77,10 +77,10 @@ const STORY_OBJECT_IDS = new Set(
   [...STORY_ISSUES, ...STORY_RULES, ...STORY_QUEUES].map((object) => object.id),
 );
 
-/** Each story's traces: the support project has 5,000, the others 2,000 (`main.tsx`). */
+/** Each story's traces in the story tests: support 5,000, coding 1,460 (`story-coding.test.ts`), the others 2,000. */
 const TRACES: Record<StoryId, number> = {
   support: 5_000,
-  coding: 2_000,
+  coding: 1_460,
   voice: 2_000,
   extraction: 2_000,
 };

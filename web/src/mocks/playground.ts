@@ -31,10 +31,10 @@ const INVOICE_TRACE_ID = "a0000000000000000000000000000006";
 
 /**
  * The traces of the new prompt versions (P7), pinned by the test from the story datasets: the first coding run
- * tagged `context-window` (index 37), the voice turn that reads the booking back (`voiceAudioTurn`, index 110,
+ * tagged `context-window` (index 29), the voice turn that reads the booking back (`voiceAudioTurn`, index 110,
  * P2's rule) and the first Nordic Freight run tagged `re-extracted` (index 40).
  */
-const PATCH_SPLIT_TRACE_ID = "a0000000000000000000000000000025";
+const PATCH_SPLIT_TRACE_ID = "a000000000000000000000000000001d";
 const INVOICE_COMMA_TRACE_ID = "a0000000000000000000000000000028";
 /** The third turn of `sess-0142` (support index 9), the schedule question: both support answers open it. */
 const SUPPORT_SCHEDULE_TRACE_ID = "a0000000000000000000000000000009";

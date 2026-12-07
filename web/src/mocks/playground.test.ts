@@ -242,15 +242,15 @@ it("keeps the older versions' answers, and answers extract-invoice v6 the same f
 });
 
 it("opens the trace of each new version: the first context-window run, the booking turn, the first Nordic Freight re-extraction", async () => {
-  const coding = createDataset({ seed: 1, now: NOW, traces: 2000, profile: CODING_STORY_PROFILE });
+  const coding = createDataset({ seed: 1, now: NOW, traces: 1460, profile: CODING_STORY_PROFILE });
   const codingIndex = coding.traces.findIndex(
     (trace, index) =>
       isEligibleTrace(CODING_STORY_PROFILE, trace, index) && trace.tags.includes("context-window"),
   );
-  expect(codingIndex).toBe(37);
+  expect(codingIndex).toBe(29);
   const patch = await run({ source: { prompt: { name: "write-patch", version: 4 } } });
   expect(patch[0]?.data.trace_id).toBe(coding.traces[codingIndex]?.trace_id);
-  expect(patch[0]?.data.trace_id).toBe("a0000000000000000000000000000025");
+  expect(patch[0]?.data.trace_id).toBe("a000000000000000000000000000001d");
 
   const voice = createDataset({ seed: 1, now: NOW, traces: 2000, profile: VOICE_STORY_PROFILE });
   const bookingIndex = voiceAudioTurn(voice);
