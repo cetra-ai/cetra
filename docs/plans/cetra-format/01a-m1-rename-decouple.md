@@ -36,7 +36,7 @@ Milestone 1a renames Cetra's native columnar format from `cetra-statam` (`.stata
 - Single-file embedded `.ctpk` packs + temp-file staging (`tempfile`) + optional explicit external pack-path table (`FLAG_HAS_PACK_PATHS`) → **Milestone 1b** (planned directly against the post-M1a decoupled `crates/format` codebase).
 - Native Arrow physical types (`Int8/16/32`, `UInt8/16/32/64`, `Float16/32`, `Decimal256`, `Date64`, `Time32/64`, `Timestamp(unit, tz)`, `Duration`, `FixedSizeBinary(N)`, `FixedSizeList`, general `Map(K, V)`) + optional Arrow logical schema metadata (`FLAG_HAS_ARROW_SCHEMA`) → **Milestone 1b**.
 - `Struct` and recursive `List<Struct<...>>` shredding + `CR01` nested paths + `Events`/`Links` migration off legacy tags `14`/`15` → **Milestone 1b**.
-- External `docs/research/statam/bench/` (`strata-src`) update and `big-server-vm` 120 s sustained ingest A/B gate → **end of Milestone 1b**.
+- External `docs/research/statam/bench/` (`strata-src`) update and `bench-vm` 120 s sustained ingest A/B gate → **end of Milestone 1b**.
 - Public Arrow `RecordBatch` API, Sans-I/O async/WASM drivers, and wire `v1` freeze → **Milestone 2**.
 - Standalone CLI, lightweight `cetra format`, Python, DuckDB, DataFusion, WASM, and `cetra.sh/format` → **Milestones 3–8**.
 

@@ -5,7 +5,7 @@ Plan for Haiku implementers, one phase at a time. Read the whole of your phase b
 ## Conventions (every phase)
 
 - **Never guess.** If something in your phase is unclear, contradicts the code, or a step fails in a way the phase does not explain, STOP. Make no further edits. Your final message must start with `QUESTION:` followed by the question and what you found. You will be resumed with an answer.
-- Work directly in `/home/sebastien/travaux/llm-observer` on `main`. Do not create branches or worktrees. Do not commit, stash, reset or switch branches.
+- Work directly in `<repo>` on `main`. Do not create branches or worktrees. Do not commit, stash, reset or switch branches.
 - Edit only the files your phase lists. Another phase may run at the same time on other files.
 - Before any `pnpm`, `npx` or `just` command: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`.
 - Web checks, run from `web/`: `npx tsc --noEmit`, `npx biome check <paths>`, `npx vitest run <paths>`. `rtk` wraps vitest and prints little; read the result with

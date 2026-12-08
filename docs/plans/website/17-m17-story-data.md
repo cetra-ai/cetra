@@ -10,7 +10,7 @@ The story pictures of M18 show numbers: "62% of the downvoted answers", "18% of 
 - `web/src/mocks/generated/dataset.ts`: `Showcase` (60-107), `showcaseAt` (611), `Profile` (666-708), `callsOf` (~720), `createDataset` (749-800), `traceSummary` (~880), `showcaseSummary` (967), `buildDetail` (1028), `showcaseDetail` (1051), `layoutSpans` (1125), `treeSpan` (1204), `SpanContext` (1267), `SUPPORT_TURNS` (1281), `SUPPORT_PROFILE` (1534), `spanFromSummary` (1710), `scoresFor` (2344), `scoreUuid`, `percentile`, `visibleTraces`.
 - `web/src/mocks/generated/profiles.ts` (the three M16 profiles) and `profiles.test.ts` (helpers).
 - `web/src/main.tsx` (the large-mock block), `web/src/mocks/projects.ts` (`STORY_PROJECTS`).
-- The survey `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/m17-code-facts.md` § 0.1, 0.2 and 7.
+- The survey `<session-notes>/m17-code-facts.md` § 0.1, 0.2 and 7.
 
 ## What it is, and what it is not
 

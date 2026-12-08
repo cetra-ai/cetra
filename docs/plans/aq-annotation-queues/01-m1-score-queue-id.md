@@ -9,7 +9,7 @@
 
 The server accepts the field unchecked; M2 adds the check that the queue exists (design § Score column).
 
-**Prerequisites.** The design doc `docs/plans/aq-annotation-queues/00-design.md` (PR #183). Work on branch `claude/aq-impl` in the worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/aq-annotation-queues-f38be7`.
+**Prerequisites.** The design doc `docs/plans/aq-annotation-queues/00-design.md` (PR #183). Work on branch `claude/aq-impl` in the worktree `.claude/worktrees/aq-annotation-queues-f38be7`.
 
 **Read first.**
 - `00-design.md` § Score column (M1) and § Decisions (D-AQ-6).

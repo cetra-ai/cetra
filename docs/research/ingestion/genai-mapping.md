@@ -3,11 +3,11 @@
 Read-only comparison (Nov 2026) of how five competitors map LLM semantic conventions, checked against `docs/spec/02-ingestion.md` (§ Convention detection, Mapping tables, Normalization rules, Media extraction, Cost computation) and `fixtures/otlp/`. No code is copied; this file only describes behaviour and cites `path:line`.
 
 Path prefixes:
-- **LMNR** = `/home/sebastien/github/lmnr/app-server/src/`
-- **LF** = `/home/sebastien/github/langfuse/packages/shared/src/server/otel/OtelIngestionProcessor.ts` (and **LFT** = `.../otel/ObservationTypeMapper.ts`)
-- **PHX** = `/home/sebastien/github/phoenix/src/phoenix/`
-- **OPIK** = `/home/sebastien/github/opik/apps/opik-backend/src/main/java/com/comet/opik/domain/`
-- **LW** = `/home/sebastien/github/langwatch/packages/span-normalisation/src/`
+- **LMNR** = `~/github/lmnr/app-server/src/`
+- **LF** = `~/github/langfuse/packages/shared/src/server/otel/OtelIngestionProcessor.ts` (and **LFT** = `.../otel/ObservationTypeMapper.ts`)
+- **PHX** = `~/github/phoenix/src/phoenix/`
+- **OPIK** = `~/github/opik/apps/opik-backend/src/main/java/com/comet/opik/domain/`
+- **LW** = `~/github/langwatch/packages/span-normalisation/src/`
 
 Semconv references:
 - GenAI conventions moved out of the main semconv repo into `open-telemetry/semantic-conventions-genai`. In semconv v1.41 every `gen_ai.*` attribute is marked "Deprecated: moved".

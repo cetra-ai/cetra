@@ -19,7 +19,7 @@ export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH
 Prefix every cargo or just command with:
 
 ```bash
-CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target
+CARGO_TARGET_DIR=target
 ```
 
 **Read first.**

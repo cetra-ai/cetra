@@ -7,14 +7,14 @@
 
 **Prerequisites.**
 - M1 is committed and green (`just check-rust` passed after its fix phase).
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`.
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`.
 - M5 may run at the same time on other files (§ Phase graph).
 
 **Read first.**
 - `docs/plans/ea-enterprise-admin/README.md` § Event catalog, § Writing, § Privacy.
 - `docs/plans/ea-enterprise-admin/01-m1-audit-recording.md`: shared rules, P-1 (record last before the success `Ok`), and the A1 API.
 - `crates/server/src/audit/mod.rs` and `crates/server/src/audit/catalog/` (the API you extend).
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m2-code-facts.md`: every site, its closure and its success expression. Phases cite its sections (A1–A11, B, C, D, E). Lines may have moved: locate by function name.
+- The facts file `<session-notes>/ea-m2-code-facts.md`: every site, its closure and its success expression. Phases cite its sections (A1–A11, B, C, D, E). Lines may have moved: locate by function name.
 
 ## What it is, and what it is not
 

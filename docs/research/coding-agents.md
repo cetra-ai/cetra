@@ -8,7 +8,7 @@ Research for track CA (D195). It answers four questions before any design:
 
 Sources:
 - Primary docs and the agents' own repositories, read on 2026-11-20. Versions seen: Claude Code 2.1.329, Codex `rust-v0.171.0`, Gemini CLI v0.70.0, opencode v1.19.6, Cline v4.1.26.
-- The competitors' code in `/home/sebastien/github/{langwatch,opik,mlflow,phoenix,langfuse,helicone,lmnr}`.
+- The competitors' code in `~/github/{langwatch,opik,mlflow,phoenix,langfuse,helicone,lmnr}`.
 
 Anything marked *unverified* was not confirmed from a primary source, and must be captured before the design relies on it.
 

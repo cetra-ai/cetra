@@ -1,6 +1,6 @@
 # SDK research: Langfuse Python v5.1 and Laminar Python (lmnr 0.8.8)
 
-Sources: the installed packages under `tools/capture/py/.venv/.../site-packages/{langfuse,lmnr}`. Paths below are relative to each package root. The Langfuse server is at `/home/sebastien/github/langfuse` and Laminar's at `/home/sebastien/github/lmnr`. TypeScript SDK sources are not available locally. TS notes come from langfuse.com docs and are marked **(docs)**. Notes marked **(unverified)** come from memory.
+Sources: the installed packages under `tools/capture/py/.venv/.../site-packages/{langfuse,lmnr}`. Paths below are relative to each package root. The Langfuse server is at `~/github/langfuse` and Laminar's at `~/github/lmnr`. TypeScript SDK sources are not available locally. TS notes come from langfuse.com docs and are marked **(docs)**. Notes marked **(unverified)** come from memory.
 
 ---
 

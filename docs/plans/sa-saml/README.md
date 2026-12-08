@@ -50,7 +50,7 @@ SAML has been out of the MVP since D20. Per-org SSO (track P M5, D-P-25, D-P-51â
 
 ## Competitors
 
-Read in `/home/sebastien/github` on 2026-11-23, for comparison only.
+Read in `~/github` on 2026-11-23, for comparison only.
 
 | Product | SAML | Shape |
 |---|---|---|

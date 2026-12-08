@@ -27,7 +27,7 @@ No phase edits those generated files by hand.
 
 - `AGENTS.md` (§ Rules, § Errors, § Safety, § Privacy, § Tests).
 - Spec 08 § CLI login (line 158), the CSRF rule (line 41), rate limits (line 27) and § Access. Spec 09 § Conventions (errors), § Auth, § CLI. Spec 11 line 12. Spec 12 line 165.
-- The session note `ao-m1-code-facts.md` in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/`. It holds the exact files, lines and helper names this plan refers to: § 0 (traps), § 1 (routes), § 2 (PAT and key creation), § 4 (limits), § 5 (`AppInner`), § 6 (OpenAPI and fixtures), § 9 (test helpers), § 11–12 (web) and § 14 (CLI).
+- The session note `ao-m1-code-facts.md` in `<session-notes>/`. It holds the exact files, lines and helper names this plan refers to: § 0 (traps), § 1 (routes), § 2 (PAT and key creation), § 4 (limits), § 5 (`AppInner`), § 6 (OpenAPI and fixtures), § 9 (test helpers), § 11–12 (web) and § 14 (CLI).
 - `crates/server/src/routes/tokens.rs` and `routes/api_keys.rs`: how a PAT and a key are minted. The new handler mints them the same way.
 - `crates/server/src/ee/org_sso/login.rs` `discover`: a public route with a per-IP limit.
 - `web/src/routes/cli-auth.tsx` and `web/src/routes/setup/workspace.tsx`: the page shape, and how a page creates a project.

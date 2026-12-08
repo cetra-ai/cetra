@@ -401,7 +401,7 @@ Each gain is compared with the best measured variant. "Measured" means this benc
 
 ## Reproducing
 
-[bench/](bench/) is a standalone crate (it has its own `[workspace]`). It depends on `/home/sebastien/github/vortex` by path and on `crates/core` for the span types. Building `vortex-io` needs libclang (`LIBCLANG_PATH`), and rustc 1.99.1 needs `RUST_MIN_STACK=33554432` for the release build.
+[bench/](bench/) is a standalone crate (it has its own `[workspace]`). It depends on `~/github/vortex` by path and on `crates/core` for the span types. Building `vortex-io` needs libclang (`LIBCLANG_PATH`), and rustc 1.99.1 needs `RUST_MIN_STACK=33554432` for the release build.
 
 ```bash
 cargo build --release

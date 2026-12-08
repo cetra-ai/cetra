@@ -7,8 +7,8 @@ It builds on the Sessions-list work that is uncommitted in this checkout (`docs/
 ## Conventions (every phase)
 
 - **Never guess.** If something in your phase is unclear, contradicts the code, or a step fails in a way the phase does not explain, STOP. Make no further edits. Your final message must start with `QUESTION:` followed by the question and what you found (file, line, error text). You will be resumed with an answer.
-- Work in the worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/user-pages` (branch `claude/user-pages`), never in `/home/sebastien/travaux/llm-observer` itself. Every path in this plan is relative to the worktree. Do not create branches or worktrees. Do not commit, stash, reset, checkout or switch branches.
-- Cargo commands run with `export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target` (shares built dependencies with the main checkout).
+- Work in the worktree `.claude/worktrees/user-pages` (branch `claude/user-pages`), never in `<repo>` itself. Every path in this plan is relative to the worktree. Do not create branches or worktrees. Do not commit, stash, reset, checkout or switch branches.
+- Cargo commands run with `export CARGO_TARGET_DIR=target` (shares built dependencies with the main checkout).
 - Edit only the files your phase lists. Other phases run at the same time on other files. If you need a change in another file, STOP and ask.
 - Before any node command: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`.
 - Web checks, from `web/`: `./node_modules/.bin/vitest run <paths>`, `npx tsc -b` (no errors). Biome from the repo root: `node_modules/.bin/biome check --write <paths>` (a "schema version does not match" line is informational). Delete `web/.vitest/` if a run creates it.

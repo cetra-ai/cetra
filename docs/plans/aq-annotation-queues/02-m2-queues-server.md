@@ -12,7 +12,7 @@
 
 Adds by filter are M3; UI is M4; SDK is M5.
 
-**Prerequisites.** M1 is committed (`Add queue_id to scores`): `ScoreCreate.queue_id: Option<Uuid>` and `Score.queue_id` exist. Work on branch `claude/aq-impl` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/aq-annotation-queues-f38be7`.
+**Prerequisites.** M1 is committed (`Add queue_id to scores`): `ScoreCreate.queue_id: Option<Uuid>` and `Score.queue_id` exist. Work on branch `claude/aq-impl` in `.claude/worktrees/aq-annotation-queues-f38be7`.
 
 **Read first.**
 - `docs/plans/aq-annotation-queues/00-design.md`, all of it, and D-AQ-1 to D-AQ-11 in `docs/mvp-decisions.md`.

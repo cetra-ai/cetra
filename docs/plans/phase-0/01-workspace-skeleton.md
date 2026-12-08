@@ -461,7 +461,7 @@ check: fmt-check lint test deny
      - If code must deviate from the spec, update the spec (and add a decision to the log) in the same change.
    - **Rules:**
      - Copy the substance of `.cursor/rules/no-compat-no-abstractions.mdc`: no compatibility layers, no single-implementation traits, no pass-through wrappers.
-     - Reference implementations are in `/home/sebastien/github/{lmnr,phoenix,langfuse,langwatch,helicone,opik,mlflow}`. Read them to compare designs; never copy code from them.
+     - Reference implementations are in `~/github/{lmnr,phoenix,langfuse,langwatch,helicone,opik,mlflow}`. Read them to compare designs; never copy code from them.
      - All dependency versions are declared in the root `[workspace.dependencies]`; crates use `{ workspace = true }`.
      - Error handling: each library crate defines its own error enum(s) with `thiserror`; `anyhow` is only allowed in `cetra-cli`.
      - No `unwrap`/`expect` outside tests unless the invariant is documented in a comment next to it.

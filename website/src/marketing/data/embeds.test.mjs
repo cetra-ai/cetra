@@ -107,7 +107,7 @@ test("buildEmbedSrc handles same-origin /demo base and external origins cleanly"
 
 test("resolveDemoBase defaults to same-origin /demo, honors ?demo= on localhost/127.0.0.1, and ignores ?demo= on cetra.sh", () => {
   assert.equal(resolveDemoBase("https://cetra.sh/"), "https://cetra.sh/demo");
-  assert.equal(resolveDemoBase("http://100.120.253.82:4321/"), "http://100.120.253.82:4321/demo");
+  assert.equal(resolveDemoBase("http://192.0.2.10:4321/"), "http://192.0.2.10:4321/demo");
   assert.equal(
     resolveDemoBase("http://localhost:4321/?demo=http://127.0.0.1:4173/some/path/?foo=bar"),
     "http://127.0.0.1:4173",

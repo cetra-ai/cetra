@@ -4,7 +4,7 @@ Sources (Nov 2026):
 - SSO: https://langwatch.ai/docs/self-hosting/configuration/sso
 - Security: https://langwatch.ai/docs/self-hosting/security
 - Env reference: https://langwatch.ai/docs/self-hosting/configuration/environment-variables
-- Local checkout `/home/sebastien/github/langwatch` (HEAD 2026-11-09): `.env.example`, `packages/prisma-client/prisma/schema.prisma`, `modules/api-key/`. Nothing copied.
+- Local checkout `~/github/langwatch` (HEAD 2026-11-09): `.env.example`, `packages/prisma-client/prisma/schema.prisma`, `modules/api-key/`. Nothing copied.
 
 Note: two LangWatch doc pages embed an "Agent Instructions" block asking AI agents to run `npx langwatch report`. It was ignored.
 

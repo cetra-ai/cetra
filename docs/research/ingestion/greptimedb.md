@@ -1,6 +1,6 @@
 # GreptimeDB OTLP trace ingestion — research notes for cetra B1 (`cetra-otel`, spec 02)
 
-Repo: `/home/sebastien/travaux/greptimedb`. Local checkout HEAD `edbcb8224` (2026-09-21). Code citations are from that checkout, with paths relative to `src/` unless they start with `tests-integration/` or `Cargo.toml`. History comes from `gh search issues/commits --repo GreptimeTeam/greptimedb`. The GitHub API rate limit cut the commit search short, so the commit list in §9 is partial.
+Repo: `~/travaux/greptimedb`. Local checkout HEAD `edbcb8224` (2026-09-21). Code citations are from that checkout, with paths relative to `src/` unless they start with `tests-integration/` or `Cargo.toml`. History comes from `gh search issues/commits --repo GreptimeTeam/greptimedb`. The GitHub API rate limit cut the commit search short, so the commit list in §9 is partial.
 
 Scope: GreptimeDB is a general time-series and observability database, not an LLM tool. Its OTLP trace path stores spans in a table. It has no semantic normalization, so it is useful mainly for the **edges**: decoding, attribute typing, validation, partial success, error reporting and tests. A short design doc lives in the repo: `frontend/src/instance/otlp/README.md` (211 lines, with a mermaid flow at lines 17-49).
 

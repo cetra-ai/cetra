@@ -1,6 +1,6 @@
 # Milestone M4 Plan — Engineering Blog & Distribution Engine (`/blog/` + `/rss.xml`)
 
-Implements Milestone **M4** of `docs/website/01-seo-growth-design.md` on branch `seo-growth` (worktree `/home/sebastien/travaux/cetra/.claude/worktrees/seo-growth`). Introduces a standalone marketing blog in a dedicated Astro content collection (isolated from Starlight's `docs` collection and `NOT_RELEASED` banner), four deeply researched, factually grounded launch articles, a native zero-dependency RSS 2.0 XML feed (`/rss.xml`) with `<head>` discovery, `BlogPosting` + `BreadcrumbList` JSON-LD, 5 committed 1200×630 OG cards, dynamic route/sitemap/CI validation, footer discoverability, and `llms-marketing.mjs` coverage.
+Implements Milestone **M4** of `docs/website/01-seo-growth-design.md` on branch `seo-growth` (worktree `.claude/worktrees/seo-growth`). Introduces a standalone marketing blog in a dedicated Astro content collection (isolated from Starlight's `docs` collection and `NOT_RELEASED` banner), four deeply researched, factually grounded launch articles, a native zero-dependency RSS 2.0 XML feed (`/rss.xml`) with `<head>` discovery, `BlogPosting` + `BreadcrumbList` JSON-LD, 5 committed 1200×630 OG cards, dynamic route/sitemap/CI validation, footer discoverability, and `llms-marketing.mjs` coverage.
 
 ## Prerequisites
 

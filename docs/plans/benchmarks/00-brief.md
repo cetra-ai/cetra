@@ -32,7 +32,7 @@ cetra (cetra.sh) is an open-source LLM observability and evaluation platform wri
 - **Soak:** `just soak` drives the storage for hours with ingest, scores, deletions, retention and queries; method and results (RSS, ingest rate on a VM) in `docs/research/storage/soak.md` and `docs/research/storage/soak/`. Useful for the method (samples from `/proc`, pacing, oracle checks).
 - **Demo traffic generator:** `tools/demo/` (`cetra-demo`) was removed with D187 (superseded by D-C-35). The load generator is built from scratch.
 - **Captured OTLP fixtures:** `fixtures/otlp/` (real instrumentation output from OpenInference, OpenLLMetry, the OTel GenAI conventions and more). Good span shapes for a fair workload, since every competitor accepts OTLP.
-- **Competitors' source code** is checked out read-only at `/home/sebastien/github/{lmnr,phoenix,langfuse,langwatch,helicone,opik,mlflow}`. Read it to find their OTLP endpoints, their self-hosting compose files and their documented resource needs. Never copy code from it.
+- **Competitors' source code** is checked out read-only at `~/github/{lmnr,phoenix,langfuse,langwatch,helicone,opik,mlflow}`. Read it to find their OTLP endpoints, their self-hosting compose files and their documented resource needs. Never copy code from it.
 - **Competitors' architectures** (from `docs/research/competitors.md` § storage):
 
 | Product | App | Metadata | Traces | Queue | Other |

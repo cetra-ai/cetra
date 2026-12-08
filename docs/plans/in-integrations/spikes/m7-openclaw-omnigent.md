@@ -137,7 +137,7 @@ The spans that matter (scope `omnigent`, service `omni-harness` / `omni-server` 
 
 **No per-call LLM spans on the documented route.** The model calls appear only as httpx `POST` spans with legacy `http.method`/`http.url` keys (no `gen_ai.*`), which the documented optional flag suppresses (**run**: `omni-2` vs `omni-3`). The bridge that would emit GenAI llm spans — `opentelemetry-instrumentation-openai-agents-v2` (installed by the `agents-sdk` extra, entry point `openai_agents`) — is **never wired by omnigent**: no reference to it exists anywhere in the wheel (searched; only FastAPI/httpx/SQLAlchemy instrumentors are called, `omnigent/runtime/telemetry.py` lines ~438–531), and the openai-agents SDK 0.13.6 has no OTel bridge of its own (**docs**: `agents/tracing/` has no opentelemetry reference). cetra's normalizer therefore sees zero `llm` spans from Omnigent; the only tokens are the aggregate on the agent span.
 
-Isolation note: the omnigent processes read two paths under the real home (`/home/sebastien/.claude-extra/settings.json`, `/home/sebastien/.local/lib/python3.10`) — reads only, presumably the claude-agent-sdk probing for a Claude login via the passwd entry (**run**: `m7b/runs/omni-2/real-home.txt`).
+Isolation note: the omnigent processes read two paths under the real home (`~/.claude-extra/settings.json`, `~/.local/lib/python3.10`) — reads only, presumably the claude-agent-sdk probing for a Claude login via the passwd entry (**run**: `m7b/runs/omni-2/real-home.txt`).
 
 ### 5.4 Proposed verdict
 

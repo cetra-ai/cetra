@@ -48,7 +48,7 @@ When M1 is done:
 | D-QE-10 | Dedicated `crates/column` (`cetra-column`) crate with no workspace dependencies. |
 | D-QE-11 | `spans.events` and `spans.links` are dedicated typed `Events` and `Links` columns in `cetra-column`. |
 
-User answers relied on (2026-11-25): dedicated `cetra-column` crate; dedicated typed `Events` and `Links` columns; keep `.parquet` export in `cetra-storage`; follow `/home/sebastien/.claude/CLAUDE.md` with Hydrogen (`flash_lite`) implementing phases and Neon (`inherit`) reviewing.
+User answers relied on (2026-11-25): dedicated `cetra-column` crate; dedicated typed `Events` and `Links` columns; keep `.parquet` export in `cetra-storage`; follow `~/.claude/CLAUDE.md` with Hydrogen (`flash_lite`) implementing phases and Neon (`inherit`) reviewing.
 
 ## Versions
 

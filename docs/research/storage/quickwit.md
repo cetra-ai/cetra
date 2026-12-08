@@ -1,6 +1,6 @@
 # Quickwit storage layer: research notes for cetra spec 03
 
-**Repo:** `/home/sebastien/travaux/quickwit`. Paths below are relative to `quickwit/` unless they start with `docs/`.
+**Repo:** `~/travaux/quickwit`. Paths below are relative to `quickwit/` unless they start with `docs/`.
 
 **Latest commit:** `c02cc1c8a2`, 2026-09-18 ("Add indexers AZ ready gate…").
 

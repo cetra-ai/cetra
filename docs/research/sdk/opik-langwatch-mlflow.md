@@ -1,9 +1,9 @@
 # SDK research: Opik, LangWatch, MLflow tracing
 
 Read-only study of three competitor tracing SDKs, done to inform our Python and TypeScript SDKs (spec 10). File references are relative to each repo root:
-- Opik: `/home/sebastien/github/opik`
-- LangWatch: `/home/sebastien/github/langwatch`
-- MLflow: `/home/sebastien/github/mlflow`
+- Opik: `~/github/opik`
+- LangWatch: `~/github/langwatch`
+- MLflow: `~/github/mlflow`
 
 No code was copied.
 

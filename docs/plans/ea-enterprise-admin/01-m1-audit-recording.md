@@ -7,7 +7,7 @@
 - Nothing reads the records yet: that is M3.
 
 **Prerequisites.**
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`, with the approved design (`docs/plans/ea-enterprise-admin/README.md`).
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`, with the approved design (`docs/plans/ea-enterprise-admin/README.md`).
 - Next migration number: `0033` (after main's `0032_org_sso_saml.sql`).
 
 **Read first.**
@@ -17,7 +17,7 @@
 - `crates/server/src/http/client_ip.rs` (the client IP rule, D142).
 - `crates/server/src/auth/principal.rs:184-230` (`authenticate` inserts `Option<Principal>`) and `crates/server/src/http/access.rs:289-380` (`prepare` inserts the bare `Principal`, not for `Access::Public`).
 - `crates/server/src/test_support/mod.rs:455-466, 1398-1415, 1609-1640` (`TestApp::request`, `ConnectInfo`, `capture_logs`).
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m1-code-facts.md`: every call site with its closure and success expression. The phase tables below cite its line numbers; re-locate each by its function name if lines moved.
+- The facts file `<session-notes>/ea-m1-code-facts.md`: every call site with its closure and success expression. The phase tables below cite its line numbers; re-locate each by its function name if lines moved.
 
 ## What it is, and what it is not
 
@@ -80,7 +80,7 @@ A1 (core) ──┬── A2 (sign-in)
 A2, A3, A4 and A5 run in parallel after A1: their **Edit** lists do not overlap. A6 runs last.
 
 **Shared rules for every phase** (also in each brief):
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`, on the current branch. Never switch branches, stash or reset.
+- Work in `.claude/worktrees/ea-design`, on the current branch. Never switch branches, stash or reset.
 - Edit only the files the phase lists.
 - **Do not compile, test, lint or format.** No `cargo`, `just` or `pnpm`. The coordinating session runs the checks once, when every phase is committed. Write the tests anyway.
 - Commit only your own files: `git add <files> && git commit -m "<subject>" -- <files>`. If `index.lock` exists, wait 5 seconds and retry. Never `git add -A`.

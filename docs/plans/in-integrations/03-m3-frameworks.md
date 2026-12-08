@@ -6,7 +6,7 @@ Implementer: Haiku, one agent per phase.
 
 **Prerequisites:** branch `claude/in-integrations` with M2 done (commit `d8b510b` or later). Use the conventions of `02-m2-providers.md`:
 - Node on `PATH`: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`.
-- `CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target` on cargo and just commands.
+- `CARGO_TARGET_DIR=target` on cargo and just commands.
 - Commit with `git commit -m … -- <paths>`.
 
 **Read first:**

@@ -8,7 +8,7 @@ They rest on storage scans that return each target with its `target_time`:
 - the trace scan is `filter_trace_ids`, changed to return starts;
 - the span and session scans are new.
 
-**Prerequisites.** M2 is committed: Q1's `reads/targets.rs` (`TraceTarget`, `SpanTarget`, `SessionTarget`, `trace_targets`, `span_targets`, `session_targets`) and Q4b's `add_items` exist. Branch `claude/aq-impl` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/aq-annotation-queues-f38be7`.
+**Prerequisites.** M2 is committed: Q1's `reads/targets.rs` (`TraceTarget`, `SpanTarget`, `SessionTarget`, `trace_targets`, `span_targets`, `session_targets`) and Q4b's `add_items` exist. Branch `claude/aq-impl` in `.claude/worktrees/aq-annotation-queues-f38be7`.
 
 **Read first.**
 - `00-design.md` § Adding items, and D-AQ-8.

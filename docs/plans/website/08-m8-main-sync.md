@@ -379,7 +379,7 @@ export const AREAS = [
    - `codingAgents`: `Claude Code, Codex CLI and Gemini CLI via cetra agents setup; GitHub Copilot via printed settings`, sources `["/docs/integrations/claude-code/", "/docs/integrations/codex/", "/docs/integrations/gemini-cli/", "/docs/integrations/copilot/"]`.
 
    Check every value against its docs page.
-3. For each of the nine competitor files, research the four new areas from the vendor's own docs, pricing pages or code (the checkouts under `/home/sebastien/github/` where they exist). Follow M5's rules (`docs/plans/website/05-m5-compare.md`):
+3. For each of the nine competitor files, research the four new areas from the vendor's own docs, pricing pages or code (the checkouts under `~/github/` where they exist). Follow M5's rules (`docs/plans/website/05-m5-compare.md`):
    - one sourced fact per area, at most 120 characters;
    - when no source settles an area, the value is exactly `Unknown` (the page then shows `UNKNOWN_TEXT`), with the pages you read as its sources, as in `laminar.json`; a value starting `Not documented:` is allowed only where the existing files already use that form for a docs page that was read and is silent;
    - a negative claim only when a source states it;

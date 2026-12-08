@@ -2,7 +2,7 @@
 
 Sources (Nov 2026):
 - Self-host overview: https://www.comet.com/docs/opik/self-host/overview
-- Local checkout `/home/sebastien/github/opik`: `apps/opik-backend/config.yml`, `apps/opik-backend/src/main/java/com/comet/opik/infrastructure/auth/`, `…/infrastructure/EncryptionUtils.java`. Nothing copied.
+- Local checkout `~/github/opik`: `apps/opik-backend/config.yml`, `apps/opik-backend/src/main/java/com/comet/opik/infrastructure/auth/`, `…/infrastructure/EncryptionUtils.java`. Nothing copied.
 
 ## Summary
 

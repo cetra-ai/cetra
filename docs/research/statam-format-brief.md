@@ -3,7 +3,7 @@
 **Date:** 2026-11-26  
 **Status:** Charter for a dedicated new session (supersedes the general-purpose Strata v0 prototype in `docs/research/file-format/prototype-plan.md`).  
 **Target branch / worktree:** Create a **new git worktree branched from `qe-query-engine`** (e.g. `git worktree add -b statam .claude/worktrees/statam qe-query-engine`). **Do NOT edit `main` or `.claude/worktrees/qe-query-engine`** (Track QE is actively running there).  
-**Target machine:** Run research, implementation, and all benchmarks on **`precision-5770-vm`**.  
+**Target machine:** Run research, implementation, and all benchmarks on **`x86-dev-vm`**.  
 **Crate path:** `crates/statam` (`cetra-statam`).
 
 ---
@@ -155,14 +155,14 @@ Deliverables:
   - Targeted SIMD kernels (`unsafe` guarded with `// SAFETY:`, portable scalar fallback, `cargo miri test` passing).
   - GDPR rewrite helper (proving erased bytes are physically absent from rewritten packs).
   - Fuzz target (`fuzz/fuzz_targets/statam_file.rs`) + corpus + replay tests.
-- **Adversarial 4-Workload Benchmark Suite** (run on **`precision-5770-vm`**, comparing Statam `L0Fast` & `L1Compact` head-to-head against `pq_default`, `pq_tuned`, and `pq_cetra` on identical data, identical queries, local warm/cold AND simulated S3 with realistic latency e.g. 25 ms/GET + 100 MB/s + 1 MiB `ReadCache` model):
+- **Adversarial 4-Workload Benchmark Suite** (run on **`x86-dev-vm`**, comparing Statam `L0Fast` & `L1Compact` head-to-head against `pq_default`, `pq_tuned`, and `pq_cetra` on identical data, identical queries, local warm/cold AND simulated S3 with realistic latency e.g. 25 ms/GET + 100 MB/s + 1 MiB `ReadCache` model):
   - **W1 — Real Agent Trajectories:** public SWE-agent / coding-agent trajectories (massive conversation-prefix & system-prompt repetition, large tool outputs).
   - **W2 — Multi-Turn Chat Sessions:** cross-trace session history repetition across a day, moderate payloads.
   - **W3 — High-Throughput Narrow Spans & Scores:** millions of narrow rows (minimal/null payloads), heavy filtered scans, `facets`, `widgets` time-bucketed rollups, `trace_list` top-k, point lookups.
   - **W4 — Adversarial / Incompressible / High-Cardinality:** random high-entropy prompts, high-cardinality UUIDs, wide dynamic maps with thousands of distinct keys, tiny 1-row L0 flushes, mixed nulls, `NaN`/`±inf`, empty lists/maps.
 
 #### Hard Go/No-Go Gate (End of Stage 2)
-Statam may proceed to Stage 3 **only if ALL of the following hold** on `precision-5770-vm`:
+Statam may proceed to Stage 3 **only if ALL of the following hold** on `x86-dev-vm`:
 1. **Size:** Strictly smaller than ALL Parquet baselines (`pq_default`, `pq_tuned`, `pq_cetra`) on **W1, W2, W3**, and within ≤ 5% (no regression) on **W4** (incompressible).
 2. **Write speed:** `L0Fast` strictly faster than `pq_cetra` on all 4 workloads; `L1Compact` competitive with or faster than `pq_cetra` while delivering superior density.
 3. **Read latency (local & simulated S3):** Strictly faster than ALL Parquet baselines across narrow scans, filtered aggregates, top-k, `map['key']`, point lookups (`trace_detail`/`span_detail`), and substring search (`%needle%`) on **W1–W3**, with zero catastrophic regressions on **W4**.
@@ -179,7 +179,7 @@ Deliverables:
 
 ## 6. Quick-Start Checklist for the New Session
 
-1. Verify you are on **`precision-5770-vm`** (record CPU model, SIMD flags `lscpu`, RAM, NVMe in your benchmark report).
+1. Verify you are on **`x86-dev-vm`** (record CPU model, SIMD flags `lscpu`, RAM, NVMe in your benchmark report).
 2. Create a fresh worktree branched from `qe-query-engine`:
    ```bash
    git worktree add -b statam .claude/worktrees/statam qe-query-engine

@@ -2,7 +2,7 @@
 
 Date: 2026-11-15. Status: research. Companion to [README.md](README.md) (the "Strata" two-layer design). Parquet and Vortex are not reviewed here.
 
-**Sourcing.** squashfs/EROFS claims cite the local kernel tree (`/home/sebastien/github/linux/fs`). Everything else comes from the published specs and papers, recalled from the primary documents and **not re-fetched in this session**; check a number against the spec before relying on it. Numbers marked "est." are my arithmetic, not measurements.
+**Sourcing.** squashfs/EROFS claims cite the local kernel tree (`~/github/linux/fs`). Everything else comes from the published specs and papers, recalled from the primary documents and **not re-fetched in this session**; check a number against the spec before relying on it. Numbers marked "est." are my arithmetic, not measurements.
 
 Workloads: **A** narrow scans, **B** point lookup by sorted key, **C** large repetitive text and substring search, **D** write, size and compaction, **E** local disk vs S3.
 

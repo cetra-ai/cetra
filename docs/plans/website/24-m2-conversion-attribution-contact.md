@@ -2,7 +2,7 @@
 
 > **Amended by D-W-37 (2026-12-08):** the contact form no longer uses Cloudflare Email Routing's `send_email` binding, `cloudflare:email` or a hand-built MIME message. `website/scripts/contact.mjs` sends through Scaleway Transactional Email's HTTP API (`buildTemEmail`, `sendTemEmail`), and dry-runs when the `SCALEWAY_TEM_SECRET_KEY` secret is absent. The delivery steps below describe the first implementation.
 
-Implements Milestone **M2** of `docs/website/01-seo-growth-design.md` on branch `seo-growth` (worktree `/home/sebastien/travaux/cetra/.claude/worktrees/seo-growth`). This plan wires consistent `?ref=<surface>` attribution into every Cloud sign-up URL, closes dead-end high-intent surfaces (`/benchmarks/` and `/docs/integrations/**`), ships the `/contact/` page and Worker-backed `POST /api/contact` endpoint (Cloudflare Email Routing `send_email` + Cloudflare Turnstile `siteverify` + Cloudflare Rate Limiting binding), removes the stray 30-day trial sentence from `/pricing/`, updates the footer copyright to `© 2026 cetra`, and adds sub-processor / DPA / `security.txt` disclosures.
+Implements Milestone **M2** of `docs/website/01-seo-growth-design.md` on branch `seo-growth` (worktree `.claude/worktrees/seo-growth`). This plan wires consistent `?ref=<surface>` attribution into every Cloud sign-up URL, closes dead-end high-intent surfaces (`/benchmarks/` and `/docs/integrations/**`), ships the `/contact/` page and Worker-backed `POST /api/contact` endpoint (Cloudflare Email Routing `send_email` + Cloudflare Turnstile `siteverify` + Cloudflare Rate Limiting binding), removes the stray 30-day trial sentence from `/pricing/`, updates the footer copyright to `© 2026 cetra`, and adds sub-processor / DPA / `security.txt` disclosures.
 
 ## Prerequisites
 

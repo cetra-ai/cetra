@@ -7,7 +7,7 @@ The 21 homepage pictures today's UI can show (design § 13), built on M17's stor
 **Read first:**
 - `docs/website/00-design.md` § 13: the picture table, the rules, the answers of 2026-11-25, M17-M19.
 - `docs/plans/website/17-m17-story-data.md` and the four story modules `web/src/mocks/generated/story-{support,coding,voice,extraction}.ts` with their tests (the facts and their pinned values).
-- The survey `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/m17-code-facts.md`: one section per picture with the route, the components, the endpoints and the current mocks (file:line). Each phase below names its section.
+- The survey `<session-notes>/m17-code-facts.md`: one section per picture with the route, the components, the endpoints and the current mocks (file:line). Each phase below names its section.
 - `web/src/mocks/generated/stories.ts` (`StoryIssue`, `StoryRule`, `StoryQueue`, `storyHandlers`), `web/src/mocks/assistant.ts` (`TurnSpec`, `STORIES`, `searchTurn`, `dashboardTurn`, `storyEvents`, `storyMessages`), `web/src/mocks/stories-prompts.ts`, `web/src/mocks/playground.ts`, `web/src/mocks/generated/experiments.ts`, `web/src/mocks/projects.ts`, `web/src/main.tsx`, `web/src/mocks/browser.ts`.
 - `website/screenshots.json`, `website/src/marketing/data/stories.mjs` and its test, `website/STYLE.md`.
 

@@ -10,7 +10,7 @@ Track AS milestone M4 (design: [`00-design.md`](00-design.md), D-AS-3, D-AS-6, D
 
 **Checks (the user's rule, 2026-11-20):** no phase compiles, tests, type-checks or builds anything. Allowed per phase: `cargo fmt --all`, `pnpm --dir web exec biome format --write <files>`, `pnpm --dir web gen:routes` (route tree only, AS4.2). When AS4.8 is committed, the milestone runs `just check` once and fixes what fails.
 
-**Facts:** the web code facts this plan relies on, with file and line references, are in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/as-m4-web-facts.md` (§ 0 to § 12). Every phase reads the sections it names.
+**Facts:** the web code facts this plan relies on, with file and line references, are in `<session-notes>/as-m4-web-facts.md` (§ 0 to § 12). Every phase reads the sections it names.
 
 ## Prerequisites
 
