@@ -45,6 +45,8 @@ struct MockState {
     hook: Box<dyn Fn() + Send + Sync>,
     /// How long each reply waits before it is sent.
     delay: Duration,
+    /// When set, each request waits for a permit here before its reply is sent.
+    gate: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl MockLlm {
@@ -55,7 +57,24 @@ impl MockLlm {
 
     /// [`Self::start`], and each reply is sent `delay` after its request arrives.
     pub(crate) async fn start_with_delay(replies: Vec<Reply>, delay: Duration) -> Self {
-        Self::spawn(replies, Vec::new(), Box::new(|| {}), delay).await
+        Self::spawn(replies, Vec::new(), Box::new(|| {}), delay, None).await
+    }
+
+    /// [`Self::start`], signaling `arrived` when each request reaches the mock and waiting on
+    /// `release` before sending its reply.
+    pub(crate) async fn start_gated(
+        replies: Vec<Reply>,
+        arrived: Arc<tokio::sync::Notify>,
+        release: Arc<tokio::sync::Notify>,
+    ) -> Self {
+        Self::spawn(
+            replies,
+            Vec::new(),
+            Box::new(move || arrived.notify_one()),
+            Duration::ZERO,
+            Some(release),
+        )
+        .await
     }
 
     /// [`Self::start`], and `hook` runs on each request before its reply.
@@ -63,12 +82,12 @@ impl MockLlm {
         replies: Vec<Reply>,
         hook: impl Fn() + Send + Sync + 'static,
     ) -> Self {
-        Self::spawn(replies, Vec::new(), Box::new(hook), Duration::ZERO).await
+        Self::spawn(replies, Vec::new(), Box::new(hook), Duration::ZERO, None).await
     }
 
     /// [`Self::start`], with `embeddings` as the replies of `POST /v1/embeddings`.
     pub(crate) async fn start_with_embeddings(replies: Vec<Reply>, embeddings: Vec<Reply>) -> Self {
-        Self::spawn(replies, embeddings, Box::new(|| {}), Duration::ZERO).await
+        Self::spawn(replies, embeddings, Box::new(|| {}), Duration::ZERO, None).await
     }
 
     async fn spawn(
@@ -76,6 +95,7 @@ impl MockLlm {
         embeddings: Vec<Reply>,
         hook: Box<dyn Fn() + Send + Sync>,
         delay: Duration,
+        gate: Option<Arc<tokio::sync::Notify>>,
     ) -> Self {
         let state = Arc::new(MockState {
             replies: Arc::new(Mutex::new(replies)),
@@ -84,6 +104,7 @@ impl MockLlm {
             embedding_requests: Arc::new(Mutex::new(Vec::new())),
             hook,
             delay,
+            gate,
         });
         let router = Router::new()
             .route("/v1/chat/completions", post(handle))
@@ -178,7 +199,12 @@ async fn serve(
             _ => replies.remove(0),
         }
     };
-    tokio::time::sleep(state.delay).await;
+    if let Some(gate) = &state.gate {
+        gate.notified().await;
+    }
+    if !state.delay.is_zero() {
+        tokio::time::sleep(state.delay).await;
+    }
     let status = StatusCode::from_u16(reply.status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let bytes = serde_json::to_vec(&reply.body).unwrap_or_default();
     (status, bytes).into_response()
