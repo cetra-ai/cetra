@@ -1762,6 +1762,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/product-feedback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Send in-app product feedback
+         * @description Session only. Delivers in-app product feedback to the configured `feedback_email` with the signed-in user's address as `Reply-To`. Rate-limited to 5 submissions per 15 minutes per user. Answers 404 when `feedback_email` is unset.
+         */
+        post: operations["post_product_feedback"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/projects/{project}": {
         parameters: {
             query?: never;
@@ -5307,6 +5327,11 @@ export interface components {
             analytics: boolean;
             /** @description New accounts must verify their email before signing in. */
             email_verification_required: boolean;
+            /**
+             * @description In-app product feedback is on: `POST /api/v1/product-feedback` delivers notes to
+             *     `feedback_email`. False on self-hosted installs by default (zero phone-home).
+             */
+            feedback_enabled: boolean;
             /** @description Users may create orgs. */
             org_create_allowed: boolean;
             /** @description Where "New organization" goes when users may not create orgs. Omitted when unset. */
@@ -9704,6 +9729,22 @@ export interface components {
          * @enum {string}
          */
         ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "slug_unavailable" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
+        /**
+         * @description Category of an in-app product feedback message.
+         * @enum {string}
+         */
+        ProductFeedbackCategory: "bug" | "idea" | "other";
+        /** @description Request body of `POST /api/v1/product-feedback`. */
+        ProductFeedbackRequest: {
+            /** @description Kind of feedback (`bug`, `idea`, or `other`). */
+            category: components["schemas"]["ProductFeedbackCategory"];
+            /** @description Feedback text (trimmed, 1 to 4000 characters). */
+            message: string;
+            /** @description Optional current org slug, used to look up the org's plan when the caller belongs to it. */
+            org?: string;
+            /** @description Optional current route pathname (no query string or fragment, at most 200 characters). */
+            page?: string;
+        };
         /** @description A project the caller can see. */
         Project: {
             /**
@@ -19752,6 +19793,73 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["OrgUsage"];
                 };
+            };
+            /** @description The request is malformed or a filter is invalid. */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description No credentials, or the credentials are invalid. */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The credentials do not allow this operation, or the organization's plan does not include it (code plan_required). */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description The resource does not exist. */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+            /** @description Too many requests. */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    post_product_feedback: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProductFeedbackRequest"];
+            };
+        };
+        responses: {
+            /** @description Feedback accepted for delivery. */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description The request is malformed or a filter is invalid. */
             400: {

@@ -38,6 +38,9 @@ pub struct AuthConfig {
     /// `POST /api/v1/analytics/events` (track TL M6, D-TL-14). True only when the PostHog sink
     /// runs (`[analytics]` set, not restore mode); self-hosted installs send no events.
     pub analytics: bool,
+    /// In-app product feedback is on: `POST /api/v1/product-feedback` delivers notes to
+    /// `feedback_email`. False on self-hosted installs by default (zero phone-home).
+    pub feedback_enabled: bool,
 }
 
 /// Who may register after the first user exists.
@@ -470,6 +473,7 @@ mod tests {
             org_create_url: None,
             sso_discovery: false,
             analytics: false,
+            feedback_enabled: false,
         };
         let me = Me {
             user: user(),

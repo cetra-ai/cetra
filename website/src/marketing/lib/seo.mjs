@@ -1,5 +1,6 @@
 export const SITE_URL = "https://cetra.sh";
 export const GITHUB_URL = "https://github.com/cetra-ai/cetra";
+export const X_URL = "https://x.com/cetra_sh";
 export const LICENSE_URL = "https://github.com/cetra-ai/cetra/blob/main/LICENSE";
 
 /**
@@ -18,7 +19,7 @@ export function organizationSchema() {
     name: "cetra",
     url: SITE_URL,
     logo: `${SITE_URL}/favicon.svg`,
-    sameAs: [GITHUB_URL],
+    sameAs: [GITHUB_URL, X_URL],
   };
 }
 

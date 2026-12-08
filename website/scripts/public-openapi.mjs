@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 const METHODS = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
 
 const EXCLUDED_TAGS = new Set(["internal", "analytics", "auth", "assistant", "playground"]);
-const EXCLUDED_OPERATIONS = new Set(["get_org_offers"]);
+const EXCLUDED_OPERATIONS = new Set(["get_org_offers", "post_product_feedback"]);
 
 // Resource-first sidebar order and human-readable labels for public API tags.
 const TAG_ORDER = [

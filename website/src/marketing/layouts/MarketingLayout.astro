@@ -7,7 +7,7 @@ import "../styles/base.css";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
 import { isNoindex } from "../routes.mjs";
-import { SITE_URL } from "../site";
+import { SITE_URL, X_HANDLE } from "../site";
 
 interface Props {
   /** The page title without the site name; the home page passes "cetra". */
@@ -80,6 +80,7 @@ const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsTo
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content={ogAlt} />
     <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:site" content={X_HANDLE} />
     <meta name="twitter:title" content={fullTitle} />
     <meta name="twitter:description" content={description} />
     <meta name="twitter:image" content={ogImageUrl} />

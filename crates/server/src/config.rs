@@ -49,6 +49,7 @@ const ALIASES: &[(&str, &str)] = &[
     ("CETRA_OBJECT_STORE", "storage.object_store"),
     ("CETRA_SMTP_URL", "smtp_url"),
     ("CETRA_EMAIL_FROM", "email_from"),
+    ("CETRA_FEEDBACK_EMAIL", "feedback_email"),
     ("CETRA_ENCRYPTION_KEY", "encryption_key"),
     ("CETRA_LICENSE_KEY", "license_key"),
     ("CETRA_AUTH_SIGNUP", "auth.signup"),
@@ -938,6 +939,10 @@ pub struct ServerConfig {
     /// `From` mailbox. Required when `smtp_url` is set.
     #[serde(default)]
     pub email_from: Option<String>,
+    /// Optional recipient mailbox for in-app product feedback (`POST /api/v1/product-feedback`).
+    /// Requires `smtp_url`. Unset on self-hosted installs by default (zero phone-home).
+    #[serde(default)]
+    pub feedback_email: Option<String>,
     /// First-run admin, org, and project.
     #[serde(default)]
     pub init: InitConfig,
@@ -1728,6 +1733,28 @@ fn validate_email(config: &mut ServerConfig) -> Result<(), ConfigError> {
         return Err(ConfigError::Invalid {
             key: "email_from",
             reason: "required when smtp_url is set",
+        });
+    }
+    config.feedback_email = config
+        .feedback_email
+        .as_deref()
+        .map(str::trim)
+        .filter(|addr| !addr.is_empty())
+        .map(str::to_owned);
+    if config
+        .feedback_email
+        .as_deref()
+        .is_some_and(|addr| addr.parse::<Mailbox>().is_err())
+    {
+        return Err(ConfigError::Invalid {
+            key: "feedback_email",
+            reason: "invalid mailbox",
+        });
+    }
+    if config.feedback_email.is_some() && config.smtp_url.is_none() {
+        return Err(ConfigError::Invalid {
+            key: "feedback_email",
+            reason: "requires smtp_url",
         });
     }
     Ok(())
@@ -4264,6 +4291,35 @@ mod tests {
             assert!(error.to_string().contains("smtp_url"), "{bad}: {error}");
             assert!(error.to_string().contains("invalid URL"), "{bad}: {error}");
         }
+    }
+
+    #[test]
+    fn feedback_email_requires_smtp_and_valid_mailbox() {
+        let no_smtp =
+            load_from(Some("feedback_email = \"feedback@example.com\"\n"), &[]).unwrap_err();
+        let no_smtp_text = no_smtp.to_string();
+        assert!(no_smtp_text.contains("feedback_email"), "{no_smtp_text}");
+        assert!(no_smtp_text.contains("requires smtp_url"), "{no_smtp_text}");
+
+        let invalid = load_from(
+            Some(
+                "smtp_url = \"smtp://localhost\"\nemail_from = \"noreply@example.com\"\nfeedback_email = \"not-a-mailbox\"\n",
+            ),
+            &[],
+        )
+        .unwrap_err();
+        let invalid_text = invalid.to_string();
+        assert!(invalid_text.contains("feedback_email"), "{invalid_text}");
+        assert!(invalid_text.contains("invalid mailbox"), "{invalid_text}");
+
+        let ok = load_from(
+            Some(
+                "smtp_url = \"smtp://localhost\"\nemail_from = \"noreply@example.com\"\nfeedback_email = \"  feedback@example.com  \"\n",
+            ),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(ok.feedback_email.as_deref(), Some("feedback@example.com"));
     }
 
     #[test]

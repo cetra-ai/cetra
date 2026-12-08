@@ -147,7 +147,10 @@ export default defineConfig({
         // Contextual conversion bar on integration docs pages.
         Footer: "./src/components/Footer.astro",
       },
-      social: [{ icon: "github", label: "GitHub", href: "https://github.com/cetra-ai/cetra" }],
+      social: [
+        { icon: "github", label: "GitHub", href: "https://github.com/cetra-ai/cetra" },
+        { icon: "x.com", label: "X", href: "https://x.com/cetra_sh" },
+      ],
       editLink: { baseUrl: "https://github.com/cetra-ai/cetra/edit/main/website/" },
       // CI checks out one commit; git dates would all be the same.
       lastUpdated: false,

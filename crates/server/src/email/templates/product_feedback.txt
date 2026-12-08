@@ -1,0 +1,7 @@
+Category: {{ category }}
+From: {% if sender_name %}{{ sender_name }} <{{ sender_email }}>{% else %}{{ sender_email }}{% endif %}
+{% if org %}Org: {{ org }}{% if plan %} ({{ plan }}){% endif %}
+{% endif %}{% if page %}Page: {{ page }}
+{% endif %}Version: {{ version }}
+
+{{ message }}

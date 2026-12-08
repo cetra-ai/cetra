@@ -151,6 +151,7 @@ use super::playground::{
     PlaygroundParams, PlaygroundResponseFormat, PlaygroundRunRequest, PlaygroundSource,
     PlaygroundTool,
 };
+use super::product_feedback::{ProductFeedbackCategory, ProductFeedbackRequest};
 use super::project_activity::{
     ActivityBucket, ProjectActivity, ProjectActivityParams, ProjectsActivity,
 };
@@ -245,6 +246,8 @@ pub(crate) fn collect_schemas() -> SchemaSet {
     set.insert::<MetricsGroupBy>();
     set.insert::<AuthConfig>();
     set.insert::<AnalyticsEventsRequest>();
+    set.insert::<ProductFeedbackCategory>();
+    set.insert::<ProductFeedbackRequest>();
     set.insert::<AnalyticsEventInput>();
     set.insert::<SetupRequest>();
     set.insert::<SetupResponse>();
@@ -1100,6 +1103,7 @@ fn paths() -> Paths {
     let paths = auth_paths(paths);
     let paths = admin_paths(paths);
     let paths = analytics_paths(paths);
+    let paths = product_feedback_paths(paths);
     let paths = invite_paths(paths);
     let paths = org_sso_paths(paths);
     let paths = scim_paths(paths);
@@ -1550,6 +1554,36 @@ fn analytics_paths(paths: PathsBuilder) -> PathsBuilder {
     paths.path(
         "/api/v1/analytics/events",
         PathItem::new(HttpMethod::Post, events),
+    )
+}
+
+fn product_feedback_paths(paths: PathsBuilder) -> PathsBuilder {
+    let submit = operation(
+        "post_product_feedback",
+        "auth",
+        "Send in-app product feedback",
+    )
+    .description(Some(
+        "Session only. Delivers in-app product feedback to the configured `feedback_email` \
+             with the signed-in user's address as `Reply-To`. Rate-limited to 5 submissions per \
+             15 minutes per user. Answers 404 when `feedback_email` is unset.",
+    ))
+    .securities(Some(vec![SecurityRequirement::new(
+        "session",
+        [] as [&str; 0],
+    )]))
+    .request_body(Some(json_body("ProductFeedbackRequest")))
+    .responses(responses(
+        "204",
+        ResponseBuilder::new()
+            .description("Feedback accepted for delivery.")
+            .build(),
+        &[400, 401, 403, 404, 429],
+    ))
+    .build();
+    paths.path(
+        "/api/v1/product-feedback",
+        PathItem::new(HttpMethod::Post, submit),
     )
 }
 

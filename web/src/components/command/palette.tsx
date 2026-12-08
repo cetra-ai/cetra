@@ -6,6 +6,7 @@ import { projectInit, projectListInit } from "@/api/queries";
 import { readRecent } from "@/components/command/recent-traces";
 import { ShortcutsHelp } from "@/components/command/shortcuts-help";
 import { visibleOrgNav, visibleProjectNav } from "@/components/settings/settings-home";
+import { FeedbackDialog } from "@/components/shell/feedback-dialog";
 import { projectNav } from "@/components/shell/nav";
 import { useTheme } from "@/components/theme-provider";
 import { DENSITY_OPTIONS, PALETTE_OPTIONS } from "@/components/theme-toggle";
@@ -56,6 +57,7 @@ export function CommandPalette() {
     }
   }, [palette]);
   const [help, setHelp] = useState(false);
+  const [feedback, setFeedback] = useState(false);
   const [query, setQuery] = useState("");
   const navigate = useNavigate();
   const { org } = useParams({ from: "/$org" });
@@ -392,6 +394,17 @@ export function CommandPalette() {
                 {zone === "utc" ? "Show times in local time" : "Show times in UTC"}
               </CommandItem>
             </CommandGroup>
+            <CommandGroup heading="Help">
+              <CommandItem
+                value="Send feedback"
+                onSelect={() => {
+                  closePalette();
+                  setFeedback(true);
+                }}
+              >
+                Send feedback
+              </CommandItem>
+            </CommandGroup>
           </CommandList>
           <div className="-mx-1 -mb-1 flex items-center gap-2 border-t border-row-line bg-surface/35 px-3 py-1.5 text-caption text-muted-foreground">
             <span>↑↓ Navigate</span>
@@ -403,6 +416,7 @@ export function CommandPalette() {
         </Command>
       </CommandDialog>
       <ShortcutsHelp open={help} onOpenChange={setHelp} />
+      <FeedbackDialog open={feedback} onOpenChange={setFeedback} />
     </>
   );
 }
