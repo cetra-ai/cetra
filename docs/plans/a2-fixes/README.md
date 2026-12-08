@@ -9,7 +9,7 @@ The work is split into 7 phases, P1–P7. One agent implements one phase, in ord
 
 **Do only the phase you were given.** If something in the phase file does not match the code, or a step fails in a way the file does not cover, stop and report: do not improvise a different design.
 
-**Status:** decisions settled with the user (2026-11-13). Nothing is implemented.
+**Status:** decisions settled with the user (2026-11-13). Implemented (see `docs/roadmap.md`).
 
 **Read first** (every phase):
 - `AGENTS.md`;

@@ -11,15 +11,15 @@
 
 OTLP/JSON follows the OTLP specification strictly (D108): lowerCamelCase fields, hex trace and span IDs, enums as integers, 64-bit integers as decimal strings or numbers. Enum names and base64 IDs fail decoding, and the request gets `400`. Unknown fields are ignored: `opentelemetry-proto` 0.33.1 `with-serde` does not set `deny_unknown_fields`.
 
-Authentication: `Authorization: Bearer <sk-…>` (project secret key with `ingest` scope). For OTel exporters that only support custom headers this is set via `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-…"`. The key determines the project; there is no project header.
+Authentication: `Authorization: Bearer <sk-…>` (project secret key with `ingest` scope). For OTel exporters that only support custom headers this is set via `OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-…"`. The key determines the project; there is no project header.
 
 Responses follow OTLP: `200` with `ExportTraceServiceResponse` in the request's encoding (with `partial_success.rejected_spans` and an error message when some spans were dropped), `400` malformed, `401` no or bad key, `403` a credential that is not a key with the `ingest` scope, `413` too large, `415` unknown `Content-Type` (parameters such as `charset` are ignored) or `Content-Encoding`, `402` the org's monthly units cap (`quota_exceeded`, no retry; track P, D-P-17) (no per-org rate limit, D-P-78); the `402` carries `Retry-After` = seconds until the cap resets (D-P-37), `503` with `Retry-After: 1` when the server is overloaded (memtable at its hard limit, in-flight budget full), the WAL has failed, the disk is full or the server is shutting down (D-G-3). Error bodies are the API's problem+json, not a `google.rpc.Status` (D-G-6). gRPC uses `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` (the units cap without `RetryInfo`), `OUT_OF_RANGE` (message size), `UNAVAILABLE` (overload, and the per-org rate limit, D-P-35) and `UNAVAILABLE` (overload) the same way.
 
-gRPC authenticates before it decodes (G-1, D-G-29). A tower layer around the service checks the credential, the key's `ingest` scope, the project, the org's units cap, and reserves `ingest.max_grpc_message_bytes` of the in-flight budget, all before the request body is read. A refused request is answered without decoding anything, and the budget it holds is that reservation only. The server accepts at most 100 concurrent HTTP/2 streams per connection (`max_concurrent_streams`) and runs at most 32 requests per connection at once (`concurrency_limit_per_connection`; the rest wait). After decoding, the reservation shrinks to the decoded message's size. Each admitted export reserves `max_grpc_message_bytes` until it is decoded: at the defaults (256 MiB in-flight, 32 MiB per message) 8 gRPC exports decode at once, and further ones get `UNAVAILABLE` (exporters retry). A gRPC request has 30 s from its headers to its response, body included; a stream that stalls is cut then, and its reservation goes with it.
+gRPC authenticates before it decodes (G-1, D-G-29). A tower layer around the service checks the credential, the key's `ingest` scope, the project, the org's units cap, and reserves `ingest.max_grpc_message_bytes` of the in-flight budget, all before the request body is read. A refused request is answered without decoding anything, and the budget it holds is that reservation only. The server accepts at most 100 concurrent HTTP/2 streams per connection (`max_concurrent_streams`) and runs at most 32 requests per connection at once (`concurrency_limit_per_connection`; the rest wait). After decoding, the reservation shrinks to the decoded message's size. Each admitted export reserves `max_grpc_message_bytes` until it is decoded: at the defaults (256 MiB in-flight, 32 MiB per message) 8 gRPC exports decode at once, and further ones get `UNAVAILABLE` (exporters retry). A gRPC request has 30 s from its headers to its response, body included; a stream that stalls is cut then, and its reservation goes with it. OTLP/HTTP has the same bound: its body must arrive within 30 s. Every HTTP listener speaks HTTP/1.1 and drops a connection that sends no complete request headers within 620 s, idle keep-alive time included (D-RL-1).
 
 **Durability contract:** a `200` means every accepted span is in the fsynced WAL.
 
-### Limits (configurable)
+### Limits
 
 | Limit | Default | On violation |
 |---|---|---|
@@ -28,6 +28,8 @@ gRPC authenticates before it decodes (G-1, D-G-29). A tower layer around the ser
 | Single attribute value | 8 MiB | truncated (below) |
 | Spans per request, counted after decoding (`ingest.max_spans_per_request`) | 50 000 | 413 (gRPC `INVALID_ARGUMENT`) |
 | Request bytes held at once, all requests: raw bodies reserved before reading, decompressed output reserved per 64 KiB (`ingest.max_inflight_bytes`, D-G-5) | 256 MiB | 503, `Retry-After: 1`, no waiting |
+| Time to send a request's headers, idle keep-alive time included, on every HTTP listener (not configurable, D-RL-1) | 620 s | connection closed |
+| Time to read an OTLP/HTTP request body, from the start of the read (not configurable, D-RL-1) | 30 s | 400 `bad_request` "the request body did not arrive in time"; the reservation is released |
 | Per-org monthly units | the org's `units_cap` entitlement (12, D-P-17), checked before decoding | 402 |
 
 ## Pipeline

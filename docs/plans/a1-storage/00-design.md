@@ -2,7 +2,7 @@
 
 Top-level design of the storage track (Wave 1, track A1). It settles what specs 03 and 04 leave open or got wrong, fixes the public API of `cetra-storage`, and cuts the work into milestones. Each milestone then gets its own implementation plan (`01-m1-….md`, …), written just before it starts, from the code that exists by then.
 
-**Status:** accepted. The decisions below are in `docs/mvp-decisions.md` and the specs carry the changes listed in § Spec changes. Nothing is implemented yet.
+**Status:** accepted. The decisions below are in `docs/mvp-decisions.md` and the specs carry the changes listed in § Spec changes. Implemented (see `docs/roadmap.md`).
 
 **Read first:**
 - `docs/spec/03-storage.md` and `docs/spec/05-query.md` (the storage engine and the query layer);
