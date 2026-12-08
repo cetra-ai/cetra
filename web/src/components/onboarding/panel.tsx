@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { meQuery } from "@/api/queries";
 import { FirstScreen } from "@/components/onboarding/first-screen";
-import { WAITING_LINE } from "@/components/onboarding/snippets";
+import { WaitingLine } from "@/components/onboarding/waiting-line";
 import { useProject } from "@/components/shell/project-context";
 import { track } from "@/lib/analytics";
 import { demoOrgEnabled, isDemoOrg } from "@/lib/demo-org";
@@ -34,7 +34,7 @@ export function OnboardingPanel({
     <div className="mx-auto flex w-full max-w-5xl flex-col gap-6 px-4 py-10">
       <div className="flex flex-col gap-1">
         <h2 className="text-title font-medium">Send your first trace</h2>
-        <p className="text-body text-muted-foreground">{WAITING_LINE}</p>
+        <WaitingLine />
       </div>
       <FirstScreen
         origin={origin}
