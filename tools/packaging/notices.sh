@@ -22,10 +22,12 @@ pnpm --dir web licenses list --prod --json | node tools/packaging/js-notices.mjs
   echo "# Third-party notices"
   echo
   echo "The \`cetra\` binary contains third-party software. This file lists it with its licences:"
-  echo "first the Rust crates, then the JavaScript packages of the embedded web UI."
+  echo "first the Rust crates, then the JavaScript packages of the embedded web UI, then code ported into cetra's own crates."
   echo
   cat "$rust"
   echo
   cat "$js"
+  echo
+  cat tools/packaging/in-tree-notices.txt
 } >target/dist/THIRD-PARTY-NOTICES.md
 echo "wrote target/dist/THIRD-PARTY-NOTICES.md"

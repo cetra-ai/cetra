@@ -3,7 +3,9 @@ name: Release
 # A tag v<version> on main publishes that version (D-N-5, D-N-6): archives, checksums, SBOMs and
 # install.sh on a GitHub release, the multi-arch image and the chart on GHCR, and build
 # provenance attestations (D-N-7), then the Python SDK on PyPI and the TypeScript SDK and the
-# cetra-cli on npm through OIDC trusted publishing (D-N-37, D-AO-2). A version with a pre-release part (v0.1.0-rc.1) makes a draft
+# cetra-cli on npm through OIDC trusted publishing (D-N-37, D-AO-2). Every release is created as a
+# draft (D-N-40): a pre-release one as a draft pre-release, and a stable one is published by hand
+# once the pypi and npm jobs are green. A version with a pre-release part (v0.1.0-rc.1) makes a
 # pre-release, only the exact image tag, a PyPI pre-release (0.1.0rc1) and the npm dist-tag
 # `next`. docs/plans/n-packaging/README.md § Releasing.
 on:
@@ -25,6 +27,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
+      actions: read
     timeout-minutes: 15
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -39,6 +42,17 @@ jobs:
           cache: "false"
       - name: Fetch main
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+      - name: Require a green CI run on the tagged commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          runs="$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$GITHUB_SHA" \
+            --event push --status success --json databaseId --jq 'length')"
+          if [[ "$runs" == "0" ]]; then
+            echo "release: no successful ci.yml push run for $GITHUB_SHA; wait for CI on main, then re-run" >&2
+            exit 1
+          fi
       - run: just release-verify "$GITHUB_REF_NAME"
       # Every cargo deny check, advisories included, before anything is published (D196).
       - run: just deny
@@ -283,6 +297,13 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ steps.names.outputs.tags }}
+          labels: |
+            org.opencontainers.image.title=cetra
+            org.opencontainers.image.description=LLM observability and evaluation in one binary
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.verify.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.licenses=MIT AND Elastic-2.0
           sbom: true
           provenance: mode=max
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
@@ -319,9 +340,11 @@ jobs:
         run: |
           set -euo pipefail
           just release-notes "$VERSION" > "$RUNNER_TEMP/notes.md"
-          flags=()
+          # Every release starts as a draft; a stable one is published by hand once the
+          # pypi and npm jobs are green (D-N-40).
+          flags=(--draft)
           if [[ "$PRERELEASE" == "true" ]]; then
-            flags=(--draft --prerelease)
+            flags+=(--prerelease)
           fi
           gh release create "$GITHUB_REF_NAME" "${flags[@]}" --verify-tag \
             --title "cetra $VERSION" \
