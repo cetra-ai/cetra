@@ -138,6 +138,7 @@ export const CODING_PROFILE: Profile = {
   users: { kind: "pool", share: 1, pool: 12, prefix: "dev-", label: "Developer" },
   traceMetadata: codingTraceMetadata,
   bigFirstTrace: false,
+  modelTraits: true,
   turns: [
     {
       question: "Fix the CSV export: fields that contain a comma break the columns (issue #412).",

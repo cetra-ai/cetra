@@ -14,6 +14,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Changed
 
+- The Demo org's Overview shows the richer dashboard charts (latency band and heatmap, spend donut, sankey and treemap, traffic radar, cost vs latency bubbles), and its projects include the Cost, Latency and Quality dashboards.
 - Browser feedback (`@cetra-ai/sdk/browser` `feedback()`) no longer requires `baseUrl` when called with a Cloud `pk-cetra-<cell>-…` public key.
 - `npx @cetra-ai/cli init` and the web UI SDK setup snippets omit `CETRA_BASE_URL` on Cloud cells while keeping it for self-hosted instances and raw OpenTelemetry exporters.
 

@@ -9,11 +9,11 @@ export type FullMockModules = {
   largeHandlers: typeof largeHandlers;
 };
 
-/** Builds the full MSW mock layer (base + story project handlers) anchored at `now`. */
+/** Builds the full MSW mock layer (base + story project handlers, with the Demo org's dashboards) anchored at `now`. */
 export function createFullMockModules(now: number): FullMockModules {
   return {
     getResponse,
-    baseHandlers: [...createProjectHandlers(now), ...createBaseBrowserHandlers()],
+    baseHandlers: [...createProjectHandlers(now), ...createBaseBrowserHandlers({ demo: true })],
     largeHandlers,
   };
 }

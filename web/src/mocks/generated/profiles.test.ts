@@ -90,8 +90,9 @@ it("coding runs are long and tool-heavy", () => {
   const dataset = build(CODING_PROFILE);
   const traces = generated(dataset, CODING_PROFILE);
   for (const trace of traces) {
-    expect(durationMs(trace)).toBeGreaterThanOrEqual(8_000);
-    expect(durationMs(trace)).toBeLessThan(90_000);
+    // The drawn 8 to 90 s, at the model's pace: 0.45 (Haiku) to 1.7 (GLM) times it.
+    expect(durationMs(trace)).toBeGreaterThanOrEqual(3_600);
+    expect(durationMs(trace)).toBeLessThan(153_000);
     expect(trace.span_count).toBeGreaterThanOrEqual(20);
     expect(trace.span_count).toBeLessThan(201);
   }
