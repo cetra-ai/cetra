@@ -10,7 +10,7 @@ All of it lives in `cetra-storage` and is tested on in-memory tables, so it does
 
 The work is split into 20 sub-phases, Q1–Q20. Each is done by one agent, in order, and each ends with `just check` green and one commit. A sub-phase is self-contained: it lists the files it may edit, the exact behaviour, the tests and the commit subject. Do the sub-phase you were given, nothing more.
 
-**Status:** decisions settled with the user (2026-11-10). Nothing is implemented.
+**Status:** decisions settled with the user (2026-11-10). Implemented (see `docs/roadmap.md`).
 
 **Read first** (every sub-phase):
 - `AGENTS.md`;

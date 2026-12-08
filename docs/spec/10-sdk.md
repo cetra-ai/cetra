@@ -390,7 +390,7 @@ Documented recipe for any language:
 
 ```bash
 OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=https://cetra.acme.com/v1/traces
-OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer sk-cetra-…"
+OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20sk-cetra-…"
 OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf
 ```
 

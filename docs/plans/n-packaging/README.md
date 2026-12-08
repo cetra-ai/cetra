@@ -204,12 +204,7 @@ Each archive contains one directory, `cetra-<version>-<target>/`, with four file
   3. Pushing the annotated tag `vX.Y.Z` on that commit runs `release.yml`.
   4. `just release-verify` checks four things: tag = version, files agree, the changelog section
      exists, and the tag is on `origin/main`.
-- Until the real name is chosen (D46), nothing is public.
-  - A version with a pre-release part (`0.1.0-rc.1`) makes a **draft** pre-release.
-  - Such a version gets only the exact image tag.
-  - The GHCR packages stay private: the first push creates them private, and nobody changes that.
-  - Only after the rename does a stable tag publish a release and add the image tags `X.Y`, `X`
-    (when X > 0) and `latest`.
+- Every release is created as a **draft** (D-N-40): a pre-release (`0.1.0-rc.1`) stays a draft pre-release with only its exact image tag; a stable release adds the image tags `X.Y`, `X` (X > 0) and `latest`, and is published by hand once the SDK jobs are green. The GHCR packages are public.
 
 ### Supply chain (D-N-7)
 
@@ -493,12 +488,30 @@ Each sub-phase lists the tools it needs. If one is missing, stop and report whic
    The SDK jobs run after `publish` and wait for their own environment's approval. Unlike the
    GHCR packages, the SDK pre-release is **public** from the start, and a PyPI or npm version can
    never be reused: a failed SDK job is re-run, not re-tagged with the same version.
-4. On GitHub → Packages, make sure `cetra` and `charts/cetra` are **private**. Leave them so
-   until the rename.
+4. The GHCR packages are public since the rename.
 5. Delete the draft release, or keep it as a record. Tags of drafts stay.
 
-**First public release (after D46's rename):** make `just deny` green (D196: the release workflow runs it and refuses to publish otherwise), then `just release-prep 0.1.0`, merge, tag `v0.1.0`.
-Make the two GHCR packages public, then publish. That release is not a draft.
+### Release checklist (stable versions, from 0.1.0)
+
+Before the tag:
+1. `main` is green: the last `ci.yml` run on `main` passed, and the nightly workflow's last run passed or failed only for a known reason.
+2. `just deny` passes (the release workflow refuses to publish otherwise, D196).
+3. On a branch from `origin/main`: `just release-prep X.Y.Z`. It sets every version, turns `## [Unreleased]` into `## [X.Y.Z] - <date>`, rewrites the Compose guide's `VERSION=` line, and writes the golden data directory `fixtures/storage/golden/X.Y.Z/` and the golden server backup `fixtures/server/golden/X.Y.Z/` with this build (`just golden-dir`, a few minutes of `cargo test`). Do not run `just golden-dir` yourself.
+4. Review the diff: versions, the changelog section (it becomes the GitHub release body), both golden directories, and the last line of `fixtures/storage/golden/RELEASES`.
+5. Commit `Release X.Y.Z`, open a PR, wait for CI, merge.
+
+Tag and publish:
+6. When the `ci.yml` run of the merge commit on `main` has passed: `git fetch origin && git tag -a vX.Y.Z -m 'cetra X.Y.Z' origin/main && git push origin vX.Y.Z`.
+7. The release workflow's `verify` job refuses the tag unless `ci.yml` passed on that commit. Approve the `release` environment; the workflow builds, smoke-tests and creates a **draft** release with the archives, SBOMs, `SHA256SUMS`, the chart and `install.sh`, and pushes the image tags `X.Y.Z`, `X.Y`, `X` (X > 0), `latest` and `sha-<commit>`.
+8. Approve the `pypi` and `npm` environments. If a job fails, re-run that job: a PyPI or npm version can never be reused.
+9. When `pypi` and `npm` are green, publish the draft: `gh release edit vX.Y.Z --draft=false --latest`.
+
+After publishing:
+10. Check: `curl -fsSL https://cetra.sh/install.sh | sh` on a clean machine installs X.Y.Z; `docker pull ghcr.io/cetra-ai/cetra:latest` is X.Y.Z; `helm pull oci://ghcr.io/cetra-ai/charts/cetra --version X.Y.Z`; `npm view @cetra-ai/sdk dist-tags.latest` and `npm view @cetra-ai/cli dist-tags.latest` are X.Y.Z; `pip install cetra-sdk==X.Y.Z`.
+11. Once only (0.1.0): remove the npm dist-tag `placeholder` from `@cetra-ai/sdk` and `@cetra-ai/cli` (`npm dist-tag rm <pkg> placeholder`), and mark the hand-published `v0.1.0-rc.2` as a pre-release (`gh release edit v0.1.0-rc.2 --prerelease --latest=false`) or delete it.
+12. The docs site deploys itself from `main` (`docs-deploy.yml`) when the Release commit merges, and the Compose guide then names the new tag: push the tag right after the merge's CI passes (step 6), so the guide's download links resolve.
+
+Not a gate (D-RL-7): the 72 h storage soak. Optional before the tag: open a data directory written by the last release candidate with the candidate build (see the 0.1.0 upgrade note).
 
 ## Requests for Q
 
@@ -581,5 +594,5 @@ Planned in [`m3/`](m3/00-design.md) (D180, D182):
 - **SDK publishing** (PyPI, npm): not in N's scope as briefed. The SDK versions and release flow
   need a decision.
 - **Native TLS** (spec 12's `tls.cert`/`tls.key`): not built. The docs say to use a reverse proxy.
-- **Upgrade testing:** releases are smoke-tested from a fresh install only. An upgrade test from
+- **Upgrade testing:** releases are smoke-tested from a fresh install only. An upgrade test from The 0.1.0 upgrade note says release-candidate directories are not covered (D-CF-10); from 0.1.0 on, the golden directories prove that each release opens the previous ones.
   the previous release can come once there are releases.

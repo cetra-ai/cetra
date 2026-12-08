@@ -2,7 +2,7 @@
 
 Design doc. The user reviews it before any plan is written. Each milestone gets its own plan, written from the code that exists when the milestone starts (`roadmap.md` § How the work is organised).
 
-**Status:** design approved by the user on 2026-11-23. M1's plan: [`01-m1-crate.md`](01-m1-crate.md).
+**Status:** implemented, M1–M4 (plans `01`–`04` in this directory). Interop by hand with Okta and Keycloak is still open (`docs/roadmap.md`, row SA).
 
 **Decisions:** `D-SA-1` to `D-SA-22`, in `docs/mvp-decisions.md` § Track SA. "(user)" marks the user's answers of 2026-11-23.
 

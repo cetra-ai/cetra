@@ -1,4 +1,4 @@
-Status: design, for review with the user (2026-11-21). No plan is written yet.
+Status: implemented, M1–M5 (see `docs/roadmap.md`, row AO).
 
 # AO · Agent-led setup — design
 

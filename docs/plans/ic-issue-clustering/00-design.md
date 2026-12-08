@@ -1,4 +1,4 @@
-Status: design, in review with the user (2026-11-20). No milestone plan is written yet.
+Status: implemented, M1–M5 (see `docs/roadmap.md`, row IC).
 
 # IC · Issue clustering — design
 

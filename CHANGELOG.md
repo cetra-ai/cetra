@@ -2,10 +2,16 @@
 
 All notable changes to cetra are listed here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow
-[Semantic Versioning](https://semver.org/) (D-N-5). A release that needs action on upgrade starts
-with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/).
+[Semantic Versioning](https://semver.org/) (D-N-5). A release that needs action on upgrade has
+an `### Upgrade notes` section before its other sections (https://cetra.sh/docs/self-hosting/operate/#upgrading).
 
 ## [Unreleased]
+
+First stable release. cetra is an LLM observability and evaluation platform that runs as one binary on one machine: OTLP ingestion over HTTP and gRPC, its own columnar storage on local disk or S3, a SQL console, online evaluation with LLM judges and checks, datasets and experiments, prompts and a playground, alerts, annotation queues, issue clustering, an MCP server and the web UI. It ships as binaries for Linux (x86_64, aarch64) and macOS (arm64), a multi-arch Docker image, a Helm chart and Compose files, with the Python SDK (`cetra-sdk`), the TypeScript SDK (`@cetra-ai/sdk`) and `@cetra-ai/cli`. The storage format is frozen at this release: every later release opens the data directories that 0.1.0 writes. The sections below list the changes since 0.1.0-rc.5; the release candidates' sections list the rest.
+
+### Upgrade notes
+
+- From a 0.1.0 release candidate: the compatibility promise starts with 0.1.0, so directories written by `0.1.0-rc.N` are not covered. Take a backup (`cetra admin backup`) before you upgrade. If 0.1.0 refuses the directory or its data looks wrong, restore the backup on the release candidate, or start 0.1.0 on an empty data directory and send your traces again.
 
 ### Added
 
@@ -18,12 +24,30 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 - The traces page's "Send your first trace" screen shows a spinner beside "Waiting for the first trace…", like the setup screen, so it is clear the page is listening.
 - Browser feedback (`@cetra-ai/sdk/browser` `feedback()`) no longer requires `baseUrl` when called with a Cloud `pk-cetra-<cell>-…` public key.
 - `npx @cetra-ai/cli init` and the web UI SDK setup snippets omit `CETRA_BASE_URL` on Cloud cells while keeping it for self-hosted instances and raw OpenTelemetry exporters.
+- An OTLP/HTTP request body must arrive within 30 seconds; a stalled one is answered `400` and frees its share of the ingest budget. Every HTTP listener closes a connection that sends no complete request headers within 620 seconds, idle keep-alive time included. The main and OTLP/HTTP ports serve HTTP/1.1 only: cleartext HTTP/2 is no longer accepted there (gRPC keeps its own port) (D-RL-1).
+- The `dataset_items` and `experiment_items` SQL views count against the query's memory budget (`storage.query.max_memory`); a view that does not fit answers `422 query_too_large` (D-RL-2).
+- API answers carry `Cache-Control: no-store` (unless the route sets its own) and `X-Content-Type-Options: nosniff` (D-RL-3).
+- Media files that are not an image (SVG included), audio, video or PDF download as attachments instead of opening in the browser (D-RL-4).
+- An org can create at most 100 invitations per 24 hours (D-RL-5).
+- `cetra serve` logs a warning when requests carry `X-Forwarded-For` while `trusted_proxies` is empty (D-RL-8).
+- GitHub releases are created as drafts and published once the SDK packages are out (D-N-40).
+- The Compose service runs with a read-only root file system, no Linux capabilities and `no-new-privileges`.
+- The Docker image carries OCI labels (source, version, revision, licences).
+- `install.sh` retries failed downloads and times out a stuck connection.
 
 ### Fixed
 
 - SQL queries no longer return rows for `trace_id = 'A1…'` with an uppercase hex ID (IDs are lowercase hex), keep raising errors from a failing `ORDER BY` expression inside a filtered subquery, and spill a large sort sooner instead of running out of query memory under parallel execution.
 - The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.
 - The Demo org's coding agent shows its cost step again: since the step, retried runs make about 70% of the cost and cost per run is about 2.7 times the day before.
+- Debug bundles redact the one-time setup token.
+- The self-hosting page said the binary does not phone home; release builds send one anonymous daily heartbeat by default (`CETRA_TELEMETRY=off` turns it off).
+- The Helm chart mounts an `emptyDir` at `/tmp`, so SQLite can write temporary files under the read-only root file system.
+- The commented sample admin password in `deploy/compose/cetra.env.example` was shorter than the 10-character minimum.
+- The docs state the memory a host needs: 8 GiB with the defaults, about 4.5 GiB with the small host profile.
+- The Compose guide says how to download the Compose files.
+- OTLP header examples percent-encode the space after `Bearer` (`Authorization=Bearer%20…`), including the UI's onboarding snippet.
+- The changelog's links to the upgrade and telemetry docs.
 
 ## [0.1.0-rc.5] - 2026-12-07
 
@@ -95,7 +119,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 ### Upgrade notes
 
 - cetra now makes one outbound HTTPS request a day, an anonymous heartbeat to
-  `https://telemetry.cetra.sh` (https://cetra.sh/docs/self-hosting/telemetry/). To turn it off,
+  `https://telemetry.cetra.sh` (https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports). To turn it off,
   set `CETRA_TELEMETRY=off` before you upgrade; otherwise allow that host in your egress rules.
   A `CETRA_TELEMETRY` value other than `off`, `false` or `0` now stops cetra at startup.
 
