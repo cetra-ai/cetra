@@ -7,6 +7,10 @@ import { Aside, TabItem, Tabs } from "@astrojs/starlight/components";
 
 cetra runs as a single self-contained binary with its UI, SQLite metadata, WAL, columnar storage, and query engine embedded, with no external ClickHouse, Postgres, or Redis required. Everything lives in `CETRA_DATA_DIR`, with optional S3-compatible object storage for flushed columnar files and media blobs.
 
+<Aside>
+  With the default settings, plan for **8 GiB of RAM**. A host with 4.5 to 8 GiB needs the [small host profile](/docs/self-hosting/operate/#memory-budgets-and-host-sizing).
+</Aside>
+
 ## Ports
 
 Terminate TLS at a reverse proxy in front of cetra:
@@ -17,6 +21,8 @@ Terminate TLS at a reverse proxy in front of cetra:
 | `4317` | `grpc_addr` | OTLP/gRPC (HTTP/2; `""` disables) |
 | `4318` | `otlp_http_addr` | Dedicated OTLP/HTTP (`""` disables) |
 | `9464` | `metrics_addr` | Unauthenticated Prometheus `/metrics` (off by default; bind privately) |
+
+Behind a proxy, set `CETRA_TRUSTED_PROXIES` to its address range; otherwise every client has the proxy's address, and the per-IP rate limits apply to all of them at once.
 
 <Aside type="caution">
   **Single replica only:** cetra holds an exclusive lock on `<data_dir>/LOCK` and uses local SQLite + WAL. Always run **one replica** per persistent volume (`replicas: 1`), scaling vertically and offloading cold data to S3.
@@ -34,6 +40,8 @@ curl -fsSL https://cetra.sh/install.sh | sudo env CETRA_INSTALL_DIR=/usr/local/b
 sudo useradd --system --home /var/lib/cetra --shell /usr/sbin/nologin cetra
 sudo install -d -m 0750 -o root -g cetra /etc/cetra
 ```
+
+On macOS, a tarball downloaded with a browser is quarantined; `install.sh` is not. Clear it with `xattr -d com.apple.quarantine cetra`.
 
 Write `/etc/cetra/cetra.env` (`chmod 0640`, owned by `root:cetra`):
 
@@ -76,10 +84,14 @@ sudo systemctl enable --now cetra
 </TabItem>
 <TabItem label="Docker Compose">
 
-Multi-arch images (`ghcr.io/cetra-ai/cetra`) run non-root as **`65532:65532`** with `CETRA_DATA_DIR=/data` and a built-in `cetra health` check. Use the manifests in `deploy/compose/`:
+Multi-arch images (`ghcr.io/cetra-ai/cetra`) run non-root as **`65532:65532`** with `CETRA_DATA_DIR=/data` and a built-in `cetra health` check. Download the Compose files of the release:
 
 ```bash
-cd deploy/compose
+VERSION=0.1.0
+mkdir cetra && cd cetra
+for f in compose.yaml compose.s3.yaml cetra.env.example .env.example garage.toml garage-init.sh; do
+  curl -fsSLO "https://raw.githubusercontent.com/cetra-ai/cetra/v$VERSION/deploy/compose/$f"
+done
 cp cetra.env.example cetra.env
 # Set CETRA_PUBLIC_URL, CETRA_TRUSTED_PROXIES, etc. (leave unused vars commented out)
 docker compose up -d
@@ -132,6 +144,8 @@ CETRA_INIT_PROJECT=production
 CETRA_INIT_SECRET_KEY=sk-cetra-...
 CETRA_INIT_READ_KEY=sk-cetra-...
 ```
+
+The setup URL is for a browser: its API checks the `Origin` header. Scripts use the `CETRA_INIT_*` variables.
 
 ## Next steps
 

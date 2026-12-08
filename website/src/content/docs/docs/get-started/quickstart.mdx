@@ -122,6 +122,8 @@ curl -fsSL https://cetra.sh/install.sh | sh
 cetra serve
 ```
 
+The binary is for Linux (x86_64, aarch64) and macOS (arm64); elsewhere, use the container image. The default settings need 8 GiB of RAM; Docker Desktop's VM is often smaller, so raise its memory or use the [small host profile](/docs/self-hosting/operate/#memory-budgets-and-host-sizing).
+
 Or run the container image:
 
 ```bash
@@ -131,7 +133,7 @@ docker run -d --name cetra \
   ghcr.io/cetra-ai/cetra:latest
 ```
 
-On first start, cetra logs a one-time setup URL (`http://localhost:8080/setup?token=…`). Open it in your browser to create your admin account, organization, project, and first `sk-cetra-…` API key, then export the key:
+On first start, cetra logs a one-time setup URL (`http://localhost:8080/setup?token=…`). In Docker, find it with `docker logs cetra 2>&1 | grep setup`. Open it in your browser to create your admin account, organization, project, and first `sk-cetra-…` API key, then export the key:
 
 ```bash
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>

@@ -23,7 +23,7 @@ Pass a project API key with the `ingest` scope as a bearer token. The key identi
 ```bash
 # cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<API_KEY>"
 ```
 
 ## Limits
@@ -35,6 +35,10 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 | Spans per request (`ingest.max_spans_per_request`) | 50,000 | `413` / gRPC `INVALID_ARGUMENT` |
 | Single attribute value (`ingest.max_attribute_bytes`) | 8 MiB | Truncated and recorded in `truncated` |
 | Total in-flight request bytes (`ingest.max_inflight_bytes`) | 256 MiB | `503` with `Retry-After: 1` |
+| OTLP/HTTP request body, received in full | 30 s | `400` |
+| HTTP request headers (idle keep-alive included) | 620 s | Connection closed |
+
+The OTLP/HTTP ports speak HTTP/1.1; use gRPC on 4317 for HTTP/2.
 
 Configure these limits in [Configure](/docs/self-hosting/configure/).
 

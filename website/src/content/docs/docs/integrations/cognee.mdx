@@ -20,7 +20,7 @@ Cognee's tracing is off by default. Turn it on and point the OTLP endpoint at ce
 ```bash
 export COGNEE_TRACING_ENABLED=true
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://<HOST>:4318
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"
 export OTEL_SERVICE_NAME=cognee
 ```
 

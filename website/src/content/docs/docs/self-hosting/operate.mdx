@@ -15,6 +15,16 @@ Run `cetra admin backup` while `cetra serve` is running (target must be an absol
 cetra admin backup --to /var/backups/cetra/2026-12-03 --config /etc/cetra/cetra.toml
 ```
 
+With Docker, mount a backup directory owned by the container's user, then run the command in the container:
+
+```bash
+sudo install -d -o 65532 -g 65532 /srv/cetra-backups
+# Start the container with: -v /srv/cetra-backups:/backups
+docker exec cetra cetra admin backup --to /backups/2026-12-08
+```
+
+With Compose, add `- /srv/cetra-backups:/backups` under the service's `volumes:` and run `docker compose exec cetra cetra admin backup --to /backups/2026-12-08`.
+
 This flushes memtables, snapshots `meta.db` and `catalog.db` atomically, copies `secret.key` (if file-based), and writes `manifest.json` with checksums. In local storage mode it copies/hard-links live `objects/`; in S3 mode it runs `meta-only` (objects stay in S3 for `storage.gc.grace`, default `5m`; raise up to `30d` for point-in-time restores). For a cold backup, stop `cetra serve` (allow 60 s) and copy `data_dir` + S3 prefix.
 
 ### Restoring a backup
@@ -40,8 +50,11 @@ Start a staging restore with **`CETRA_RESTORE_MODE=true`** to inspect data safel
 
 ### Upgrading
 
-1. Take a backup (`cetra admin backup`), then stop `cetra serve` (allow up to 60 s).
-2. Replace the binary, Docker tag, or Helm chart and start `cetra serve` (SQLite migrations run automatically; remove the `*.pre-m<N>` backup files once verified so they don't keep erased GDPR data).
+1. Read the release's `### Upgrade notes` in the [changelog](/docs/platform/changelog/): an upgrade that needs action says so there.
+2. Take a backup (`cetra admin backup`), then stop `cetra serve` (allow up to 60 s).
+3. Replace the binary, Docker tag, or Helm chart and start `cetra serve` (SQLite migrations run automatically; remove the `*.pre-m<N>` backup files once verified so they don't keep erased GDPR data).
+
+With Docker, change the image tag and recreate the container; with Helm, run `helm upgrade` with `--version` (the data volume is kept).
 
 In-place downgrades are refused; to roll back, restore the pre-upgrade backup and run `cetra admin reapply-deletions`.
 
@@ -70,7 +83,7 @@ Stop `cetra serve` and run `cetra admin rotate-encryption-key` (regenerates `sec
 
 - **Defaults:** require **≥ 8 GiB RAM** (`query.max_memory = 2GiB`, `max_memory_total` = half RAM capped at `8GiB`, `metadata_cache_bytes = 512MiB`).
 - **Production target:** **8 vCPU / 32 GiB RAM** handles ~5,000 spans/s sustained (bursts to ~50,000 spans/s). Set `ulimit -n` ≥ `65536`.
-- **Small host profile (~4 GiB RAM):**
+- **Small host profile (about 4.5 GiB RAM):**
 
 ```toml
 [storage.memtable]

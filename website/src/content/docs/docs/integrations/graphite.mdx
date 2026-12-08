@@ -18,7 +18,7 @@ grafi's tracing setup (`setup_tracing`, in its OpenTelemetry guide) builds an OT
 ```bash
 export OTEL_COLLECTOR_ENDPOINT=<HOST>
 export OTEL_COLLECTOR_PORT=4317
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"
 ```
 
 `OTEL_COLLECTOR_ENDPOINT` is the host only, with no scheme; it defaults to `localhost`. `OTEL_COLLECTOR_PORT` defaults to `4317`, the port cetra accepts OTLP/gRPC on. Pass your cetra API key in `OTEL_EXPORTER_OTLP_HEADERS`.

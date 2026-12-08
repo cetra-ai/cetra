@@ -16,7 +16,7 @@ const ORIGIN = "https://cetra.example";
 it("builds the OTel endpoint from the origin", () => {
   const snippet = otelSnippet(ORIGIN);
   expect(snippet).toContain(`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${ORIGIN}/v1/traces`);
-  expect(snippet).toContain('OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer sk-cetra-…"');
+  expect(snippet).toContain('OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20sk-cetra-…"');
   expect(snippet).toContain("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf");
 });
 
@@ -41,7 +41,7 @@ it("keeps the key out of the code", () => {
 
 it("fills a real key into the env lines only", () => {
   const key = "sk-cetra-EXAMPLE0EXAMPLE0EXAMPLE0EXAMPLE0";
-  expect(otelSnippet(ORIGIN, key)).toContain(`Authorization=Bearer ${key}`);
+  expect(otelSnippet(ORIGIN, key)).toContain(`Authorization=Bearer%20${key}`);
   expect(envSnippet(ORIGIN, key)).toContain(key);
   expect(pythonSnippet()).not.toContain(key);
   expect(PLACEHOLDER_KEY).toBe("sk-cetra-…");
@@ -77,7 +77,7 @@ it("detects cloud cells from origin or key and omits CETRA_BASE_URL from SDK sni
 
   const otel = otelSnippet(cloudOrigin, cloudKey);
   expect(otel).toContain(`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${cloudOrigin}/v1/traces`);
-  expect(otel).toContain(`Authorization=Bearer ${cloudKey}`);
+  expect(otel).toContain(`Authorization=Bearer%20${cloudKey}`);
 });
 
 it("keeps onboarding for a preset and drops it when the list is constrained", () => {

@@ -24,7 +24,7 @@ External `http://` and `https://` image/file URLs are kept verbatim and **never 
 <Screenshot src={mediaAudio} label="Traces · Voice desk" alt="Voice-desk span detail showing caller and agent audio waveform players with timestamps and inline transcripts underneath." />
 
 - **Audio:** renders with an interactive waveform player (`Space` to play/pause, `←`/`→` to seek ±5s) backed by HTTP byte-range streaming. Model-provided transcripts (such as OpenAI's `message.audio.transcript`) appear directly under the player and are preserved even if an oversized audio blob is dropped.
-- **Images & files:** images open in a lightbox on click; PDFs and other binary files open or download in a new tab.
+- **Images & files:** images open in a lightbox on click; Images (except SVG), audio, video and PDFs open in a new tab; any other type downloads as a file.
 - **Storage & GC:** blobs live per project on local disk (`<data_dir>/objects/media/<project_id>/<sha256>`) or S3, deduplicated automatically, and garbage-collected once no live spans reference them. Direct fetch: `GET /api/v1/projects/{project}/media/{sha256}`.
 
 ## Size limits

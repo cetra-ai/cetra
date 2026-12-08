@@ -64,7 +64,7 @@ const SETUP = [
         lang: "shellscript",
         code: [
           "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
-          'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+          'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"',
           "# then start any OpenTelemetry SDK or collector",
         ].join("\n"),
       },

@@ -71,7 +71,7 @@ it("shows snippets for a secret key", async () => {
   const { user } = setup();
   render(<Harness secret={SK_SECRET} showSnippets onDone={vi.fn()} />);
   expect(screen.getByRole("tab", { name: "OTel env vars" })).toBeInTheDocument();
-  expect(screen.getByRole("dialog")).toHaveTextContent(`Authorization=Bearer ${SK_SECRET}`);
+  expect(screen.getByRole("dialog")).toHaveTextContent(`Authorization=Bearer%20${SK_SECRET}`);
   await user.click(screen.getByRole("tab", { name: "Python" }));
   expect(screen.getByRole("dialog")).toHaveTextContent(`export CETRA_API_KEY=${SK_SECRET}`);
   expect(screen.getByRole("dialog")).toHaveTextContent("CETRA_BASE_URL=");

@@ -55,7 +55,7 @@
   <!-- Step 3: Columnar Storage + Catalog -->
   <rect x="604" y="54" width="188" height="98" rx="8" class="box" />
   <text x="698" y="77" text-anchor="middle" class="title">3. Columnar + Catalog</text>
-  <text x="698" y="97" text-anchor="middle" class="sub">.statam / .stpk on disk/S3</text>
+  <text x="698" y="97" text-anchor="middle" class="sub">.cetra / .ctpk on disk/S3</text>
   <text x="698" y="113" text-anchor="middle" class="sub">background compaction</text>
   <text x="698" y="129" text-anchor="middle" class="sub">catalog.db (SQLite)</text>
 
@@ -67,7 +67,7 @@
   <!-- Step 4b: Vectorized Query Engine -->
   <rect x="424" y="182" width="368" height="58" rx="8" class="box" />
   <text x="608" y="206" text-anchor="middle" class="title">4. Vectorized Query Engine (cetra-query)</text>
-  <text x="608" y="224" text-anchor="middle" class="sub">reads live memtable + .statam files uniformly</text>
+  <text x="608" y="224" text-anchor="middle" class="sub">reads live memtable + .cetra files uniformly</text>
 
   <!-- Step 5: Server Layer -->
   <rect x="194" y="264" width="598" height="38" rx="8" class="box" />

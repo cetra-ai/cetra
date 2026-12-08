@@ -14,7 +14,7 @@ If you configure OpenTelemetry via environment variables, point `OTEL_EXPORTER_O
 ```bash
 # HTTP (default): OTLP/HTTP SDKs append /v1/traces automatically
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
 ```
 
 To export over gRPC on a self-hosted server, target port `4317`:
@@ -22,7 +22,7 @@ To export over gRPC on a self-hosted server, target port `4317`:
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT="http://localhost:4317"
 export OTEL_EXPORTER_OTLP_PROTOCOL="grpc"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
 ```
 
 If you wire the exporter in code instead of `phoenix.otel.register(...)`, pass `<CETRA_URL>/v1/traces` directly to `OTLPSpanExporter` / `OTLPTraceExporter`:
