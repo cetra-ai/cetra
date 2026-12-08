@@ -16,7 +16,7 @@ export function sdkInfersBaseUrl(origin: string, key?: string): boolean {
 export function otelSnippet(origin: string, key: string = PLACEHOLDER_KEY): string {
   return [
     `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${origin}/v1/traces`,
-    `OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer ${key}"`,
+    `OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20${key}"`,
     "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf",
   ].join("\n");
 }

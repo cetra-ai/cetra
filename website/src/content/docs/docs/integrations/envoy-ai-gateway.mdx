@@ -16,7 +16,7 @@ The gateway reads the standard OpenTelemetry environment variables:
 ```bash
 export OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=<CETRA_URL>/v1/traces
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer $CETRA_API_KEY"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20$CETRA_API_KEY"
 export OTEL_SERVICE_NAME=aigw
 export OTEL_TRACES_EXPORTER=otlp
 export OTEL_METRICS_EXPORTER=none

@@ -89,7 +89,7 @@ Set both AppContext switches before the kernel is built: the first emits the mod
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"
 export OTEL_SERVICE_NAME=my-app
 ```
 

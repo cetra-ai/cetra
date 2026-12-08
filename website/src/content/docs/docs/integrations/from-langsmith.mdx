@@ -64,7 +64,7 @@ If you already enabled `LANGSMITH_OTEL_ENABLED=true` or emit standard OpenTeleme
 ```bash
 # cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
 ```
 
 Replace `<CETRA_URL>` with your cetra server base URL (OTLP/HTTP SDKs append `/v1/traces` automatically) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.

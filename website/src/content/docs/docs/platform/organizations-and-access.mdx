@@ -40,7 +40,7 @@ Send bearer tokens in `Authorization: Bearer <token>`. All credentials are store
 <summary>Self-hosted sign-up, invitations & password resets</summary>
 
 - **Sign-up policy:** configure `CETRA_AUTH_SIGNUP` (`invite_only` default, `open`, or `disabled`), `CETRA_AUTH_SIGNUP_DOMAINS`, and `CETRA_AUTH_DISABLE_PASSWORD` (instance admins keep break-glass login at `/login?password=1`).
-- **Invitations & resets:** invites under **Org Settings → Members** last 7 days (copyable link when SMTP is not configured). Without SMTP, reset a user's password via `cetra admin reset-password --email <EMAIL>` or **Admin → Users**.
+- **Invitations & resets:** invites under **Org Settings → Members** last 7 days (copyable link when SMTP is not configured). Without SMTP, reset a user's password via `cetra admin reset-password --email <EMAIL>` or **Admin → Users**. An org can create at most 100 invitations per 24 hours.
 
 </details>
 
