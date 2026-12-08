@@ -1002,6 +1002,8 @@ export type Profile = {
   users: Users;
   /** Trace 0 is a 10,000-span, 60 s trace, 30 s old (support's large-trace check). */
   bigFirstTrace: boolean;
+  /** Whether the traces take their model's pace and prompt caching (`MODEL_TRAITS`); off by default. */
+  modelTraits?: true;
   turns: readonly [Turn, ...Turn[]];
   /** The tool span's call: its arguments and result, from the trace index. */
   tool: (traceIndex: number) => {
@@ -1433,6 +1435,10 @@ function markedSummary(
   }
   // The status-derived scores (`profile.scores`) follow the errored flag, so they are drawn again when a mark
   // changes it. The mark's own scores then replace theirs by name.
+  const cache =
+    trace.cache_read_tokens === undefined
+      ? undefined
+      : cacheOf(inputTokens, profile, trace.models[0]);
   const errored = errorCount > 0;
   const baseScores =
     errored !== trace.error_count > 0 ? profile.scores(index, errored) : trace.scores;
@@ -1450,6 +1456,7 @@ function markedSummary(
     llm_count: trace.llm_count + marked.filter((span) => span.kind === "llm").length,
     input_tokens: inputTokens,
     output_tokens: outputTokens,
+    ...(cache ? { cache_read_tokens: cache.read, cache_write_tokens: cache.write } : {}),
     total_tokens: inputTokens + outputTokens,
     cost_total: costTotal,
     scores: mark.scores ? markedScores(baseScores, index, mark.scores) : baseScores,
@@ -1478,6 +1485,44 @@ function markedScores(
     }
   }
   return result;
+}
+
+/**
+ * How a model's generated traces differ from the profile's draw, with no random draw of their own:
+ * a latency factor and the share of the input read from the prompt cache. Only a profile with
+ * `modelTraits` applies them, so the other stories keep the data they were tuned on; the code
+ * agent's per-model charts (latency by model, cost vs latency, tokens by type) need models that
+ * differ. A model not listed keeps the profile's draw and caches nothing.
+ */
+const MODEL_TRAITS: Readonly<Record<string, { latency: number; cached: number }>> = {
+  "claude-sonnet-4-5": { latency: 1.1, cached: 0.6 },
+  "claude-haiku-4-5": { latency: 0.45, cached: 0.5 },
+  "gpt-5.3-codex": { latency: 1.35, cached: 0.5 },
+  "gemini-2.5-pro": { latency: 0.85, cached: 0.3 },
+  "glm-5.3": { latency: 1.7, cached: 0.2 },
+  "deepseek-v3.2": { latency: 1.5, cached: 0.45 },
+};
+
+const NO_TRAITS = { latency: 1, cached: 0 };
+
+function traitsOf(
+  profile: Profile,
+  model: string | undefined,
+): { latency: number; cached: number } {
+  if (!profile.modelTraits || model === undefined) {
+    return NO_TRAITS;
+  }
+  return MODEL_TRAITS[model] ?? NO_TRAITS;
+}
+
+/** A generated trace's prompt cache reads and writes, from its input and its model. */
+function cacheOf(
+  input: number,
+  profile: Profile,
+  model: string | undefined,
+): { read: number; write: number } {
+  const cached = traitsOf(profile, model).cached;
+  return { read: Math.floor(input * cached), write: Math.floor(input * cached * 0.08) };
 }
 
 function traceSummary(
@@ -1519,11 +1564,16 @@ function traceSummary(
   const tags = pickTags(rng, profile);
   // A short-tagged trace is rescaled, with no new random draw. Trace 0 keeps its 60 s.
   const shortTag = profile.shortTag;
-  const durationMs =
+  const taggedMs =
     shortTag && !bigFirst && tags.includes(shortTag.tag)
       ? shortTag.min +
         Math.floor(((drawnMs - profile.duration.min) * shortTag.span) / profile.duration.span)
       : drawnMs;
+  // Trace 0 keeps its 60 s; every other trace takes its model's pace.
+  const durationMs = bigFirst
+    ? taggedMs
+    : Math.max(1, Math.round(taggedMs * traitsOf(profile, model).latency));
+  const cache = cacheOf(inputTokens, profile, model);
   const metadata: Record<string, string> = {};
   if (experiment) {
     metadata["cetra.experiment_id"] = `exp-${String(index % 12).padStart(2, "0")}`;
@@ -1553,6 +1603,7 @@ function traceSummary(
     llm_count: llmCount(spanCount, profile),
     input_tokens: inputTokens,
     output_tokens: outputTokens,
+    ...(cache.read > 0 ? { cache_read_tokens: cache.read, cache_write_tokens: cache.write } : {}),
     total_tokens: inputTokens + outputTokens,
     cost_total:
       Math.round(inputTokens * profile.price.input + outputTokens * profile.price.output) /

@@ -6,7 +6,7 @@ import dashboardDocument from "../../../fixtures/api/static/dashboard.json";
 import staleDocument from "../../../fixtures/api/static/dashboard-stale.json";
 import dashboardsDocument from "../../../fixtures/api/static/dashboards.json";
 import meDocument from "../../../fixtures/api/static/me.json";
-import { projectOfRef } from "./projects";
+import { projectOfRef, type StoryId } from "./projects";
 import { STORY_DASHBOARD_STORIES } from "./story-dashboards";
 
 const LIST = "/api/v1/projects/:project/dashboards";
@@ -20,6 +20,11 @@ const DEFAULT_PAGE = 50;
 let dashboards: Dashboard[] = [];
 /** The project's stored Overview; undefined while it shows the built-in preset. */
 let storedOverview: Dashboard | undefined;
+/**
+ * The story projects that keep an Overview of their own (the Demo org's, D-C-35), by story; a
+ * story's entry is undefined once its Overview is reset to the preset.
+ */
+let storyOverviews = new Map<StoryId, Dashboard | undefined>();
 
 /** The fixture dashboards: the list entries, with the definition of the one that has it. */
 export function seedDashboards(): Dashboard[] {
@@ -33,16 +38,45 @@ export function seedDashboards(): Dashboard[] {
 }
 
 /**
- * Handlers for one in-memory store. Calling this replaces the store with `initial`, and the
- * stored Overview with `overview` (absent: the project shows the preset).
+ * Handlers for one in-memory store. Calling this replaces the store with `initial`, the stored
+ * Overview with `overview` (absent: the project shows the preset), and gives each story project in
+ * `stories` that Overview of its own instead.
  */
 export function dashboardHandlers(
   initial: readonly Dashboard[],
   overview?: Dashboard,
+  stories: Partial<Record<StoryId, Dashboard>> = {},
 ): HttpHandler[] {
   dashboards = initial.map((dashboard) => structuredClone(dashboard));
   storedOverview = overview === undefined ? undefined : structuredClone(overview);
+  storyOverviews = new Map(
+    Object.entries(stories).map(([story, dashboard]) => [
+      story as StoryId,
+      structuredClone(dashboard),
+    ]),
+  );
   return handlers;
+}
+
+/** The story of a project that keeps its own Overview, or undefined for the shared one. */
+function overviewStory(project: unknown): StoryId | undefined {
+  const story = projectOfRef(typeof project === "string" ? project : undefined)?.story;
+  return story !== undefined && storyOverviews.has(story) ? story : undefined;
+}
+
+/** A project's stored Overview; undefined while it shows the preset. */
+function overviewOf(project: unknown): Dashboard | undefined {
+  const story = overviewStory(project);
+  return story === undefined ? storedOverview : storyOverviews.get(story);
+}
+
+function setOverviewOf(project: unknown, overview: Dashboard | undefined): void {
+  const story = overviewStory(project);
+  if (story === undefined) {
+    storedOverview = overview;
+  } else {
+    storyOverviews.set(story, overview);
+  }
 }
 
 const handlers: HttpHandler[] = [
@@ -90,8 +124,12 @@ const handlers: HttpHandler[] = [
     return HttpResponse.json(dashboard, { status: 201 });
   }),
   // The Overview's routes come before `ONE`, so `overview` is never read as an id.
-  http.get(OVERVIEW, () => (storedOverview ? HttpResponse.json(storedOverview) : notFound())),
-  http.put(OVERVIEW, async ({ request }) => {
+  http.get(OVERVIEW, ({ params }) => {
+    const overview = overviewOf(params.project);
+    return overview ? HttpResponse.json(overview) : notFound();
+  }),
+  http.put(OVERVIEW, async ({ params, request }) => {
+    const current = overviewOf(params.project);
     const body = await readJson(request);
     if (!body || (body.version !== undefined && typeof body.version !== "number")) {
       return problem(400, "bad_request", "Bad Request");
@@ -106,10 +144,10 @@ const handlers: HttpHandler[] = [
     }
     // Without a stored Overview, the first save creates it at version 1 and names no version; a
     // stored one is saved at the version the caller read. Anything else is a 409 with the stored one.
-    const stored = storedOverview?.version ?? 0;
-    if (storedOverview === undefined && body.version === undefined) {
+    const stored = current?.version ?? 0;
+    if (current === undefined && body.version === undefined) {
       const now = new Date().toISOString();
-      storedOverview = {
+      const created: Dashboard = {
         id: uuidv7(),
         name: "Overview",
         definition,
@@ -119,22 +157,24 @@ const handlers: HttpHandler[] = [
         created_at: now,
         updated_at: now,
       };
-      return HttpResponse.json(storedOverview, { status: 201 });
+      setOverviewOf(params.project, created);
+      return HttpResponse.json(created, { status: 201 });
     }
-    if (storedOverview === undefined || body.version !== stored) {
+    if (current === undefined || body.version !== stored) {
       return staleOverview(stored);
     }
-    storedOverview = {
-      ...storedOverview,
+    const saved: Dashboard = {
+      ...current,
       definition,
       version: stored + 1,
       updated_by: meDocument.user.id,
       updated_at: new Date().toISOString(),
     };
-    return HttpResponse.json(storedOverview);
+    setOverviewOf(params.project, saved);
+    return HttpResponse.json(saved);
   }),
-  http.delete(OVERVIEW, () => {
-    storedOverview = undefined;
+  http.delete(OVERVIEW, ({ params }) => {
+    setOverviewOf(params.project, undefined);
     return new HttpResponse(null, { status: 204 });
   }),
   http.get(ONE, ({ params }) => {
