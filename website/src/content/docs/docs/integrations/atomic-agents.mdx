@@ -13,7 +13,7 @@ pip install atomic-agents instructor openai opentelemetry-sdk opentelemetry-expo
 
 ## Set up
 
-The instrumentor writes its spans to the tracer provider you pass it. Point an OTLP exporter at cetra and pass the provider when you instrument. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
+The instrumentor writes its spans to the tracer provider you pass it. Point an OTLP exporter at cetra and pass the provider when you instrument. Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted), and set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
 
 {/* untested: calls OpenAI through Atomic Agents and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```python
@@ -42,7 +42,7 @@ provider = TracerProvider()
 provider.add_span_processor(
     BatchSpanProcessor(
         OTLPSpanExporter(
-            endpoint="http://<HOST>:8080/v1/traces",
+            endpoint="<CETRA_URL>/v1/traces",
             headers={"Authorization": f"Bearer {os.environ['CETRA_API_KEY']}"},
         )
     )
