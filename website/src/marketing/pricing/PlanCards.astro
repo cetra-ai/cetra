@@ -23,37 +23,40 @@ const PLAN_EXTRAS: Record<
 > = {
   free: {
     leadBullet: "Full product: traces, SQL, LLM judges, prompts & MCP",
-    extraBullets: ["EU or US region"],
+    extraBullets: ["EU or US region", "No credit card required"],
   },
   starter: {
     leadBullet: "Everything in Free, plus:",
-    seatsLabel: "Unlimited seats and projects",
-    extraBullets: ["Hard spend cap: no surprise bills"],
+    seatsLabel: "Unlimited seats and projects ($0 per seat)",
+    extraBullets: ["Hard monthly spend cap: zero surprise bills"],
   },
   pro: {
-    badge: "For production",
+    badge: "Recommended",
     leadBullet: "Everything in Starter, plus:",
     rulesLabel:
       "Unlimited alert rules, online evaluation rules, annotation queues and issue sources",
     extraBullets: [
       "Per-project retention controls",
-      "Eligible for Teams add-on (OIDC SSO & project roles)",
+      "Eligible for Teams add-on (OIDC SSO, project roles & Slack)",
     ],
   },
 };
 
 const TRUST_POINTS = [
   {
-    title: "No per-seat tax",
-    detail: "Unlimited seats on Starter and Pro; viewers are free on every plan.",
+    title: "Zero per-seat tax",
+    detail:
+      "10 engineers on Starter cost $30/month, not $390/month. Viewers are free on every plan.",
   },
   {
-    title: "Hard spend caps",
-    detail: "Set a monthly cap on paid plans so a traffic spike never brings a surprise bill.",
+    title: "Half the usage rate, hard cap",
+    detail:
+      "Extra units start at $4 per 100k and drop to $3 above 10M and $2 above 50M. Cap your spend anytime.",
   },
   {
-    title: "Same MIT binary",
-    detail: "EU or US cloud hosting today, or move your data to your own server anytime.",
+    title: "Zero lock-in",
+    detail:
+      "Cloud runs the same MIT binary you can self-host. Export your data or move to your own server anytime.",
   },
 ] as const;
 ---
@@ -87,7 +90,7 @@ const TRUST_POINTS = [
             {plan.overage && (
               <li>
                 <span>
-                  Then {formatMoney(OVERAGE_PER_100K)} per 100,000
+                  Then {formatMoney(OVERAGE_PER_100K)} per 100k, down to $2 at volume
                   <a class="calc-link" href="#calc-title">Estimate cost ↓</a>
                 </span>
               </li>

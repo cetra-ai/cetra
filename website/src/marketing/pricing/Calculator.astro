@@ -28,7 +28,10 @@ function initialBreakdown(plan: (typeof PLANS)[number], total: number): string {
   if (price === null) return `Includes up to ${formatUnits(plan.includedUnits)} units`;
   const extra = Math.max(0, total - plan.includedUnits);
   if (extra === 0) return `Covered by ${formatUnits(plan.includedUnits)} included units`;
-  return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra × $${OVERAGE_PER_100K}/100k`;
+  if (extra > 10_000_000) {
+    return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra (tiered $4 / $3 / $2 per 100k)`;
+  }
+  return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra at $${OVERAGE_PER_100K}/100k`;
 }
 
 const PLAN_FIT: Record<string, string> = {
@@ -165,9 +168,10 @@ const PLAN_FIT: Record<string, string> = {
 
   <p class="visually-hidden" role="status" id="calc-status"></p>
   <p class="muted note" id="calc-note">
-    Set a spend cap on any paid plan: ingestion stops at the cap. Usage over the included amount is
-    billed per unit. Above 25M units/month? <a href="/contact/?topic=cloud-enterprise">Talk to us</a> for
-    volume pricing.
+    Volume discounts apply automatically: $4 per 100k up to 10M extra units, $3 from 10M to 50M,
+    and $2 above 50M. Set a hard spend cap on any paid plan so ingestion stops at your limit. Above
+    50M units/month? <a href="/contact/?topic=cloud-enterprise">Talk to us</a> for custom volume
+    pricing.
   </p>
 </div>
 
@@ -230,7 +234,10 @@ const PLAN_FIT: Record<string, string> = {
     if (price === null) return `Includes up to ${formatUnits(plan.includedUnits)} units`;
     const extra = Math.max(0, units - plan.includedUnits);
     if (extra === 0) return `Covered by ${formatUnits(plan.includedUnits)} included units`;
-    return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra × $${OVERAGE_PER_100K}/100k`;
+    if (extra > 10_000_000) {
+      return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra (tiered $4 / $3 / $2 per 100k)`;
+    }
+    return `${formatMoney(plan.priceMonthly)} base + ${formatUnits(extra)} extra at $${OVERAGE_PER_100K}/100k`;
   }
 
   let timer: number | undefined;

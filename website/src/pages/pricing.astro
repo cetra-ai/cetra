@@ -20,7 +20,7 @@ import Price from "../marketing/pricing/Price.astro";
 import PricingFaq from "../marketing/pricing/PricingFaq.astro";
 
 const description =
-  "cetra Cloud plans from free to Pro, and free self-hosting with no limits. Pay for spans and scores, with a spend cap.";
+  "Predictable cetra Cloud plans with unlimited seats and volume discounts down to $2 per 100k, or free MIT self-hosting with no limits.";
 const jsonLd = [
   softwareApplicationSchema({ plans: PLANS }),
   faqPageSchema(PRICING_FAQ),
@@ -45,9 +45,9 @@ const jsonLd = [
         level={1}
         align="center"
         eyebrow="Pricing"
-        title="Free to start. Free to self-host."
+        title="Predictable pricing. Zero per-seat tax."
         id="pricing-title"
-        lede="cetra Cloud bills by usage, with unlimited seats on paid plans and a hard spend cap. Self-hosted cetra is MIT-licensed with no limits."
+        lede="Unlimited seats on every paid Cloud plan, half the industry usage rate, and automatic volume discounts down to $2 per 100k. Or self-host the MIT binary free forever."
       />
     </Section>
   </div>
@@ -69,7 +69,7 @@ const jsonLd = [
           eyebrow="Estimate"
           title="What will it cost?"
           id="calc-title"
-          lede="Pick a preset or drag the sliders for your monthly spans and scores. List price before volume discounts."
+          lede="Pick a preset or drag the sliders for your monthly spans and scores. Includes automatic volume discounts ($4, $3 and $2 per 100k)."
         />
         <Calculator />
       </Section>
@@ -126,7 +126,9 @@ const jsonLd = [
               {SELF_HOSTED.licence.features.map((feature) => <li>{feature}</li>)}
               <li>{SELF_HOSTED.licence.support}</li>
             </ul>
-            <p class="muted licence-note">Priced for your company.</p>
+            <p class="muted licence-note">
+              Built for regulated and air-gapped teams. Offline signed licence key, zero phone-home.
+            </p>
             <div class="actions">
               <Button href="/contact/?topic=self-hosted-licence">Talk to us</Button>
             </div>

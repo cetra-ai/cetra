@@ -62,6 +62,11 @@ export const PRICING_FAQ = [
       "One span or one score sent to cetra. A trace with 20 spans is 20 units. Scores from your LLM judges count too; the spans of the judge calls do not.",
   },
   {
+    question: "How do volume discounts work?",
+    answerText:
+      "Usage above your plan's included units is tiered automatically each month: $4 per 100,000 units up to 10M, $3 per 100,000 from 10M to 50M, and $2 per 100,000 above 50M. You can set a hard spend cap on any paid plan so ingestion stops at your limit.",
+  },
+  {
     question: "What happens at the limit?",
     answerText:
       "On Free, cetra stops accepting new spans and scores for the rest of the month and tells you why. On paid plans, ingestion continues and the extra units are billed, unless you set a spend cap.",
