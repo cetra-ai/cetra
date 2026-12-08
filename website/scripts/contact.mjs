@@ -1,6 +1,7 @@
-// Web-Standard handler for POST /api/contact (D-AO-13, Design D3): zero Node built-ins and
+// Web-Standard handler for POST /api/contact (D-AO-13, D-W-33): zero Node built-ins and
 // zero cloudflare:* imports so it runs both in the Cloudflare Worker (without nodejs_compat) and
-// under `node --test`. Never logs payload content, emails, or other PII.
+// under `node --test`. Delivers through Scaleway Transactional Email's HTTP API. Never logs
+// payload content, emails, keys, or other PII: only status codes and sizes.
 
 export const CONTACT_TOPICS = /** @type {const} */ ([
   "self-hosted-licence",
@@ -12,8 +13,11 @@ export const MAX_BODY_BYTES = 16_384;
 export const MIN_ELAPSED_MS = 1_500;
 export const TURNSTILE_ACTION = "contact";
 export const TURNSTILE_VERIFY_URL = "https://challenges.cloudflare.com/turnstile/v0/siteverify";
-export const DEFAULT_FROM = "contact@cetra.sh";
+export const DEFAULT_FROM = "no-reply@cetra.sh";
+export const FROM_NAME = "cetra.sh contact form";
 export const DEFAULT_TO = "hello@cetra.sh";
+export const DEFAULT_TEM_REGION = "fr-par";
+export const DELIVERY_ERROR = "Could not deliver your message. Email hello@cetra.sh directly.";
 
 const EMAIL_RE = /^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+$/;
 const LOCAL_HOST_RE = /^(localhost|127\.0\.0\.1)(:\d+)?$/;
@@ -32,53 +36,6 @@ export function sanitizeHeader(value) {
     if (code >= 0x20 && code !== 0x7f) out += ch;
   }
   return out.trim();
-}
-
-/**
- * Encodes a Uint8Array as Base64 using pure Web Standards (zero Node built-ins).
- * @param {Uint8Array} bytes
- * @returns {string}
- */
-function bytesToBase64(bytes) {
-  let binary = "";
-  for (const b of bytes) binary += String.fromCharCode(b);
-  return btoa(binary);
-}
-
-/**
- * RFC 2047 UTF-8 Base64 header encoder: returns plain ASCII unchanged; when non-ASCII
- * characters are present, chunks on Unicode code-point boundaries so each chunk is
- * <= 39 UTF-8 bytes (<= 52 Base64 chars -> <= 64 chars per `=?UTF-8?B?...?=` token,
- * keeping even the first `Subject: ` line <= 73 chars and strictly within RFC 2047 §2's
- * 75-char limit) and joins with `\r\n `.
- * @param {string} value
- * @returns {string}
- */
-export function encodeHeaderWord(value) {
-  let ascii = true;
-  for (let i = 0; i < value.length; i++) {
-    if (value.charCodeAt(i) > 0x7e) {
-      ascii = false;
-      break;
-    }
-  }
-  if (ascii) return value;
-  const encoder = new TextEncoder();
-  const words = [];
-  /** @type {number[]} */
-  let chunk = [];
-  for (const cp of value) {
-    const encoded = encoder.encode(cp);
-    if (chunk.length > 0 && chunk.length + encoded.length > 39) {
-      words.push(`=?UTF-8?B?${bytesToBase64(new Uint8Array(chunk))}?=`);
-      chunk = [];
-    }
-    for (const b of encoded) chunk.push(b);
-  }
-  if (chunk.length > 0) {
-    words.push(`=?UTF-8?B?${bytesToBase64(new Uint8Array(chunk))}?=`);
-  }
-  return words.join("\r\n ");
 }
 
 /**
@@ -261,57 +218,71 @@ export function parsePayload(rawText, nowMs = Date.now()) {
 }
 
 /**
- * @param {{ from: string, to: string, replyTo: string, name: string, company: string, topic: string, message: string, date?: Date, messageId?: string }} opts
+ * The Scaleway Transactional Email "create email" URL for a region.
+ * @param {string} region
  * @returns {string}
  */
-export function buildMimeMessage({
-  from,
-  to,
-  replyTo,
-  name,
-  company,
-  topic,
-  message,
-  date = new Date(),
-  messageId,
-}) {
-  const safeFrom = sanitizeHeader(from);
-  const safeTo = sanitizeHeader(to);
+export function temEmailsUrl(region) {
+  return `https://api.scaleway.com/transactional-email/v1alpha1/regions/${encodeURIComponent(region)}/emails`;
+}
+
+/**
+ * Builds the JSON body of Scaleway TEM's `POST .../emails`. The visitor's address goes in
+ * Reply-To only; From is a fixed sender on the verified cetra.sh domain.
+ * @param {{ from: string, to: string, projectId: string, replyTo: string, name: string, company: string, topic: string, message: string }} opts
+ */
+export function buildTemEmail({ from, to, projectId, replyTo, name, company, topic, message }) {
   const safeReplyTo = sanitizeHeader(replyTo);
   const safeName = sanitizeHeader(name);
   const safeCompany = sanitizeHeader(company);
   const safeTopic = sanitizeHeader(topic);
 
   const rawSubject = `[cetra contact - ${safeTopic}] ${safeName}${safeCompany ? ` (${safeCompany})` : ""}`;
-  const truncatedSubject = Array.from(rawSubject).slice(0, 160).join("");
-  const subject = encodeHeaderWord(truncatedSubject);
-  const id = sanitizeHeader(messageId ?? `<${crypto.randomUUID()}@cetra.sh>`);
+  const subject = Array.from(rawSubject).slice(0, 160).join("");
 
-  const normalizedMessage = message.replace(/\r\n|\r/g, "\n").replace(/\n/g, "\r\n");
-  const bodyLines = [`Topic: ${safeTopic}`, `Name: ${safeName}`, `Email: ${safeReplyTo}`];
-  if (safeCompany) bodyLines.push(`Company: ${safeCompany}`);
-  bodyLines.push("", normalizedMessage);
-  const plainBody = bodyLines.join("\r\n");
+  const lines = [`Topic: ${safeTopic}`, `Name: ${safeName}`, `Email: ${safeReplyTo}`];
+  if (safeCompany) lines.push(`Company: ${safeCompany}`);
+  lines.push("", message.replace(/\r\n|\r/g, "\n"));
 
-  const b64Body = bytesToBase64(new TextEncoder().encode(plainBody));
-  const wrappedBodyLines = [];
-  for (let i = 0; i < b64Body.length; i += 76) {
-    wrappedBodyLines.push(b64Body.slice(i, i + 76));
+  return {
+    from: { email: from, name: FROM_NAME },
+    to: [{ email: to }],
+    subject,
+    text: lines.join("\n"),
+    project_id: projectId,
+    additional_headers: [{ key: "Reply-To", value: safeReplyTo }],
+  };
+}
+
+/**
+ * Sends one email through Scaleway TEM. Logs only the HTTP status or the error's class.
+ * @param {{ secretKey: string, region: string, email: ReturnType<typeof buildTemEmail>, fetchImpl?: typeof fetch }} opts
+ * @returns {Promise<boolean>}
+ */
+export async function sendTemEmail({ secretKey, region, email, fetchImpl = fetch }) {
+  const body = JSON.stringify(email);
+  const bytes = new TextEncoder().encode(body).byteLength;
+  let response;
+  try {
+    response = await fetchImpl(temEmailsUrl(region), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Auth-Token": secretKey },
+      body,
+      signal: AbortSignal.timeout(10_000),
+    });
+  } catch (err) {
+    console.error("contact: TEM request failed", {
+      error: err instanceof Error ? err.name : "unknown",
+      bytes,
+    });
+    return false;
   }
-
-  const headers = [
-    `From: ${safeFrom}`,
-    `To: ${safeTo}`,
-    `Reply-To: ${safeReplyTo}`,
-    `Subject: ${subject}`,
-    `Date: ${date.toUTCString()}`,
-    `Message-ID: ${id}`,
-    "MIME-Version: 1.0",
-    "Content-Type: text/plain; charset=utf-8",
-    "Content-Transfer-Encoding: base64",
-  ];
-
-  return `${headers.join("\r\n")}\r\n\r\n${wrappedBodyLines.join("\r\n")}`;
+  await response.body?.cancel().catch(() => {});
+  if (!response.ok) {
+    console.error("contact: TEM rejected the email", { status: response.status, bytes });
+    return false;
+  }
+  return true;
 }
 
 /**
@@ -370,7 +341,7 @@ function json(status, body) {
 /**
  * @param {Request} request
  * @param {Record<string, any>} env
- * @param {{ createEmailMessage?: (from: string, to: string, raw: string) => unknown, fetchImpl?: typeof fetch, now?: () => number }} [deps]
+ * @param {{ fetchImpl?: typeof fetch, now?: () => number }} [deps]
  * @returns {Promise<Response>}
  */
 export async function handleContact(request, env, deps = {}) {
@@ -429,30 +400,30 @@ export async function handleContact(request, env, deps = {}) {
     }
   }
 
-  const from = env?.CONTACT_FROM || DEFAULT_FROM;
-  const to = env?.CONTACT_TO || DEFAULT_TO;
-  const rawMime = buildMimeMessage({
-    from,
-    to,
+  if (!env?.SCALEWAY_TEM_SECRET_KEY) return json(200, { ok: true, dryRun: true });
+  if (!env.SCALEWAY_TEM_PROJECT_ID) {
+    return json(500, {
+      ok: false,
+      error: "Email delivery is misconfigured. Email hello@cetra.sh directly.",
+    });
+  }
+
+  const email = buildTemEmail({
+    from: env.CONTACT_FROM || DEFAULT_FROM,
+    to: env.CONTACT_TO || DEFAULT_TO,
+    projectId: env.SCALEWAY_TEM_PROJECT_ID,
     replyTo: parsed.value.email,
     name: parsed.value.name,
     company: parsed.value.company,
     topic: parsed.value.topic,
     message: parsed.value.message,
-    date: new Date(now()),
   });
-
-  if (env?.CONTACT_MAIL?.send && deps.createEmailMessage) {
-    try {
-      await env.CONTACT_MAIL.send(deps.createEmailMessage(from, to, rawMime));
-    } catch {
-      return json(502, {
-        ok: false,
-        error: "Could not deliver your message. Email hello@cetra.sh directly.",
-      });
-    }
-    return json(200, { ok: true });
-  }
-
-  return json(200, { ok: true, dryRun: true });
+  const sent = await sendTemEmail({
+    secretKey: env.SCALEWAY_TEM_SECRET_KEY,
+    region: env.SCALEWAY_TEM_REGION || DEFAULT_TEM_REGION,
+    email,
+    fetchImpl: deps.fetchImpl,
+  });
+  if (!sent) return json(502, { ok: false, error: DELIVERY_ERROR });
+  return json(200, { ok: true });
 }

@@ -15,15 +15,13 @@
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
+  // /api/contact sends to hello@cetra.sh from no-reply@cetra.sh through Scaleway Transactional
+  // Email (D-W-37), region fr-par. Its secrets SCALEWAY_TEM_SECRET_KEY and SCALEWAY_TEM_PROJECT_ID
+  // are set with `wrangler secret put`; without the key it answers a dry run (previews, local dev).
+  // A `vars` entry CONTACT_FROM, CONTACT_TO or SCALEWAY_TEM_REGION overrides those defaults.
   "vars": {
     "TURNSTILE_HOSTNAMES": "cetra.sh"
   },
-  "send_email": [
-    {
-      "name": "CONTACT_MAIL",
-      "destination_address": "hello@cetra.sh"
-    }
-  ],
   "ratelimits": [
     {
       "name": "CONTACT_RATE_LIMIT",
@@ -34,7 +32,8 @@
       }
     }
   ],
-  // Nothing is logged (D-AO-13), whatever the dashboard's default is.
+  // Workers Logs stay off (D-AO-13), whatever the dashboard's default is; a failed contact
+  // delivery prints its status and size only, visible in `wrangler tail`.
   "observability": { "enabled": false },
   // Production is served on the attached cetra.sh custom domain only (workers_dev disabled to avoid duplicate-host indexing); PR previews keep preview_urls.
   "workers_dev": false,
