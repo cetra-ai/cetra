@@ -10,6 +10,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 ### Added
 
 - Cloud cells (`entitlements.control_plane = true` with `https://<cell>.cetra.sh`) mint cell-encoded API keys and personal access tokens (`sk-cetra-<cell>-…`, `pk-cetra-<cell>-…`, `pat-cetra-<cell>-…`), so the Python, TypeScript, and browser SDKs, the `cetra` CLI, and `npx @cetra-ai/cli` resolve the Cloud cell URL locally without `CETRA_BASE_URL` or `--url` (D199).
+- Cloud cells emit a non-`HttpOnly` `cetra_cell` hint cookie alongside `cetra_session`, and the docs site adds a synced endpoint selector on pages with `<CETRA_URL>` code blocks to pre-fill and copy your Cloud cell (`https://<cell>.cetra.sh`), self-hosted (`http://localhost:8080`), or literal `<CETRA_URL>` endpoint (D200).
 
 ### Changed
 

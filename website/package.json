@@ -8,7 +8,7 @@
     "gen:demo": "node scripts/build-demo.mjs",
     "dev": "pnpm gen:openapi && pnpm gen:changelog && astro dev",
     "build": "pnpm gen:openapi && pnpm gen:changelog && pnpm gen:demo && astro build && node scripts/copy-demo.mjs && node scripts/md-pages.mjs && node scripts/docs-index.mjs && node scripts/llms-marketing.mjs",
-    "test:scripts": "node --test scripts/ src/marketing/",
+    "test:scripts": "node --test scripts/ src/marketing/ src/docs/",
     "check:content": "node scripts/check-terms.mjs && node scripts/check-samples.mjs && node scripts/check-env-vars.mjs && node scripts/check-integrations.mjs && node scripts/check-screenshots.mjs && node scripts/skill-references.mjs && node scripts/check-skill.mjs",
     "check": "biome check . && pnpm test:scripts && pnpm gen:openapi && pnpm gen:changelog && pnpm gen:demo && astro check && pnpm check:content && astro build && node scripts/copy-demo.mjs && node scripts/md-pages.mjs && node scripts/docs-index.mjs && node scripts/llms-marketing.mjs && node scripts/check-marketing.mjs"
   },

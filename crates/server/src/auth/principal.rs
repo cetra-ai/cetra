@@ -18,7 +18,9 @@ use crate::api::common::ProblemCode;
 use crate::auth::cache::KeyCache;
 use crate::auth::roles::{KeyScope, KeyScopes};
 use crate::auth::secret::{self, KeyKind};
-use crate::auth::session::resolve_cookie_header;
+use crate::auth::session::{
+    cell_hint_cookie, has_cell_hint, resolve_cookie_header, sets_cell_hint,
+};
 use crate::ee::scim::store as scim_store;
 use crate::http::AppState;
 use crate::http::error::ApiError;
@@ -246,12 +248,25 @@ pub(crate) async fn authenticate(
         ),
         None => (None, None),
     };
+    let needs_cell_hint = principal.is_some()
+        && state
+            .config
+            .cloud_cell()
+            .is_some_and(|cell| refresh.is_some() || !has_cell_hint(request.headers(), cell));
     request.extensions_mut().insert(principal);
     let mut response = next.run(request).await;
     if let Some(cookie) = refresh {
         response
             .headers_mut()
             .append(axum::http::header::SET_COOKIE, cookie);
+    }
+    if needs_cell_hint
+        && !sets_cell_hint(response.headers())
+        && let Some(cell) = cell_hint_cookie(&state)
+    {
+        response
+            .headers_mut()
+            .append(axum::http::header::SET_COOKIE, cell);
     }
     response
 }

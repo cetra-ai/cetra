@@ -20,7 +20,9 @@ use crate::auth::principal::{self, Principal};
 use crate::auth::reset::{ResetError, mint_reset, reset_link_tx, verification_link};
 use crate::auth::roles::org_role_str;
 use crate::auth::secret::{constant_time_eq, hash_token, is_opaque_token};
-use crate::auth::session::{SessionOrigin, clear_cookie, resolve_cookie_header, start_session};
+use crate::auth::session::{
+    SessionOrigin, append_session_cookies, clear_cookie, resolve_cookie_header, start_session,
+};
 use crate::bootstrap::{self, BootstrapError};
 use crate::email::Email;
 use crate::entitlements::{over_limit, plan_limit};
@@ -219,8 +221,7 @@ async fn setup(
         secret_key_prefix: created.secret_key_prefix,
     };
     let mut http = (StatusCode::CREATED, error::Json(response)).into_response();
-    http.headers_mut()
-        .insert(axum::http::header::SET_COOKIE, cookie);
+    append_session_cookies(http.headers_mut(), &state, cookie);
     Ok(http)
 }
 
@@ -321,7 +322,7 @@ async fn login(
     state.limits.lockout.clear(&email);
     let me = me_from(&state, &user).await?;
     let cookie = session_cookie(&state, user.id, &headers, Some(ip)).await?;
-    Ok(json_cookie(StatusCode::OK, &me, cookie))
+    Ok(json_cookie(&state, StatusCode::OK, &me, cookie))
 }
 
 async fn logout(
@@ -787,7 +788,7 @@ async fn signup(
             me: Some(me),
             verification_required: false,
         };
-        return Ok(json_cookie(StatusCode::CREATED, &response, cookie));
+        return Ok(json_cookie(&state, StatusCode::CREATED, &response, cookie));
     }
     let email_for_insert = email.clone();
     let name_for_insert = name.clone();
@@ -844,7 +845,7 @@ async fn signup(
         me: Some(me),
         verification_required: false,
     };
-    Ok(json_cookie(StatusCode::CREATED, &response, cookie))
+    Ok(json_cookie(&state, StatusCode::CREATED, &response, cookie))
 }
 
 async fn me(
@@ -893,14 +894,13 @@ async fn session_cookie(
 }
 
 fn json_cookie(
+    state: &AppState,
     status: StatusCode,
     body: &impl serde::Serialize,
     cookie: axum::http::HeaderValue,
 ) -> Response {
     let mut response = (status, error::Json(body)).into_response();
-    response
-        .headers_mut()
-        .insert(axum::http::header::SET_COOKIE, cookie);
+    append_session_cookies(response.headers_mut(), state, cookie);
     response
 }
 
@@ -3334,5 +3334,253 @@ mod tests {
             .await
             .json();
         assert!(!config.analytics);
+    }
+
+    const EXPECTED_EU1_CELL_COOKIE: &str =
+        "cetra_cell=eu1; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000";
+
+    #[tokio::test]
+    async fn cloud_login_sets_cell_hint_cookie_and_logout_keeps_it() {
+        let app = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").unwrap();
+        })
+        .await;
+        insert_account(&app, "ada@example.com", Some(PASSWORD), true).await;
+
+        let logged_in = app
+            .request(Method::POST, "/api/auth/login")
+            .json(&login_body("ada@example.com", PASSWORD))
+            .send()
+            .await;
+        assert_eq!(logged_in.status, StatusCode::OK);
+        let cookies = crate::test_support::oauth::set_cookies(&logged_in);
+        assert_eq!(cookies.len(), 2, "{cookies:?}");
+        assert!(cookies[0].starts_with("cetra_session="), "{cookies:?}");
+        assert_eq!(cookies[1], EXPECTED_EU1_CELL_COOKIE);
+
+        let session_pair = cookies[0].split(';').next().unwrap().to_owned();
+
+        // Missing cetra_cell -> backfilled.
+        let backfill = app
+            .request(Method::GET, "/api/auth/me")
+            .header("cookie", &session_pair)
+            .send()
+            .await;
+        assert_eq!(backfill.status, StatusCode::OK);
+        assert_eq!(
+            crate::test_support::oauth::set_cookies(&backfill),
+            vec![EXPECTED_EU1_CELL_COOKIE]
+        );
+
+        // Matching cetra_cell before REFRESH_AFTER -> no redundant Set-Cookie.
+        let clean = app
+            .request(Method::GET, "/api/auth/me")
+            .header("cookie", &format!("{session_pair}; cetra_cell=eu1"))
+            .send()
+            .await;
+        assert_eq!(clean.status, StatusCode::OK);
+        assert!(
+            crate::test_support::oauth::set_cookies(&clean).is_empty(),
+            "{:?}",
+            crate::test_support::oauth::set_cookies(&clean)
+        );
+
+        // Stale cetra_cell -> overwritten with eu1.
+        let stale = app
+            .request(Method::GET, "/api/auth/me")
+            .header("cookie", &format!("{session_pair}; cetra_cell=us1"))
+            .send()
+            .await;
+        assert_eq!(stale.status, StatusCode::OK);
+        assert_eq!(
+            crate::test_support::oauth::set_cookies(&stale),
+            vec![EXPECTED_EU1_CELL_COOKIE]
+        );
+
+        // Sliding refresh past REFRESH_AFTER -> refreshes both cetra_session and cetra_cell.
+        app.state
+            .clock
+            .advance(crate::auth::session::REFRESH_AFTER + Duration::from_secs(60));
+        let refreshed = app
+            .request(Method::GET, "/api/auth/me")
+            .header("cookie", &format!("{session_pair}; cetra_cell=eu1"))
+            .send()
+            .await;
+        assert_eq!(refreshed.status, StatusCode::OK);
+        let refreshed_cookies = crate::test_support::oauth::set_cookies(&refreshed);
+        assert_eq!(refreshed_cookies.len(), 2, "{refreshed_cookies:?}");
+        assert!(
+            refreshed_cookies[0].starts_with("cetra_session="),
+            "{refreshed_cookies:?}"
+        );
+        assert_eq!(refreshed_cookies[1], EXPECTED_EU1_CELL_COOKIE);
+
+        // Logout clears only cetra_session and leaves cetra_cell untouched.
+        let logged_out = app
+            .request(Method::POST, "/api/auth/logout")
+            .origin(Some("https://eu1.cetra.sh"))
+            .header("cookie", &format!("{session_pair}; cetra_cell=eu1"))
+            .send()
+            .await;
+        assert_eq!(logged_out.status, StatusCode::NO_CONTENT);
+        let logout_cookies = crate::test_support::oauth::set_cookies(&logged_out);
+        assert_eq!(logout_cookies.len(), 1, "{logout_cookies:?}");
+        assert!(logout_cookies[0].starts_with("cetra_session=;"));
+        assert!(logout_cookies[0].contains("Max-Age=0"));
+        assert!(
+            !logout_cookies
+                .iter()
+                .any(|c| c.starts_with("cetra_cell=") && c.contains("Max-Age=0"))
+        );
+    }
+
+    #[tokio::test]
+    async fn cloud_setup_and_signup_set_cell_hint_cookie() {
+        let app = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").unwrap();
+            config.auth.signup = SignupPolicy::Open;
+        })
+        .await;
+        bootstrap::prepare(&app.state).await.unwrap();
+        let setup_token = app.state.setup.token().unwrap().expect("setup token");
+
+        let setup_resp = app
+            .request(Method::POST, "/api/auth/setup")
+            .json(&body(&setup_token, PASSWORD))
+            .send()
+            .await;
+        assert_eq!(setup_resp.status, StatusCode::CREATED);
+        let setup_cookies = crate::test_support::oauth::set_cookies(&setup_resp);
+        assert_eq!(setup_cookies.len(), 2, "{setup_cookies:?}");
+        assert!(
+            setup_cookies[0].starts_with("cetra_session="),
+            "{setup_cookies:?}"
+        );
+        assert_eq!(setup_cookies[1], EXPECTED_EU1_CELL_COOKIE);
+
+        let signup_resp = app
+            .request(Method::POST, "/api/auth/signup")
+            .json(&signup_body("grace@example.com", PASSWORD, Some("Grace")))
+            .send()
+            .await;
+        assert_eq!(signup_resp.status, StatusCode::CREATED);
+        let signup_cookies = crate::test_support::oauth::set_cookies(&signup_resp);
+        assert_eq!(signup_cookies.len(), 2, "{signup_cookies:?}");
+        assert!(
+            signup_cookies[0].starts_with("cetra_session="),
+            "{signup_cookies:?}"
+        );
+        assert_eq!(signup_cookies[1], EXPECTED_EU1_CELL_COOKIE);
+
+        // Re-logging in while sending cetra_session without cetra_cell emits cetra_cell once
+        // (no duplicate from `authenticate` middleware).
+        let existing_session = signup_cookies[0].split(';').next().unwrap().to_owned();
+        let relogin_resp = app
+            .request(Method::POST, "/api/auth/login")
+            .header("cookie", &existing_session)
+            .json(&login_body("grace@example.com", PASSWORD))
+            .send()
+            .await;
+        assert_eq!(relogin_resp.status, StatusCode::OK);
+        let relogin_cookies = crate::test_support::oauth::set_cookies(&relogin_resp);
+        assert_eq!(relogin_cookies.len(), 2, "{relogin_cookies:?}");
+        assert!(
+            relogin_cookies[0].starts_with("cetra_session="),
+            "{relogin_cookies:?}"
+        );
+        assert_eq!(relogin_cookies[1], EXPECTED_EU1_CELL_COOKIE);
+    }
+
+    #[tokio::test]
+    async fn cloud_bearer_and_unauthenticated_requests_omit_cell_hint_cookie() {
+        let app = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").unwrap();
+        })
+        .await;
+        insert_account(&app, "ada@example.com", Some(PASSWORD), true).await;
+
+        let config_resp = app.request(Method::GET, "/api/auth/config").send().await;
+        assert_eq!(config_resp.status, StatusCode::OK);
+        assert!(
+            !crate::test_support::oauth::set_cookies(&config_resp)
+                .iter()
+                .any(|c| c.starts_with("cetra_cell="))
+        );
+
+        let unauth_me = app.request(Method::GET, "/api/auth/me").send().await;
+        assert_eq!(unauth_me.status, StatusCode::UNAUTHORIZED);
+        assert!(
+            !crate::test_support::oauth::set_cookies(&unauth_me)
+                .iter()
+                .any(|c| c.starts_with("cetra_cell="))
+        );
+
+        let logged_in = app
+            .request(Method::POST, "/api/auth/login")
+            .json(&login_body("ada@example.com", PASSWORD))
+            .send()
+            .await;
+        assert_eq!(logged_in.status, StatusCode::OK);
+        let session_pair = session_cookie(&logged_in);
+
+        let created = app
+            .request(Method::POST, "/api/v1/me/tokens")
+            .header("cookie", &format!("{session_pair}; cetra_cell=eu1"))
+            .json(&serde_json::json!({ "name": "laptop", "scopes": ["read"] }))
+            .send()
+            .await;
+        assert_eq!(created.status, StatusCode::CREATED);
+        let pat_secret = created.json::<serde_json::Value>()["secret"]
+            .as_str()
+            .expect("secret")
+            .to_owned();
+        let bearer = format!("Bearer {pat_secret}");
+
+        // Standalone bearer PAT -> no cetra_cell.
+        let pat_only = app
+            .request(Method::GET, "/api/auth/me")
+            .header("authorization", &bearer)
+            .send()
+            .await;
+        assert_eq!(pat_only.status, StatusCode::OK);
+        assert!(
+            !crate::test_support::oauth::set_cookies(&pat_only)
+                .iter()
+                .any(|c| c.starts_with("cetra_cell="))
+        );
+
+        // Bearer PAT + session cookie without cetra_cell (D140 bearer-wins) -> no cetra_cell.
+        let pat_and_cookie = app
+            .request(Method::GET, "/api/auth/me")
+            .header("authorization", &bearer)
+            .header("cookie", &session_pair)
+            .send()
+            .await;
+        assert_eq!(pat_and_cookie.status, StatusCode::OK);
+        assert!(
+            !crate::test_support::oauth::set_cookies(&pat_and_cookie)
+                .iter()
+                .any(|c| c.starts_with("cetra_cell="))
+        );
+    }
+
+    #[tokio::test]
+    async fn self_hosted_login_never_sets_cell_hint_cookie() {
+        let app = TestApp::new().await;
+        insert_account(&app, "ada@example.com", Some(PASSWORD), true).await;
+
+        let logged_in = app
+            .request(Method::POST, "/api/auth/login")
+            .json(&login_body("ada@example.com", PASSWORD))
+            .send()
+            .await;
+        assert_eq!(logged_in.status, StatusCode::OK);
+        let cookies = crate::test_support::oauth::set_cookies(&logged_in);
+        assert_eq!(cookies.len(), 1, "{cookies:?}");
+        assert!(cookies[0].starts_with("cetra_session="), "{cookies:?}");
+        assert!(!cookies.iter().any(|c| c.starts_with("cetra_cell=")));
     }
 }

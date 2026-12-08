@@ -3,22 +3,160 @@
 // Markdown copy (written by scripts/md-pages.mjs) or open it. Hidden on the generated
 // API reference pages, which have no Markdown source.
 import Default from "@astrojs/starlight/components/PageTitle.astro";
+import { hasPlaceholderInCodeFence, PRESETS } from "../docs/endpoint.mjs";
 
 const path = Astro.url.pathname;
 const generated =
   path.startsWith("/docs/reference/api/") && path !== "/docs/reference/api/overview/";
 const markdown = `${path.endsWith("/") ? path : `${path}/`}index.md`;
+const body = Astro.locals.starlightRoute.entry.body;
+const hasEndpointPlaceholder =
+  !generated &&
+  path.startsWith("/docs/") &&
+  typeof body === "string" &&
+  hasPlaceholderInCodeFence(body);
 ---
 <div class="title-row">
   <Default {...Astro.props} />
   {!generated && path.startsWith("/docs/") && (
     <div class="page-actions" data-pagefind-ignore>
+      {hasEndpointPlaceholder && (
+        <select
+          class="page-action endpoint-select"
+          data-endpoint-select
+          aria-label="cetra endpoint"
+        >
+          {PRESETS.map((preset) => (
+            <option value={preset.value}>{preset.label}</option>
+          ))}
+        </select>
+      )}
       <button type="button" class="page-action" data-markdown={markdown}>Copy page</button>
       <a class="page-action" href={markdown}>View as Markdown</a>
     </div>
   )}
 </div>
 <script>
+  import {
+    applyEndpoint,
+    cellUrl,
+    collectLineTargets,
+    optionsForEndpoint,
+    PLACEHOLDER,
+    parseCellCookie,
+    replacePlaceholderInMarkdown,
+    resolveEndpoint,
+    STORAGE_KEY,
+  } from "../docs/endpoint.mjs";
+
+  function safeGetStorage(key: string): string | null {
+    try {
+      return window.localStorage.getItem(key);
+    } catch {
+      return null;
+    }
+  }
+
+  function safeSetStorage(key: string, value: string): void {
+    try {
+      window.localStorage.setItem(key, value);
+    } catch {
+      // Ignore storage errors in private browsing or restricted contexts.
+    }
+  }
+
+  const detectedEndpoint = (): string => {
+    const cell = parseCellCookie(document.cookie);
+    return cell ? (cellUrl(cell) ?? "") : "";
+  };
+
+  let activeEndpoint = resolveEndpoint({
+    cookieHeader: document.cookie,
+    storedValue: safeGetStorage(STORAGE_KEY),
+  });
+
+  function collectDomTargets() {
+    const textTargets: Array<{ node: { nodeValue: string | null }; template: string }> = [];
+    const copyTargets: Array<{ dataset: Record<string, string | undefined>; template: string }> =
+      [];
+
+    for (const pre of document.querySelectorAll(".sl-markdown-content pre")) {
+      const ecLines = pre.querySelectorAll(".ec-line");
+      const lines = ecLines.length > 0 ? ecLines : [pre];
+      for (const line of lines) {
+        if (!line.textContent?.includes(PLACEHOLDER)) continue;
+        const walker = document.createTreeWalker(line, NodeFilter.SHOW_TEXT);
+        const nodes: Node[] = [];
+        let current = walker.nextNode();
+        while (current !== null) {
+          nodes.push(current);
+          current = walker.nextNode();
+        }
+        textTargets.push(...collectLineTargets(nodes));
+      }
+    }
+
+    for (const button of document.querySelectorAll<HTMLButtonElement>(
+      ".sl-markdown-content .expressive-code .copy button[data-code]",
+    )) {
+      const code = button.dataset.code;
+      if (code?.includes(PLACEHOLDER)) {
+        copyTargets.push({ dataset: button.dataset, template: code });
+      }
+    }
+
+    return { textTargets, copyTargets };
+  }
+
+  let targets: ReturnType<typeof collectDomTargets> | null = null;
+  const ensureTargets = () => {
+    if (!targets) targets = collectDomTargets();
+    return targets;
+  };
+
+  function syncSelectOptions(
+    select: HTMLSelectElement,
+    options: Array<{ value: string; label: string }>,
+  ): void {
+    const existing = Array.from(select.options, (option) => option.value);
+    if (
+      existing.length === options.length &&
+      existing.every((value, idx) => value === options[idx]?.value)
+    ) {
+      return;
+    }
+    select.replaceChildren(...options.map((opt) => new Option(opt.label, opt.value)));
+  }
+
+  const select = document.querySelector<HTMLSelectElement>("[data-endpoint-select]");
+  if (select) {
+    const applySelectState = (endpoint: string, mutateDom: boolean): void => {
+      syncSelectOptions(select, optionsForEndpoint(endpoint, detectedEndpoint()));
+      select.value = endpoint;
+      select.dataset.endpointActive = endpoint ? "true" : "false";
+      if (mutateDom) {
+        applyEndpoint(ensureTargets(), endpoint);
+      }
+    };
+
+    applySelectState(activeEndpoint, activeEndpoint !== "");
+
+    select.addEventListener("change", () => {
+      activeEndpoint = select.value;
+      safeSetStorage(STORAGE_KEY, activeEndpoint);
+      applySelectState(activeEndpoint, true);
+    });
+
+    window.addEventListener("storage", (event) => {
+      if (event.key !== STORAGE_KEY && event.key !== null) return;
+      activeEndpoint = resolveEndpoint({
+        cookieHeader: document.cookie,
+        storedValue: event.key === null ? null : event.newValue,
+      });
+      applySelectState(activeEndpoint, true);
+    });
+  }
+
   for (const button of document.querySelectorAll<HTMLButtonElement>("button[data-markdown]")) {
     const label = button.textContent;
     let timer: number | undefined;
@@ -26,7 +164,11 @@ const markdown = `${path.endsWith("/") ? path : `${path}/`}index.md`;
       try {
         const response = await fetch(button.dataset.markdown ?? "");
         if (!response.ok) throw new Error(String(response.status));
-        await navigator.clipboard.writeText(await response.text());
+        const markdown = await response.text();
+        const text = activeEndpoint
+          ? replacePlaceholderInMarkdown(markdown, activeEndpoint)
+          : markdown;
+        await navigator.clipboard.writeText(text);
         button.textContent = "Copied";
       } catch {
         button.textContent = "Copy failed";
@@ -46,6 +188,8 @@ const markdown = `${path.endsWith("/") ? path : `${path}/`}index.md`;
   }
   .page-actions {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
     gap: 0.5rem;
   }
   .page-action {
@@ -64,5 +208,13 @@ const markdown = `${path.endsWith("/") ? path : `${path}/`}index.md`;
     color: var(--sl-color-white);
     border-color: var(--sl-color-gray-4);
     background: var(--sl-color-gray-6);
+  }
+  .endpoint-select {
+    font-family: inherit;
+    line-height: 1.4;
+  }
+  .endpoint-select[data-endpoint-active="true"] {
+    border-color: var(--sl-color-accent);
+    color: var(--sl-color-white);
   }
 </style>

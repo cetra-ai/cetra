@@ -24,7 +24,7 @@ use crate::audit;
 use crate::auth::limits::network_key;
 use crate::auth::oidc::flow::{LoginError, display_name};
 use crate::auth::secret::{new_opaque_token, random_bytes};
-use crate::auth::session::{SessionOrigin, start_session};
+use crate::auth::session::{SessionOrigin, cell_hint_cookie, start_session};
 use crate::http::AppState;
 use crate::http::access::{Access, RouteDef};
 use crate::http::client_ip::ClientIp;
@@ -409,10 +409,11 @@ async fn acs(
         provider = "saml",
         "login"
     );
-    redirect(
-        &logged_in.redirect,
-        [clear(SAML_COOKIE), clear(SAML_RESTART_COOKIE), session],
-    )
+    let mut cookies = vec![clear(SAML_COOKIE), clear(SAML_RESTART_COOKIE), session];
+    if let Some(cell) = cell_hint_cookie(&state) {
+        cookies.push(cell);
+    }
+    redirect(&logged_in.redirect, cookies)
 }
 
 #[cfg(test)]
@@ -1270,5 +1271,41 @@ mod tests {
             .send()
             .await;
         assert_eq!(response.status, StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn cloud_saml_acs_sets_cell_hint_cookie() {
+        let (app, seeded, _owner) = org_sso_app_with(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").expect("url");
+            config.license_key = Some(crate::config::Secret::new(license_key(&[
+                "org_sso", "saml",
+            ])));
+        })
+        .await;
+        let org = seeded.org_id;
+        configure_org_saml(&app, org, &[TestKey::Idp], "acme.test", true, false).await;
+        let (request_id, binder, _) = begin_saml(&app, None).await;
+        let response = post_acs(
+            &app,
+            org,
+            &signed(&app, org, &request_id),
+            &[binder.as_str()],
+        )
+        .await;
+        assert_eq!(response.status, StatusCode::FOUND);
+        assert_eq!(location(&response), "/acme");
+        let cookies = set_cookies(&response);
+        assert!(
+            cookies.iter().any(|c| c.starts_with("cetra_session=")),
+            "{cookies:?}"
+        );
+        assert!(
+            cookies
+                .iter()
+                .any(|c| c
+                    == "cetra_cell=eu1; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000"),
+            "{cookies:?}"
+        );
     }
 }

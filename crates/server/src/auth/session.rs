@@ -25,6 +25,10 @@ use crate::meta::web_sessions::{
 /// `cetra_session`. Built from [`cetra_core::cetra_name`], the same constant as the key prefixes.
 pub(crate) const SESSION_COOKIE: &str = cetra_core::cetra_name!("_session");
 
+/// Non-secret, non-`HttpOnly` cross-subdomain hint cookie (`cetra_cell`) set on Cloud cells so
+/// `cetra.sh/docs` can pre-fill `<CETRA_URL>` snippets (D200).
+pub(crate) const CELL_HINT_COOKIE: &str = cetra_core::cetra_name!("_cell");
+
 /// How long a session stays valid after it was last seen.
 pub(crate) const LIFETIME: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 
@@ -128,6 +132,49 @@ pub(crate) fn clear_cookie(state: &AppState) -> HeaderValue {
     set_cookie(state, "", 0)
 }
 
+/// Builds `Set-Cookie` for [`CELL_HINT_COOKIE`] on a Cloud cell, or `None` outside Cloud.
+///
+/// Emits `cetra_cell=<cell>; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000`.
+/// Intentionally omits `HttpOnly` so client-side code on `cetra.sh/docs` can read it.
+pub(crate) fn cell_hint_cookie(state: &AppState) -> Option<HeaderValue> {
+    let cell = state.config.cloud_cell()?;
+    let text = format!(
+        "{CELL_HINT_COOKIE}={cell}; Domain=.{}; Path=/; SameSite=Lax; Secure; Max-Age={}",
+        super::secret::CLOUD_DOMAIN,
+        LIFETIME.as_secs()
+    );
+    Some(header_value(&text))
+}
+
+/// Appends `session` (always first) and, on a Cloud cell, [`cell_hint_cookie`] to `headers`.
+pub(crate) fn append_session_cookies(
+    headers: &mut HeaderMap,
+    state: &AppState,
+    session: HeaderValue,
+) {
+    headers.append(header::SET_COOKIE, session);
+    if let Some(cell) = cell_hint_cookie(state) {
+        headers.append(header::SET_COOKIE, cell);
+    }
+}
+
+/// Whether `headers` already carries a `cetra_cell` cookie equal to `expected_cell`.
+pub(crate) fn has_cell_hint(headers: &HeaderMap, expected_cell: &str) -> bool {
+    cookie_values(headers, CELL_HINT_COOKIE)
+        .into_iter()
+        .any(|value| value == expected_cell)
+}
+
+/// Whether `headers` already carries a `Set-Cookie` header for [`CELL_HINT_COOKIE`].
+pub(crate) fn sets_cell_hint(headers: &HeaderMap) -> bool {
+    let prefix = format!("{CELL_HINT_COOKIE}=");
+    headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.starts_with(&prefix))
+}
+
 /// Looks up one cookie value.
 ///
 /// A value that is not an opaque token returns `Ok(None)` without a query.
@@ -212,6 +259,10 @@ pub(crate) async fn resolve_cookie_header(
 }
 
 fn session_values(headers: &HeaderMap) -> Vec<String> {
+    cookie_values(headers, SESSION_COOKIE)
+}
+
+fn cookie_values(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(header::COOKIE)
         .iter()
@@ -219,7 +270,7 @@ fn session_values(headers: &HeaderMap) -> Vec<String> {
         .flat_map(|value| value.split(';'))
         .filter_map(|part| {
             let cookie = Cookie::parse_encoded(part.trim().to_owned()).ok()?;
-            (cookie.name() == SESSION_COOKIE).then(|| cookie.value().to_owned())
+            (cookie.name() == name).then(|| cookie.value().to_owned())
         })
         .collect()
 }
@@ -572,5 +623,96 @@ mod tests {
             .unwrap()
             .unwrap();
         assert_eq!(row.user.id, user_id);
+    }
+
+    #[tokio::test]
+    async fn cell_hint_cookie_emits_cross_subdomain_cookie_only_on_cloud_cells() {
+        let eu1 = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").unwrap();
+        })
+        .await;
+        let eu1_cookie = super::cell_hint_cookie(&eu1.state).unwrap();
+        let text = eu1_cookie.to_str().unwrap();
+        assert_eq!(
+            text,
+            "cetra_cell=eu1; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000"
+        );
+        assert!(!text.contains("HttpOnly"), "{text}");
+
+        let us1 = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://us1.cetra.sh\"").unwrap();
+        })
+        .await;
+        assert_eq!(
+            super::cell_hint_cookie(&us1.state)
+                .unwrap()
+                .to_str()
+                .unwrap(),
+            "cetra_cell=us1; Domain=.cetra.sh; Path=/; SameSite=Lax; Secure; Max-Age=2592000"
+        );
+
+        let no_cp = TestApp::with_config(|config| {
+            config.entitlements.control_plane = false;
+            config.public_url = serde_json::from_str("\"https://eu1.cetra.sh\"").unwrap();
+        })
+        .await;
+        assert!(super::cell_hint_cookie(&no_cp.state).is_none());
+
+        let custom = TestApp::with_config(|config| {
+            config.entitlements.control_plane = true;
+            config.public_url = serde_json::from_str("\"https://custom.example\"").unwrap();
+        })
+        .await;
+        assert!(super::cell_hint_cookie(&custom.state).is_none());
+
+        let default_app = TestApp::new().await;
+        assert!(super::cell_hint_cookie(&default_app.state).is_none());
+    }
+
+    #[test]
+    fn has_cell_hint_matches_exact_cell_value() {
+        let mut headers = HeaderMap::new();
+        assert!(!super::has_cell_hint(&headers, "eu1"));
+
+        headers.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_cell=eu1"),
+        );
+        assert!(super::has_cell_hint(&headers, "eu1"));
+        assert!(!super::has_cell_hint(&headers, "us1"));
+
+        let mut combined = HeaderMap::new();
+        combined.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_session=tok; cetra_cell=eu1"),
+        );
+        assert!(super::has_cell_hint(&combined, "eu1"));
+
+        let mut multi = HeaderMap::new();
+        multi.append(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_session=tok"),
+        );
+        multi.append(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_cell=eu1"),
+        );
+        assert!(super::has_cell_hint(&multi, "eu1"));
+
+        let mut different = HeaderMap::new();
+        different.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_cell=us1"),
+        );
+        assert!(!super::has_cell_hint(&different, "eu1"));
+
+        let mut prefix = HeaderMap::new();
+        prefix.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("cetra_cell=eu10"),
+        );
+        assert!(!super::has_cell_hint(&prefix, "eu1"));
     }
 }
