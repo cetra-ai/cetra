@@ -91,9 +91,14 @@ async fn drop_logs(
     let format = body_format(headers).map_err(IngestError::Body)?;
     let encoding = body_encoding(headers).map_err(IngestError::Body)?;
     let reservation = state.ingest.reserve(content_length(headers))?;
-    let raw = read_capped(body, headers, state.ingest.max_request_bytes())
-        .await
-        .map_err(IngestError::Body)?;
+    let raw = read_capped(
+        body,
+        headers,
+        state.ingest.max_request_bytes(),
+        crate::ingest::body::OTLP_BODY_TIMEOUT,
+    )
+    .await
+    .map_err(IngestError::Body)?;
     let request_bytes = raw.len();
     let genai = state
         .ingest
@@ -128,9 +133,14 @@ async fn export_metrics(
         let format = body_format(&headers).map_err(IngestError::Body)?;
         body_encoding(&headers).map_err(IngestError::Body)?;
         let _reservation = state.ingest.reserve(content_length(&headers))?;
-        read_capped(body, &headers, state.ingest.max_request_bytes())
-            .await
-            .map_err(IngestError::Body)?;
+        read_capped(
+            body,
+            &headers,
+            state.ingest.max_request_bytes(),
+            crate::ingest::body::OTLP_BODY_TIMEOUT,
+        )
+        .await
+        .map_err(IngestError::Body)?;
         Ok(format)
     }
     .await;
@@ -231,9 +241,14 @@ async fn export_body(
         return Err(IngestError::Append(AppendError::Backpressure));
     }
     let reservation = state.ingest.reserve(content_length(headers))?;
-    let raw = read_capped(body, headers, state.ingest.max_request_bytes())
-        .await
-        .map_err(IngestError::Body)?;
+    let raw = read_capped(
+        body,
+        headers,
+        state.ingest.max_request_bytes(),
+        crate::ingest::body::OTLP_BODY_TIMEOUT,
+    )
+    .await
+    .map_err(IngestError::Body)?;
     let now_ns = state.clock.now_ns();
     let retention_cap = crate::entitlements::of(state, project.org_id).retention_cap_days();
     let Accepted {
@@ -322,6 +337,7 @@ fn log_refusal(project: ProjectId, error: &IngestError, started: Instant) {
             crate::ingest::body::BodyError::TooLarge => "too_large",
             crate::ingest::body::BodyError::Corrupt => "corrupt",
             crate::ingest::body::BodyError::Read => "read",
+            crate::ingest::body::BodyError::Timeout => "timeout",
         },
         IngestError::TooManySpans => "too_many_spans",
         IngestError::Decode(_) => "decode",

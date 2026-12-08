@@ -691,27 +691,34 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
     let admin_socket = admin_socket::spawn(state.clone(), &data_dir);
     tracing::info!(%local_addr, "listening");
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let app = router(state.clone(), ui).into_make_service_with_connect_info::<SocketAddr>();
+    let app = router(state.clone(), ui);
     let serve = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
+        crate::listen::serve_http(
+            listener,
+            app,
+            crate::listen::HEADER_READ_TIMEOUT,
+            async move {
                 let _ = shutdown_rx.await;
-            })
-            .await
+            },
+        )
+        .await
     });
     let (otlp_local_addr, otlp_serve, otlp_shutdown_tx) = match otlp {
         None => (None, None, None),
         Some((listener, addr)) => {
             tracing::info!(otlp_http_local_addr = %addr, "listening");
             let (tx, rx) = oneshot::channel();
-            let app =
-                otlp_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+            let app = otlp_router(state.clone());
             let serve = tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
+                crate::listen::serve_http(
+                    listener,
+                    app,
+                    crate::listen::HEADER_READ_TIMEOUT,
+                    async move {
                         let _ = rx.await;
-                    })
-                    .await
+                    },
+                )
+                .await
             });
             (Some(addr), Some(serve), Some(tx))
         }
@@ -740,11 +747,15 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
             let (tx, rx) = oneshot::channel();
             let app = metrics_router(state.clone());
             let serve = tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
+                crate::listen::serve_http(
+                    listener,
+                    app,
+                    crate::listen::HEADER_READ_TIMEOUT,
+                    async move {
                         let _ = rx.await;
-                    })
-                    .await
+                    },
+                )
+                .await
             });
             (Some(addr), Some(serve), Some(tx))
         }

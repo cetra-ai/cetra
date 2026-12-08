@@ -2,6 +2,7 @@
 //! capped decompression (spec 02 § Endpoints, D-G-2, D-G-4, D-G-5).
 
 use std::io::Read;
+use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, header};
@@ -15,6 +16,11 @@ const CHUNK_BYTES: usize = 64 * 1024;
 /// zstd window cap: `2^24` bytes (16 MiB). A larger window would let one frame make the
 /// decoder allocate up to 128 MiB, outside what the in-flight budget covers.
 const ZSTD_WINDOW_LOG_MAX: u32 = 24;
+
+/// How long an OTLP/HTTP body may take to arrive, from the start of the read (D-RL-1). The
+/// request's budget reservation is held during the read, so a stalled body must not hold
+/// it for ever; gRPC has the same bound (D-G-29).
+pub(crate) const OTLP_BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// OTLP body encoding from `Content-Type` (spec 02 § Endpoints).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +51,8 @@ pub(crate) enum BodyError {
     Corrupt,
     /// 400, detail "could not read the request body" (client disconnect, transport error).
     Read,
+    /// 400 `bad_request`, detail "the request body did not arrive in time" (D-RL-1).
+    Timeout,
 }
 
 /// Grows the caller's budget reservation; `false` means the budget is full.
@@ -102,11 +110,13 @@ pub(crate) fn body_encoding(headers: &HeaderMap) -> Result<BodyEncoding, BodyErr
 }
 
 /// Collects the body, refusing more than `max` bytes. A declared `Content-Length` above
-/// `max` is refused without reading.
+/// `max` is refused without reading. The whole body must arrive within `deadline`; otherwise
+/// `Timeout`.
 pub(crate) async fn read_capped(
     body: Body,
     headers: &HeaderMap,
     max: usize,
+    deadline: Duration,
 ) -> Result<Bytes, BodyError> {
     let limit = u64::try_from(max).unwrap_or(u64::MAX);
     let declared = headers
@@ -116,7 +126,11 @@ pub(crate) async fn read_capped(
     if declared.is_some_and(|length| length > limit) {
         return Err(BodyError::TooLarge);
     }
-    match Limited::new(body, max).collect().await {
+    let collected = match tokio::time::timeout(deadline, Limited::new(body, max).collect()).await {
+        Ok(collected) => collected,
+        Err(_elapsed) => return Err(BodyError::Timeout),
+    };
+    match collected {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(error) if error.is::<LengthLimitError>() => Err(BodyError::TooLarge),
         Err(_) => Err(BodyError::Read),
@@ -296,14 +310,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn read_capped_accepts_exactly_the_limit() {
         let body = Body::from(vec![7_u8; 16]);
-        let read = read_capped(body, &HeaderMap::new(), 16).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
         assert_eq!(read.map(|bytes| bytes.len()), Ok(16));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn read_capped_refuses_one_byte_over_the_limit() {
         let body = Body::from(vec![7_u8; 17]);
-        let read = read_capped(body, &HeaderMap::new(), 16).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
         assert_eq!(read, Err(BodyError::TooLarge));
     }
 
@@ -311,7 +325,7 @@ mod tests {
     async fn read_capped_refuses_a_declared_length_over_the_limit_without_reading() {
         let body = stream_body(vec![Ok(Bytes::from_static(b"ab"))]);
         let map = headers(&[("content-length", "17")]);
-        let read = read_capped(body, &map, 16).await;
+        let read = read_capped(body, &map, 16, OTLP_BODY_TIMEOUT).await;
         assert_eq!(read, Err(BodyError::TooLarge));
     }
 
@@ -321,8 +335,26 @@ mod tests {
             Ok(Bytes::from_static(b"ab")),
             Err(std::io::Error::other("boom")),
         ]);
-        let read = read_capped(body, &HeaderMap::new(), 16).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
         assert_eq!(read, Err(BodyError::Read));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stalled_body_times_out() {
+        let body = Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>());
+        let read = tokio::time::timeout(
+            Duration::from_secs(5),
+            read_capped(body, &HeaderMap::new(), 16, Duration::from_millis(50)),
+        )
+        .await;
+        assert_eq!(read, Ok(Err(BodyError::Timeout)));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_body_that_arrives_in_time_is_read() {
+        let body = Body::from(vec![7_u8; 10]);
+        let read = read_capped(body, &HeaderMap::new(), 16, Duration::from_secs(5)).await;
+        assert_eq!(read.map(|bytes| bytes.len()), Ok(10));
     }
 
     #[test]
