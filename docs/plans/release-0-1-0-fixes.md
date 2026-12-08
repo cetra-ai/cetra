@@ -244,13 +244,13 @@ P1 merged ──> P7 hygiene ┘
    | # | Topic | Decision |
    |---|---|---|
    | D-RL-1 | HTTP read timeouts | **Every HTTP listener (main, OTLP/HTTP, metrics) closes a connection that sends no complete request headers within 620 s, idle keep-alive connections included (hyper's `header_read_timeout`, served by `crate::listen::serve_http` in place of `axum::serve`). An OTLP/HTTP body must be read within 30 s of the handler starting to read it (`OTLP_BODY_TIMEOUT`); a late one is `400 bad_request` "the request body did not arrive in time", and its in-flight reservation is released with the request. The listeners speak HTTP/1.1 only: cleartext HTTP/2 (prior knowledge), which `axum::serve` accepted through tonic's hyper-util features, is no longer served on the main and OTLP/HTTP ports.** The OTLP body was read with no time bound after its `Content-Length` was reserved, so about 26 stalled requests with one ingest key held the default 256 MiB budget and every project got 503; the 30 s body deadline closes that, and matches the gRPC request timeout (D-G-29). hyper restarts the header timer whenever a connection goes idle, so the header timeout is also the idle keep-alive timeout: 620 s stays above the upstream idle timeouts of common proxies and load balancers (nginx and AWS ALB 60 s, Traefik 90 s, Caddy 120 s, Google Cloud 600 s), which would otherwise reuse a connection the server is closing and answer 502; it still frees dead and slow-header clients, which `axum::serve` never did. Constants, not config keys: no operator asked to tune them. A whole-request timeout on the API would cut SSE streams and long exports, so other API bodies keep only the header timeout. |
-   | D-RL-2 | SQL view memory | **The rows of the `dataset_items` and `experiment_items` views are charged to the query's memory pool while they are read from `meta.db` (a `Reservation` on the query's `ScopedPool`), and the built view keeps its charge until the query, or its export stream, ends. A view that does not fit is `422 query_too_large`.** The charge counts the view's text and row structs while reading, then the built batches; for a moment both are in memory, so the real peak can be about twice the charge. The views loaded up to 1,000,000 rows and 256 MiB per request outside the pool and before any concurrency gate, so parallel requests could grow memory without bound. The substring match that decides to build a view stays (D-J-15): a false match now costs a bounded, charged read. |
+   | D-RL-2 | SQL view memory | **The rows of the `dataset_items` and `experiment_items` views are charged to the query's memory pool while they are read from `meta.db` (a `Reservation` on the query's `ScopedPool`), and the built view keeps its charge until the query, or its export stream, ends. A view that does not fit is `422 query_too_large`.** The charge counts the view's text and row structs while reading, then the built batches; for a moment both are in memory, so the real peak can be about twice the charge. The views loaded up to 1,000,000 rows and 256 MiB per request without charging the query's admitted pool, so parallel requests held far more memory than the pool allowed. The substring match that decides to build a view stays (D-J-15): a false match now costs a bounded, charged read. |
    | D-RL-3 | API cache and sniffing headers | **Every answer to a path under `/api/`, `/v1/`, `/mcp`, `/scim/v2/`, and `/healthz` and `/readyz`, carries `X-Content-Type-Options: nosniff` and `Cache-Control: no-store`, unless the route set its own value.** Setup, key and PAT creation answers hold secrets; an intermediary that ignores missing validators could cache them. Media keeps its `private, max-age=31536000, immutable`. |
    | D-RL-4 | Inline media types | **`GET /media/{sha256}` answers `Content-Disposition: inline` only for `image/*` other than `image/svg+xml`, `audio/*`, `video/*` and `application/pdf`; every other type is `attachment`.** A trace author can declare any MIME type, so `text/html` opened inline from the app's origin made a sandboxed phishing page possible. `<img>`, `<audio>` and `<video>` previews ignore the header. |
-   | D-RL-5 | Invitation cap | **An org can create at most 100 invitations per 24 hours: a token bucket of 100 refilled over 24 h, in memory (`Limits::invites`), checked before anything else about the invitation, so every attempt counts; over it, `429 rate_limited` with `Retry-After`.** Org creation is open to every user, and invitations send mail from the instance's SMTP; alerts already have a daily cap (D-K-19). |
+   | D-RL-5 | Invitation cap | **An org can create at most 100 invitations per 24 hours: a token bucket of 100 refilled over 24 h, in memory (`Limits::invites`), checked right after the email is parsed and before the role, seat and duplicate checks, so every attempt counts; over it, `429 rate_limited` with `Retry-After`.** Org creation is open to every user, and invitations send mail from the instance's SMTP; alerts already have a daily cap (D-K-19). The cap is per org, so a user who creates many orgs multiplies it; sign-up is `invite_only` by default, and a per-user cap can follow if abuse shows up. |
    | D-RL-6 | Contribution licence | **The user, 2026-12-08: a contribution is licensed under the licence of the files it changes (inbound = outbound: MIT by default, Elastic-2.0 and Apache-2.0 in the directories `LICENSE` lists), and every commit of a contributed pull request carries a `Signed-off-by` line (Developer Certificate of Origin 1.1). No CLA.** The maintainer's own commits are not contributions and need no sign-off. Written in `CONTRIBUTING.md`. |
    | D-RL-7 | Soak and the release | **The user, 2026-12-08: the 72 h storage soak on dedicated hardware does not gate 0.1.0.** It stays open on track R. |
-   | D-RL-8 | Untrusted forwarding header | **When `trusted_proxies` is empty and a request carries `X-Forwarded-For`, `cetra serve` logs one warning per process telling the operator to set `trusted_proxies`. The header is still ignored (D142).** Behind a reverse proxy with an empty list, every client has the proxy's address, so the per-IP limits (sign-up, reset, device codes) become global. The warning names no address. |
+   | D-RL-8 | Untrusted forwarding header | **When `trusted_proxies` is empty and a request whose route extracts the client address (`ClientIp`: sign-in, sign-up, resets, device codes and the other rate-limited forms) carries `X-Forwarded-For`, `cetra serve` logs one warning per process telling the operator to set `trusted_proxies`. The header is still ignored (D142).** Behind a reverse proxy with an empty list, every client has the proxy's address, so the per-IP limits (sign-up, reset, device codes) become global. The warning names no address. |
    ```
 
 4. Spec 03 (`docs/spec/03-storage.md`):
@@ -266,6 +266,7 @@ P1 merged ──> P7 hygiene ┘
    - Grep the whole file for `v1-draft` and `pre-freeze`: none must remain.
 
 5. Spec 02 (`docs/spec/02-ingestion.md`):
+   - Rename the heading `### Limits (configurable)` (about line 22) to `### Limits`.
    - In the limits table (the rows with `ingest.max_request_bytes` and `ingest.max_inflight_bytes`), add after the `max_inflight_bytes` row:
 
      ```
@@ -279,7 +280,7 @@ P1 merged ──> P7 hygiene ┘
 
 7. Spec 08 (`docs/spec/08-auth.md`):
    - After the paragraph that starts `An invite token admits its own email only (D147).`, add the paragraph: `An org creates at most 100 invitations per 24 hours (a token bucket in memory; over it, 429 \`rate_limited\` with \`Retry-After\`, D-RL-5).`
-   - At the end of the `trusted_proxies` paragraph (it starts `` `trusted_proxies` is a list of CIDRs``), add: ` When the list is empty and a request carries \`X-Forwarded-For\`, the server logs one warning per process that the header is ignored and the per-IP limits see the proxy's address (D-RL-8).`
+   - At the end of the `trusted_proxies` paragraph (it starts `` `trusted_proxies` is a list of CIDRs``), add: ` When the list is empty and a request whose route resolves the client address carries \`X-Forwarded-For\`, the server logs one warning per process that the header is ignored and the per-IP limits see the proxy's address (D-RL-8).`
 
 8. Spec 09 (`docs/spec/09-api.md`):
    - The `GET /media/{sha256}` row: replace `` `Content-Disposition: inline` `` with `` `Content-Disposition: inline` for `image/*` (except `image/svg+xml`), `audio/*`, `video/*` and `application/pdf`, `attachment` for any other type (D-RL-4) ``.
@@ -289,9 +290,9 @@ P1 merged ──> P7 hygiene ┘
 
 10. Spec 12 (`docs/spec/12-operations.md`):
     - Line 94, replace the sentence `Until the first public release, releases are draft pre-releases and the GHCR packages are private (D-N-5, D-N-6).` with `Every release is created as a draft: a pre-release stays a draft pre-release, and a stable release is published by hand once its PyPI and npm jobs are green (D-N-40). The GHCR packages are public.`
-    - Line 183: replace the path `website/src/content/docs/docs/self-hosting/upgrade.md` with `website/src/content/docs/docs/self-hosting/operate.mdx` (§ Upgrading).
+    - Line 183: replace the path `website/src/content/docs/docs/self-hosting/upgrade.md` with `website/src/content/docs/docs/self-hosting/operate.mdx` (§ Upgrading), and replace `start with \`### Upgrade notes\`` with `carry \`### Upgrade notes\` before the other sections`.
     - In the **Debug bundle** paragraph (it starts `**Debug bundle (track TL M3, D-TL-6):**`), after the sentence that says the log lines go through the scrubber (or at the end of the paragraph if none says so), add: ` The scrubber also redacts the setup token of a \`/setup?token=\` URL (D144 logs it once).`
-    - In § Packaging, append to the `docker-compose` row's description: ` The \`cetra\` service runs with a read-only root file system (a tmpfs at \`/tmp\`), no capabilities and \`no-new-privileges\`, like the chart.` Append to the `Docker image` row: ` Release images carry OCI labels (title, description, source, version, revision, licences).` Where the Helm chart's row or text mentions the read-only root, add `(an \`emptyDir\` at \`/tmp\` for SQLite's temporary files)`.
+    - In § Packaging, append to the `docker-compose` row's description: ` The \`cetra\` service runs with a read-only root file system (a tmpfs at \`/tmp\`), no capabilities and \`no-new-privileges\`, like the chart.` Append to the `Docker image` row: ` Release images carry OCI labels (title, description, source, version, revision, licences).` Append to the Helm chart row (about line 92): ` The pod runs as uid/gid 65532 with a read-only root file system (an \`emptyDir\` at \`/tmp\` for SQLite's temporary files) and no capabilities.`
     - In the security checklist, at the bullet about the Content-Security-Policy, add a sentence: ` API answers carry \`nosniff\` and \`Cache-Control: no-store\` (D-RL-3).`
 
 11. `docs/plans/n-packaging/README.md`:
@@ -337,7 +338,7 @@ P1 merged ──> P7 hygiene ┘
 
 14. `docs/roadmap.md`:
     - Row R, Status cell: append ` M7-8 (a day close over more than about 524k pack chunks) is addressed at the format layer by the multi-frame EdgeTable (format test at 640k chunks); there is no compaction-level test yet. The 72 h soak does not gate 0.1.0 (D-RL-7).` Add `D-RL-7` to its Decisions cell.
-    - Row CF, Status cell: replace it with `**\`v1\` frozen at 0.1.0** (D-CF-10). Design finalized; M1a, M1b-1, M1b-2 and M2a to M2d-2 implemented (the \`arrow\` feature, the Sans-I/O and async drivers, \`object_store\` I/O). Left: M2d-3 (golden conformance vectors, crates.io publish), then M3–M8.` Decisions cell: `D-CF-1`–`D-CF-10`. Plan cell: add the M2 plan files that exist in `docs/plans/cetra-format/` (list the directory) after the M1 ones, in the cell's existing link style.
+    - Row CF, Status cell: replace it with `**\`v1\` frozen at 0.1.0** (D-CF-10). Design finalized; M1a, M1b-1, M1b-2 and M2a to M2d-2 implemented (the \`arrow\` feature, the Sans-I/O and async drivers, \`object_store\` I/O). Left: M2d-3 (golden conformance vectors, crates.io publish), then M3–M8.` Decisions cell: `D-CF-1`–`D-CF-10`. Plan cell: after the M1 links, add `[M2a plan](plans/cetra-format/02a-m2-wasm-open-reader-refactor.md)`, `[M2b plan](plans/cetra-format/02b-m2-pack-machines-and-wave-steppers.md)`, `[M2b-b plan](plans/cetra-format/02b-b-m2-search-eval-plan-finish-splits.md)`, `[M2b-c plan](plans/cetra-format/02b-c-m2-search-cr01-wave-steppers.md)`, `[M2c-1 plan](plans/cetra-format/02c-1-m2-staged-take-scan-machines.md)`, `[M2c-1 addendum](plans/cetra-format/02c-1-2b-state5-addendum.md)`, `[M2c-2 plan](plans/cetra-format/02c-2-m2-async-and-object-store-drivers.md)`, `[M2d-1 plan](plans/cetra-format/02d-1-m2-arrow-schema-ipc-and-converters.md)`, `[M2d-2 plan](plans/cetra-format/02d-2-m2-arrow-readers-writer-and-heuristics.md)` (check each file exists; drop a link whose file does not).
     - Row FR, Status cell: replace `**M4** (the first-trace moment) in review` with `**M4** (the first-trace moment) merged (#360)`; if the cell starts with a state word in bold that is not Done, change it to `**Done.**`.
     - Row AO, Status cell: replace the leading `**Design** approved;` with `**Implemented.** Design approved;`.
     - Row SA, Status cell: replace `Left: interop by hand with Okta and Keycloak (the user), then merge;` with `Merged. Left: interop by hand with Okta and Keycloak (the user);`.
@@ -350,7 +351,7 @@ P1 merged ──> P7 hygiene ┘
     - Replace the `**Order.**` paragraph with: `**Order.** The MVP is complete, and 0.1.0 is the first stable release (track RL). After it: CF M2d-3 (golden conformance vectors, crates.io), track R's 72 h soak (not a release gate, D-RL-7), and the SAML and SCIM interop runs on live tenants. At most 6 sessions run at a time (D53).`
 
 15. `CHANGELOG.md`:
-    - Line 6: replace `https://cetra.sh/docs/self-hosting/upgrade/` with `https://cetra.sh/docs/self-hosting/operate/#upgrading`.
+    - Lines 5–6: the sentence `A release that needs action on upgrade starts with an \`### Upgrade notes\` section (https://cetra.sh/docs/self-hosting/upgrade/).` (it spans the two lines) becomes `A release that needs action on upgrade has an \`### Upgrade notes\` section before its other sections (https://cetra.sh/docs/self-hosting/operate/#upgrading).` Keep the file's line wrapping style.
     - Line 98 (in the rc.3 section): replace `https://cetra.sh/docs/self-hosting/telemetry/` with `https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports`.
     - Under `## [Unreleased]`, before `### Added`, insert:
 
@@ -380,6 +381,7 @@ P1 merged ──> P7 hygiene ┘
       ```
       - Debug bundles redact the one-time setup token.
       - The self-hosting page said the binary does not phone home; release builds send one anonymous daily heartbeat by default (`CETRA_TELEMETRY=off` turns it off).
+      - The Helm chart mounts an `emptyDir` at `/tmp`, so SQLite can write temporary files under the read-only root file system.
       - The commented sample admin password in `deploy/compose/cetra.env.example` was shorter than the 10-character minimum.
       - The docs state the memory a host needs: 8 GiB with the defaults, about 4.5 GiB with the small host profile.
       - The Compose guide says how to download the Compose files.
@@ -460,7 +462,7 @@ P1 merged ──> P7 hygiene ┘
                org.opencontainers.image.licenses=MIT AND Elastic-2.0
    ```
 
-4. `tools/packaging/release-prep.sh`: before the block `if [[ "$new" != *-* ]]; then just golden-dir "$new"; fi`, add:
+4. `tools/packaging/release-prep.sh`: insert before the comment line `# A stable release writes its golden data directory` (about line 70, which precedes the golden-dir `if`):
 
    ```bash
    # The Compose guide downloads deploy/compose/ at the newest stable tag (D-N-40).
@@ -473,7 +475,7 @@ P1 merged ──> P7 hygiene ┘
    ```
    (P6 adds the line `VERSION=0.1.0` to that guide.) Add to the script's header comment (lines 2–6, the list of files it rewrites): `the Compose guide's \`VERSION=\` line (\`website/src/content/docs/docs/self-hosting/deploy.mdx\`, stable versions only, D-N-40)`.
 
-5. `tools/packaging/in-tree-notices.txt` (new): a section titled `## In-tree ports` that says `cetra-column` and `cetra-format` include a pure-Rust port of Yann Collet's liblz4 block encoder, followed by the BSD-2-Clause text exactly as in the header of `crates/format/src/codec/lz4.rs` (the copyright line, the grant, both conditions and the disclaimer), without the `//!` prefixes. `tools/packaging/notices.sh`: in the final block that writes `target/dist/THIRD-PARTY-NOTICES.md` (about lines 21–30), add `cat tools/packaging/in-tree-notices.txt` (with a blank line before it, in the style of the block) after the cargo-about part, so the section is in every archive and image. Use the path relative to the directory the script runs in (read how the script refers to its other files).
+5. `tools/packaging/in-tree-notices.txt` (new): a section titled `## In-tree ports` that says `cetra-column` and `cetra-format` include a pure-Rust port of Yann Collet's liblz4 block encoder, followed by the BSD-2-Clause text exactly as in the header of `crates/format/src/codec/lz4.rs` (the copyright line, the grant, both conditions and the disclaimer), without the `//!` prefixes. `tools/packaging/notices.sh`: in the final block that writes `target/dist/THIRD-PARTY-NOTICES.md` (about lines 21–30), add an `echo` (blank line) and `cat tools/packaging/in-tree-notices.txt` after `cat "$js"`, last in the block, so the section is in every archive and image (use the path form the script uses for its other files). Change the intro echo (about line 25) from `first the Rust crates, then the JavaScript packages of the embedded web UI` to `first the Rust crates, then the JavaScript packages of the embedded web UI, then code ported into cetra's own crates`.
 
 6. `deploy/install.sh`: add `--retry 3 --retry-delay 2 --connect-timeout 15` to each of the three `curl` calls (the `releases/latest` lookup and the two downloads). Keep their other flags.
 
@@ -509,7 +511,41 @@ P1 merged ──> P7 hygiene ┘
     #   limits: { memory: 8Gi }
     ```
 
-10b. `deploy/helm/cetra/templates/statefulset.yaml`: the root filesystem is read-only, and SQLite spills large sorts and statement journals to `/tmp`. Add a volume `- name: tmp` with `emptyDir: {}` to the pod's `volumes:` list and a mount `- name: tmp` / `mountPath: /tmp` to the `cetra` container's `volumeMounts:` list, in the style of the existing entries (read where `volumes:` and `volumeMounts:` are; if either list is wrapped in a condition, put the new entry outside the condition so it is always present). Add a comment line above the volume: `# SQLite's temporary files (read-only root filesystem).`
+10b. `deploy/helm/cetra/templates/statefulset.yaml`: the root filesystem is read-only, and SQLite spills large sorts and statement journals to `/tmp`. Replace the conditional `volumes:` block (about lines 163–173):
+
+    ```
+          {{- if or .Values.config .Values.extraVolumes }}
+          volumes:
+            {{- if .Values.config }}
+            - name: config
+              configMap:
+                name: {{ include "cetra.fullname" . }}
+            {{- end }}
+            {{- with .Values.extraVolumes }}
+            {{- toYaml . | nindent 8 }}
+            {{- end }}
+          {{- end }}
+    ```
+    with (keep the file's real indentation):
+    ```
+          volumes:
+            # SQLite's temporary files (read-only root filesystem).
+            - name: tmp
+              emptyDir: {}
+            {{- if .Values.config }}
+            - name: config
+              configMap:
+                name: {{ include "cetra.fullname" . }}
+            {{- end }}
+            {{- with .Values.extraVolumes }}
+            {{- toYaml . | nindent 8 }}
+            {{- end }}
+    ```
+    and in the container's `volumeMounts:` (about line 152), after the `data` mount, add:
+    ```
+                - name: tmp
+                  mountPath: /tmp
+    ```
 
 11. `deploy/helm/cetra/Chart.yaml`: append
 
@@ -658,7 +694,7 @@ P1 merged ──> P7 hygiene ┘
    ```
    `Future` is in the 2024 prelude: do not qualify it (`unused_qualifications` is denied). If the compiler would need a different path for a type (the coordinator compiles at the end), keep the logic and report the guess. Do not add HTTP/2 or upgrades: the listeners are HTTP/1.1 only (D-RL-1), and no route upgrades.
 
-3. `crates/server/src/lib.rs`: add `pub(crate) mod listen;` in alphabetical order among the module declarations (after `live`). Mention it in the crate doc comment's sentence about `serve` only if that comment lists modules (`` [`serve`] binds it for `cetra serve` `` may become `` [`serve`] binds it for `cetra serve` through `listen` ``).
+3. `crates/server/src/lib.rs`: add `pub(crate) mod listen;` among the module declarations, in rustfmt's order: right after `pub(crate) mod issues;` and before `pub(crate) mod live;`. Mention it in the crate doc comment's sentence about `serve` only if that comment lists modules (`` [`serve`] binds it for `cetra serve` `` may become `` [`serve`] binds it for `cetra serve` through `listen` ``).
 
 4. `crates/server/src/serve.rs`: replace the three `axum::serve(listener, app).with_graceful_shutdown(async move { let _ = <rx>.await; }).await` calls (main listener, OTLP/HTTP listener, metrics listener) with `crate::listen::serve_http(listener, app, crate::listen::HEADER_READ_TIMEOUT, async move { let _ = <rx>.await; }).await`. For the main and OTLP listeners, `app` becomes the router itself: drop `.into_make_service_with_connect_info::<SocketAddr>()` (the loop inserts `ConnectInfo`). Keep everything else (the spawned task, the handles, `drain`). Remove an import that becomes unused.
 
@@ -690,14 +726,14 @@ P1 merged ──> P7 hygiene ┘
 - `listen::tests::a_client_that_never_finishes_its_headers_is_disconnected` (the test passes its own 200 ms timeout): bind `127.0.0.1:0`, spawn `serve_http` with a one-route router and a 200 ms header timeout; connect a `tokio::net::TcpStream`, write `b"GET / HTTP/1.1\r\nHost: localhost\r\n"` (no final blank line); `tokio::time::timeout(Duration::from_secs(5), stream.read_to_end(&mut buf))` must return `Ok(_)` (EOF or a reset: either is a closed connection). Then send the shutdown signal and assert the serve task returns `Ok(())`.
 - `listen::tests::a_complete_request_is_served_with_the_peer_address`: the route returns the `ConnectInfo<SocketAddr>` peer IP as text; send a full `GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n` and assert the response starts with `HTTP/1.1 200` and contains `127.0.0.1`.
 - `listen::tests::shutdown_stops_accepting`: after the shutdown signal and the task's end, `TcpStream::connect` to the address fails (or the connection is closed at once with no response).
-- `body::tests::a_stalled_body_times_out`: a `Body::from_stream(futures::stream::pending::<Result<bytes::Bytes, std::io::Error>>())` read with a 50 ms deadline returns `Err(BodyError::Timeout)` within 5 s (wrap in an outer `tokio::time::timeout`).
+- `body::tests::a_stalled_body_times_out`: a `Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>())` read with a 50 ms deadline returns `Err(BodyError::Timeout)` within 5 s (wrap in an outer `tokio::time::timeout`).
 - `body::tests::a_body_that_arrives_in_time_is_read`: a 10-byte body with a 5 s deadline is read whole.
 - In `ingest/mod.rs` tests (where the other `ApiError` mappings are tested, if any): `BodyError::Timeout` maps to 400 with detail `the request body did not arrive in time`.
 - The existing `serve.rs` tests (shutdown, both listeners, the lock) must still pass at the plan-end checks; they exercise the new loop. `TestApp::serve_loopback` (`test_support/mod.rs`) keeps `axum::serve`; tests on it do not cover the timeout, which is fine.
 
 The budget is released because the reservation is a guard owned by the handler: a timed-out read returns early and drops it, as the existing gRPC test `a_stalled_grpc_export_is_cut_and_releases_its_reservation` shows for gRPC.
 
-**Done when:** steps applied, tests written. Commit (no build; the plan-end checks compile and run them).
+**Done when:** steps applied, tests written; `cargo fmt -p cetra-server` (formatting only, no build) leaves no diff. Commit (no build; the plan-end checks compile and run them).
 
 **Commit:** `Add header and OTLP body read timeouts to the HTTP listeners`
 
@@ -732,17 +768,22 @@ The budget is released because the reservation is a guard owned by the handler: 
 
 2. `crates/server/src/meta/datasets.rs`:
    - `ViewItems` gets a variant `NoMemory` with the doc `/// The query's memory pool refused the rows (D-RL-2).`
-   - `view_rows` gets a last parameter `memory: &mut cetra_column::Reservation`. In the loop, after `text_bytes` is checked against `max_text_bytes`, grow the reservation by `row.text_bytes() + std::mem::size_of::<ViewItem>()`; when `try_grow` fails, return `Ok(ViewItems::NoMemory)`. The row-count and text checks keep their order and come first.
+   - `view_rows` gets a last parameter `memory: &mut cetra_column::Reservation`. In the loop, after `text_bytes` is checked against `max_text_bytes`, grow the reservation by `row.text_bytes() + size_of::<ViewItem>()`; when `try_grow` fails, return `Ok(ViewItems::NoMemory)`. The row-count and text checks keep their order and come first.
    - Update its tests (about line 1650–1690) to pass a reservation from `cetra_column::GlobalPool::standalone(64 * 1024 * 1024).register("test", false)` (keep the pool `Arc` alive in a local).
 
-3. `crates/server/src/meta/experiments.rs`: the same for `ViewRows` (`NoMemory`) and its `view_rows` (last parameter `memory: &mut cetra_column::Reservation`, grow by `row.text_bytes() + std::mem::size_of::<ViewRow>()`), and its tests (about line 1620–1660).
+3. `crates/server/src/meta/experiments.rs`: the same for `ViewRows` (`NoMemory`) and its `view_rows` (last parameter `memory: &mut cetra_column::Reservation`, grow by `row.text_bytes() + size_of::<ViewRow>()`), and its tests (about line 1620–1660).
 
 4. `crates/server/src/routes/sql.rs`, `start_export`: the export stream outlives `ctx` today (`drop(ctx);` with the comment "The stream owns the query's runtime and memory admission from here on"), but the view reservations live in `ctx`. Replace those two lines with:
 
    ```rust
    // The stream owns the query's runtime and memory admission from here on, and `ctx` holds
    // the views' memory charge (D-RL-2): keep it until the export ends.
-   let stream = stream.map(move |item| { let _ = &ctx; item }).boxed();
+   let stream = stream
+       .map(move |item| {
+           let _ = &ctx;
+           item
+       })
+       .boxed();
    ```
    (`StreamExt` is already imported: the file calls `.boxed()`.) `run_json` needs no change: `ctx` lives until the JSON answer is built.
 
@@ -754,14 +795,14 @@ The budget is released because the reservation is a guard owned by the handler: 
 **Tests:**
 - `crates/storage/src/views/mod.rs` (no test calls `register_sqlite_view` today; use the module's `context()` test helper and a test-built schema matching one `Utf8` column):
   - `register_sqlite_view_charges_the_query_pool`: `let ctx = context(); let pool = Arc::clone(ctx.engine().pool());` build one `Batch` of a `Utf8` column with about 64 KiB of text and record `n = batch.memory_bytes()`; `ctx.register_sqlite_view(SqliteView::DatasetItems, schema, vec![batch], ctx.view_reservation())` is `Ok`; `assert!(pool.reserved() >= n)`; `drop(ctx); assert_eq!(pool.reserved(), 0)`.
-  - `register_sqlite_view_over_the_pool_cap_is_too_large`: `let mut hog = ctx.engine().pool().register("hog", false); hog.try_grow(pool.cap() - 1024).unwrap();` registering the 64 KiB batch gives `Err(RunError::TooLarge)`; `drop(hog)`; registering the same view again succeeds (nothing was registered the first time).
+  - `register_sqlite_view_over_the_pool_cap_is_too_large`: `let ctx = context(); let pool = Arc::clone(ctx.engine().pool()); let mut hog = pool.register("hog", false); hog.try_grow(pool.cap() - 1024).unwrap();` registering the 64 KiB batch gives `Err(RunError::TooLarge)`; `drop(hog)`; registering the same view again succeeds (nothing was registered the first time).
 - `crates/server/src/meta/datasets.rs`: `view_rows_stops_when_the_pool_refuses`: with a reservation from a 1 KiB standalone pool and items whose text is larger, the answer is `ViewItems::NoMemory`.
 - `crates/server/src/meta/experiments.rs`: the same for `ViewRows::NoMemory`.
-- `crates/server/src/datasets/sql_views.rs` tests: `a_view_larger_than_the_query_memory_is_query_too_large`: a `TestApp` configured like `routes/sql.rs` around line 1205 (`storage.query.max_memory`, `initial_memory` and `max_memory_total` all 1 MiB), a dataset with at least two items of about 600 KiB of text each (an item is at most 1 MiB, `routes/datasets.rs` `ITEMS_BODY_LIMIT`), created with the module's existing test helpers (`faq` or its neighbours), and `POST .../sql` with `SELECT count(*) FROM dataset_items` answers 422 with code `query_too_large`.
+- `crates/server/src/datasets/sql_views.rs` tests: `a_view_larger_than_the_query_memory_is_query_too_large`: a `TestApp` configured like `routes/sql.rs` around line 1205 (`storage.query.max_memory`, `initial_memory` and `max_memory_total` all 1 MiB), a dataset with at least two items of about 600 KiB of text each (an item is at most 1 MiB, `datasets::MAX_ITEM_BYTES`), created with the module's existing test helpers (`faq` or its neighbours), and `POST .../sql` with `SELECT count(*) FROM dataset_items` answers 422 with code `query_too_large`.
 - `crates/server/src/routes/sql.rs` tests: `an_export_keeps_the_view_charge_until_its_body_is_dropped` is not required (the pool is not reachable from a route test); instead, keep the existing export tests passing, and check by reading that `ctx` is moved into the stream.
 - The existing view tests keep passing (a small view still answers).
 
-**Done when:** steps applied, tests written. Commit.
+**Done when:** steps applied, tests written; `cargo fmt -p cetra-storage -p cetra-server` (formatting only, no build) leaves no diff. Commit.
 
 **Commit:** `Charge SQL view rows to the query memory pool`
 
@@ -873,11 +914,11 @@ The budget is released because the reservation is a guard owned by the handler: 
 **Tests:**
 - `http/mod.rs`: `api_answers_are_not_cached_or_sniffed`: with `TestApp`, an unauthenticated `GET /api/auth/me` (or any `/api/` route that answers without setup) has `cache-control: no-store` and `x-content-type-options: nosniff`. `is_api_path` unit test: `/api/v1/x`, `/v1/traces`, `/mcp`, `/scim/v2/Users`, `/healthz` are API; `/`, `/login`, `/assets/app.js` are not.
 - `routes/media.rs`: `media_disposition_depends_on_the_type`: `image/png` and `image/png; charset=x` inline, `IMAGE/JPEG` inline, `image/svg+xml` attachment, `text/html` attachment, `application/pdf` inline, `audio/mpeg` and `video/mp4` inline, `application/octet-stream` attachment. `whole_blob_is_served_with_the_fixed_headers` keeps its `cache-control` assertion; it now also proves that the API layer does not replace it.
-- `routes/invites.rs`: `invites_are_capped_per_org`: create 100 invitations with role `viewer` (no seat limit applies) and distinct emails (use the existing invite test helpers), the 101st answers 429 `rate_limited` with a `Retry-After` header. Check that no existing invite test creates more than 100 invitations in one org.
+- `routes/invites.rs`: `invites_are_capped_per_org`: without advancing the test clock, create 100 invitations with role `viewer` (no seat limit applies) and distinct emails (use the existing invite test helpers), the 101st answers 429 `rate_limited` with a `Retry-After` header. Check that no existing invite test creates more than 100 invitations in one org.
 - `http/client_ip.rs`: `ignored_forwarding_needs_a_header_and_no_trusted_proxy`: true with the header and an empty list; false with no header; false with a non-empty list.
 - `observability/scrub.rs`: `the_setup_token_is_redacted`: `setup required: open http://localhost:8080/setup?token=abcDEF123_-xyz` becomes `… /setup?token=<redacted>` (use `REDACTED`); two URLs on one line are both scrubbed; `?token=` without `/setup` is unchanged; scrubbing twice gives the same text (the existing idempotence test style).
 
-**Done when:** steps applied, tests written. Commit.
+**Done when:** steps applied, tests written; `cargo fmt -p cetra-server` (formatting only, no build) leaves no diff. Commit.
 
 **Commit:** `Harden API headers, media disposition and invitations`
 
@@ -897,7 +938,7 @@ The budget is released because the reservation is a guard owned by the handler: 
 - `website/src/content/docs/docs/platform/organizations-and-access.mdx`, `website/src/content/docs/docs/tracing/sql-analytics.mdx`, `website/src/content/docs/docs/tracing/media.mdx`
 - `website/src/content/docs/docs/concepts/how-cetra-works.mdx`, `website/src/assets/diagrams/architecture.svg`
 - `website/src/content/docs/docs/integrations/*.mdx` (only the files with a raw-space `OTEL_EXPORTER_OTLP_*HEADERS` value, step 9)
-- `web/src/components/onboarding/snippets.ts`, `web/src/components/onboarding/onboarding.test.ts`, `web/src/components/secret-dialog.test.tsx`
+- `web/src/components/onboarding/snippets.ts`, `web/src/components/onboarding/onboarding.test.ts`, `web/src/components/onboarding/first-screen.test.tsx`, `web/src/components/secret-dialog.test.tsx`
 - `README.md`
 
 Follow `AGENTS.md` § User documentation for all prose (short paragraphs, lead with commands and tables; no validation bounds in guides). Do not run `just docs-gen` (the coordinator regenerates `skills/cetra/references/` at the end).
@@ -933,7 +974,7 @@ Follow `AGENTS.md` § User documentation for all prose (short paragraphs, lead w
      docker compose up -d
      ```
      ````
-     The line `VERSION=0.1.0` must stay alone on its line: `just release-prep` rewrites it.
+     The line `VERSION=0.1.0` must stay alone on its line with no leading spaces, even inside the `<TabItem>`: `just release-prep` rewrites `^VERSION=…$`.
    - In the single-binary tab, after the install command block, add one sentence: `On macOS, a tarball downloaded with a browser is quarantined; \`install.sh\` is not. Clear it with \`xattr -d com.apple.quarantine cetra\`.`
    - In `## First-start bootstrap`, after the bullet list's code block, add: `The setup URL is for a browser: its API checks the \`Origin\` header. Scripts use the \`CETRA_INIT_*\` variables.`
    - In `## Ports`, after the sentence `Terminate TLS at a reverse proxy in front of cetra:` and its table, add one sentence: `Behind a proxy, set \`CETRA_TRUSTED_PROXIES\` to its address range; otherwise every client has the proxy's address, and the per-IP rate limits apply to all of them at once.`
@@ -950,18 +991,19 @@ Follow `AGENTS.md` § User documentation for all prose (short paragraphs, lead w
      docker exec cetra cetra admin backup --to /backups/2026-12-08
      ```
      ````
+     Then add: `With Compose, add \`- /srv/cetra-backups:/backups\` under the service's \`volumes:\` and run \`docker compose exec cetra cetra admin backup --to /backups/2026-12-08\`.`
    - `### Memory budgets and host sizing`: `**Small host profile (~4 GiB RAM):**` becomes `**Small host profile (about 4.5 GiB RAM):**`.
 6. `quickstart.mdx`, Self-hosted tab:
    - After the code block that ends with `cetra serve` (about line 123), add: `The binary is for Linux (x86_64, aarch64) and macOS (arm64); elsewhere, use the container image. The default settings need 8 GiB of RAM; Docker Desktop's VM is often smaller, so raise its memory or use the [small host profile](/docs/self-hosting/operate/#memory-budgets-and-host-sizing).`
    - In the paragraph about the one-time setup URL (about line 134), right after `(\`http://localhost:8080/setup?token=…\`).`, insert ` In Docker, find it with \`docker logs cetra 2>&1 | grep setup\`.` (the paragraph's last sentence, ending with a colon before the `export` block, stays last).
 7. Integration counts (141 integration pages): `ai-agents.astro` "80+ integration guides" → "140+ integration guides"; `coding-agents.astro` "All 80+ integrations" → "All 140+ integrations"; `docs/index.mdx` "130+ tools" → "140+ tools"; `README.md` line 94 "80+ integrations" → "140+ integrations". Leave `README.md` line 32 ("80+ SDKs") alone.
 8. Statam, user-visible: `how-cetra-works.mdx` line 13: `native Statam columnar files` → `native cetra-format columnar files (.cetra)` (no backticks: it is inside a JSX `alt` string; if the hit is in prose instead, use backticks around `cetra-format` and `.cetra`). `architecture.svg` lines 58 and 70: `.statam / .stpk` → `.cetra / .ctpk`, `.statam files` → `.cetra files`.
-9. **OTLP header encoding.** Run `grep -rln 'Authorization=Bearer ' website/src web/src crates/cli/src`. In each hit, change `Authorization=Bearer ` (with the space) to `Authorization=Bearer%20` **only** where the value is an OpenTelemetry exporter header setting parsed by an OTel SDK: an environment variable named `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (in shell, dotenv, YAML `env:`, Docker `-e`, a Rust `format!`), or the Java property `otel.exporter.otlp.headers`. Leave every other form unchanged (`OTEL_HEADERS` for LiteLLM, `otlp_headers=` arguments, `exporter_otlp_headers`, Arconia or other framework properties, Python dicts) and list them in your report. This covers `get-started/instrument.mdx`, `reference/otlp.mdx`, `integrations.astro`, `opentelemetry.astro`, the integration pages, `web/src/components/onboarding/snippets.ts` line 19 with the assertions in `onboarding.test.ts` and `secret-dialog.test.tsx`, Leave `crates/cli/src/agents/oh_my_pi.rs` and its tests unchanged: its `.env` line keeps the plain space the M7 spike verified (D-IN-29 item 6, the doc comment of `omp_lines`); list it in your report. Do not edit `tools/capture/**` (captured fixtures are never hand-edited) or `skills/` (generated).
+9. **OTLP header encoding.** Run `grep -rln 'Authorization=Bearer ' website/src web/src crates/cli/src`. In each hit, change `Authorization=Bearer ` (with the space) to `Authorization=Bearer%20` **only** where the value is an OpenTelemetry exporter header setting parsed by an OTel SDK: an environment variable named `OTEL_EXPORTER_OTLP_HEADERS` or `OTEL_EXPORTER_OTLP_<SIGNAL>_HEADERS` (in shell, dotenv, YAML `env:`, Docker `-e`, a Rust `format!`), or the Java property `otel.exporter.otlp.headers`. Leave every other form unchanged (`OTEL_HEADERS` for LiteLLM, `otlp_headers=` arguments, `exporter_otlp_headers`, Arconia or other framework properties, Python dicts) and list them in your report. This covers `get-started/instrument.mdx`, `reference/otlp.mdx`, `integrations.astro`, `opentelemetry.astro`, the integration pages, `web/src/components/onboarding/snippets.ts` line 19 with the assertions in `onboarding.test.ts` and `secret-dialog.test.tsx`; in `first-screen.test.tsx` (lines 172, 203, 287) change `/Bearer sk-cetra-…/` to `/Bearer%20sk-cetra-…/`, `/Bearer sk-cetra-EXAMPLE0/` to `/Bearer%20sk-cetra-EXAMPLE0/`, and ``new RegExp(`Bearer ${SECRET}`)`` to ``new RegExp(`Bearer%20${SECRET}`)``; then `grep -rn 'Bearer \(sk-\|\${\)' web/src` must show only the evaluator-webhook test (`evaluators/new.test.tsx`, a real HTTP header). Leave `crates/cli/src/agents/oh_my_pi.rs` and its tests unchanged: its `.env` line keeps the plain space the M7 spike verified (D-IN-29 item 6, the doc comment of `omp_lines`); list it in your report. Do not edit `tools/capture/**` (captured fixtures are never hand-edited) or `skills/` (generated).
 9b. User docs for P3–P5's behaviour (each one sentence or one table row, in the page's style):
     - `reference/otlp.mdx` § Limits table: a row for the OTLP/HTTP body, `30 s` to arrive, `400` when late; and one for the request headers, `620 s` (idle keep-alive included), connection closed. Match the table's columns (read its header first). Below the table, one sentence: the OTLP/HTTP ports speak HTTP/1.1; use gRPC on 4317 for HTTP/2.
-    - `platform/organizations-and-access.mdx`, the "Invitations & resets" bullet (about line 43): add `An org can send at most 100 invitations per 24 hours.`
+    - `platform/organizations-and-access.mdx`, the "Invitations & resets" bullet (about line 43): add `An org can create at most 100 invitations per 24 hours.`
     - `tracing/sql-analytics.mdx`, where `dataset_items` / `experiment_items` are described: add `These views count against the query's memory limit (\`storage.query.max_memory\` when self-hosted); a view too large for it answers \`query_too_large\`.`
-    - `tracing/media.mdx`: add `Images (except SVG), audio, video and PDF open in the browser; any other type downloads as a file.` where the page says how media are opened or served (if it says nothing about that, add it at the end of the first section).
+    - `tracing/media.mdx` line 27: replace `PDFs and other binary files open or download in a new tab.` with `Images (except SVG), audio, video and PDFs open in a new tab; any other type downloads as a file.`
 
 10. `README.md`:
     - The last line's `[Contributing (\`AGENTS.md\`)](AGENTS.md)` becomes `[Contributing](CONTRIBUTING.md)`.
