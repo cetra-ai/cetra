@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  buildMimeMessage,
+  buildTemEmail,
   DEFAULT_FROM,
   DEFAULT_TO,
-  encodeHeaderWord,
+  DELIVERY_ERROR,
+  FROM_NAME,
   handleContact,
   isAllowedOrigin,
   MAX_BODY_BYTES,
@@ -16,6 +17,32 @@ import {
 } from "./contact.mjs";
 
 const NOW = 1_750_000_000_000;
+const TEM_ENV = { SCALEWAY_TEM_SECRET_KEY: "scw-secret", SCALEWAY_TEM_PROJECT_ID: "project-1" };
+
+/** Records every fetch call and answers with `respond(url, init)`. */
+function recordingFetch(respond) {
+  const calls = [];
+  const fetchImpl = async (url, init) => {
+    calls.push({ url: String(url), init });
+    return respond(String(url), init);
+  };
+  return { calls, fetchImpl };
+}
+
+/** Runs `fn` with console.error/log/warn captured; returns the captured lines as one string. */
+async function captureConsole(fn) {
+  const lines = [];
+  const saved = { error: console.error, log: console.log, warn: console.warn };
+  for (const level of Object.keys(saved)) {
+    console[level] = (...args) => lines.push(args.map((a) => JSON.stringify(a)).join(" "));
+  }
+  try {
+    await fn();
+  } finally {
+    Object.assign(console, saved);
+  }
+  return lines.join("\n");
+}
 
 function validPayload(overrides = {}) {
   return {
@@ -50,17 +77,6 @@ function makeRequest(payload, options = {}) {
     headers: reqHeaders,
     body: method === "GET" || method === "HEAD" ? undefined : (rawBody ?? JSON.stringify(payload)),
   });
-}
-
-function decodeRfc2047(headerValue) {
-  const parts = headerValue.split("\r\n ");
-  const decodedBytes = [];
-  for (const part of parts) {
-    const match = /^=\?UTF-8\?B\?([A-Za-z0-9+/=]+)\?=$/.exec(part);
-    if (!match) return headerValue;
-    decodedBytes.push(Buffer.from(match[1], "base64"));
-  }
-  return Buffer.concat(decodedBytes).toString("utf8");
 }
 
 test("GET /api/contact returns 405 with Allow: POST and empty body", async () => {
@@ -218,33 +234,18 @@ test("parsePayload validates timing, types, bounds, email, and topic", () => {
   assert.equal(parsePayload(oversized, NOW).status, 413);
 });
 
-test("honeypot returns 200 without calling Turnstile or sending email", async () => {
-  let fetchCalled = false;
-  let mailSent = false;
+test("honeypot returns 200 without calling Turnstile or Scaleway", async () => {
+  const { calls, fetchImpl } = recordingFetch(() => {
+    throw new Error("should not call fetch");
+  });
   const res = await handleContact(
     makeRequest(validPayload({ website: "https://spam.example" })),
-    {
-      TURNSTILE_SECRET: "secret",
-      TURNSTILE_HOSTNAMES: "cetra.sh",
-      CONTACT_MAIL: {
-        send: async () => {
-          mailSent = true;
-        },
-      },
-    },
-    {
-      now: () => NOW,
-      fetchImpl: async () => {
-        fetchCalled = true;
-        throw new Error("should not call fetch");
-      },
-      createEmailMessage: () => ({}),
-    },
+    { ...TEM_ENV, TURNSTILE_SECRET: "secret", TURNSTILE_HOSTNAMES: "cetra.sh" },
+    { now: () => NOW, fetchImpl },
   );
   assert.equal(res.status, 200);
   assert.deepEqual(await res.json(), { ok: true });
-  assert.equal(fetchCalled, false);
-  assert.equal(mailSent, false);
+  assert.equal(calls.length, 0);
 });
 
 test("rate limiter returning { success: false } triggers 429 before parsing or sending", async () => {
@@ -337,112 +338,169 @@ test("Turnstile siteverify enforces success, action, hostname, remoteip, and con
   assert.equal(rejected.status, 400);
 });
 
-test("sanitizeHeader and encodeHeaderWord prevent header injection and respect RFC 2047 bounds", () => {
+test("sanitizeHeader strips control characters", () => {
   assert.equal(
     sanitizeHeader("  Ada\r\nBcc: evil@example.com\x00\x7f  "),
     "AdaBcc: evil@example.com",
   );
-  assert.equal(encodeHeaderWord("Plain ASCII subject"), "Plain ASCII subject");
-
-  const nonAscii = "Élodie 日本語テスト 🚀🔥✨ — Enterprise inquiry for cetra observability";
-  const encoded = encodeHeaderWord(nonAscii);
-  const words = encoded.split("\r\n ");
-  assert.ok(words.length > 1);
-  for (const word of words) {
-    assert.ok(word.length <= 64, `encoded-word exceeds 64 chars: ${word.length}`);
-    assert.ok(word.length <= 75, `encoded-word exceeds RFC 2047 75 chars: ${word.length}`);
-  }
-  assert.ok(`Subject: ${words[0]}`.length <= 76);
-  assert.equal(decodeRfc2047(encoded), nonAscii);
 });
 
-test("buildMimeMessage emits safe headers and wraps Base64 body cleanly", () => {
-  const longParagraph = `Bonjour 🌍 — ${"a".repeat(2_000)}`;
-  const raw = buildMimeMessage({
+test("buildTemEmail puts the visitor in Reply-To only and strips header injection", () => {
+  const email = buildTemEmail({
     from: DEFAULT_FROM,
     to: DEFAULT_TO,
+    projectId: "project-1",
     replyTo: "ada@example.com\r\nBcc: spy@evil.example",
     name: "Élodie\nBcc: spy@evil.example",
     company: "Société\rGénérale 🚀",
     topic: "security-review",
-    message: longParagraph,
-    date: new Date("2026-12-06T00:00:00Z"),
-    messageId: "<test-id@cetra.sh>",
+    message: "Line one\r\nLine two\rLine three",
   });
-
-  const [headerBlock, bodyBlock] = raw.split("\r\n\r\n");
-  const headerLines = headerBlock.split("\r\n");
-  assert.ok(headerLines.includes("From: contact@cetra.sh"));
-  assert.ok(headerLines.includes("To: hello@cetra.sh"));
-  assert.ok(headerLines.includes("Reply-To: ada@example.comBcc: spy@evil.example"));
-  assert.ok(headerLines.includes("MIME-Version: 1.0"));
-  assert.ok(headerLines.includes("Content-Type: text/plain; charset=utf-8"));
-  assert.ok(headerLines.includes("Content-Transfer-Encoding: base64"));
+  assert.deepEqual(email.from, { email: "noreply@cetra.sh", name: FROM_NAME });
+  assert.deepEqual(email.to, [{ email: "hello@cetra.sh" }]);
+  assert.equal(email.project_id, "project-1");
+  assert.deepEqual(email.additional_headers, [
+    { key: "Reply-To", value: "ada@example.comBcc: spy@evil.example" },
+  ]);
   assert.equal(
-    headerLines.some((line) => line.startsWith("Bcc:")),
-    false,
-  );
-
-  const subjectLine = headerBlock.split(/\r\n(?! )/).find((line) => line.startsWith("Subject: "));
-  assert.ok(subjectLine);
-  assert.ok(subjectLine.split("\r\n")[0].length <= 76);
-  assert.equal(
-    decodeRfc2047(subjectLine.slice("Subject: ".length)),
+    email.subject,
     "[cetra contact - security-review] ÉlodieBcc: spy@evil.example (SociétéGénérale 🚀)",
   );
-
-  const bodyLines = bodyBlock.split("\r\n");
-  for (const line of bodyLines) {
-    assert.ok(line.length <= 76);
-  }
-  const decodedBody = Buffer.from(bodyLines.join(""), "base64").toString("utf8");
-  assert.ok(decodedBody.includes("Topic: security-review\r\n"));
-  assert.ok(decodedBody.includes("Company: SociétéGénérale 🚀\r\n"));
-  assert.ok(decodedBody.endsWith(longParagraph));
+  assert.equal(
+    email.text,
+    [
+      "Topic: security-review",
+      "Name: ÉlodieBcc: spy@evil.example",
+      "Email: ada@example.comBcc: spy@evil.example",
+      "Company: SociétéGénérale 🚀",
+      "",
+      "Line one\nLine two\nLine three",
+    ].join("\n"),
+  );
+  assert.equal(JSON.stringify(email).includes("\\r"), false);
 });
 
-test("handleContact sends EmailMessage when CONTACT_MAIL is bound, handles send errors, and dry-runs when unbound", async () => {
-  let sentMsg;
-  const sentRes = await handleContact(
+test("buildTemEmail truncates the subject to 160 code points and omits an empty company", () => {
+  const email = buildTemEmail({
+    from: DEFAULT_FROM,
+    to: DEFAULT_TO,
+    projectId: "p",
+    replyTo: "ada@example.com",
+    name: "🚀".repeat(200),
+    company: "",
+    topic: "general",
+    message: "Hello there, a question.",
+  });
+  assert.equal(Array.from(email.subject).length, 160);
+  assert.equal(email.subject.includes("("), false);
+  assert.equal(email.text.includes("Company:"), false);
+});
+
+test("handleContact posts the email to Scaleway TEM with the key, region and Reply-To", async () => {
+  const { calls, fetchImpl } = recordingFetch(
+    () => new Response(JSON.stringify({ emails: [{ id: "e1", status: "new" }] }), { status: 200 }),
+  );
+  const res = await handleContact(makeRequest(validPayload()), TEM_ENV, {
+    now: () => NOW,
+    fetchImpl,
+  });
+  assert.equal(res.status, 200);
+  assert.deepEqual(await res.json(), { ok: true });
+  assert.equal(calls.length, 1);
+  const [{ url, init }] = calls;
+  assert.equal(url, "https://api.scaleway.com/transactional-email/v1alpha1/regions/fr-par/emails");
+  assert.equal(init.method, "POST");
+  assert.equal(init.headers["X-Auth-Token"], "scw-secret");
+  assert.equal(init.headers["Content-Type"], "application/json");
+  assert.ok(init.signal instanceof AbortSignal);
+  const body = JSON.parse(init.body);
+  assert.deepEqual(body.from, { email: DEFAULT_FROM, name: FROM_NAME });
+  assert.deepEqual(body.to, [{ email: DEFAULT_TO }]);
+  assert.equal(body.project_id, "project-1");
+  assert.equal(
+    body.subject,
+    "[cetra contact - cloud-enterprise] Ada Lovelace (Analytical Engines Ltd)",
+  );
+  assert.ok(body.text.endsWith(validPayload().message));
+  assert.deepEqual(body.additional_headers, [{ key: "Reply-To", value: "ada@example.com" }]);
+  assert.equal(JSON.stringify(body.from).includes("ada@example.com"), false);
+});
+
+test("handleContact honours CONTACT_FROM, CONTACT_TO and SCALEWAY_TEM_REGION", async () => {
+  const { calls, fetchImpl } = recordingFetch(() => new Response("{}", { status: 200 }));
+  const res = await handleContact(
     makeRequest(validPayload()),
     {
-      CONTACT_MAIL: {
-        send: async (msg) => {
-          sentMsg = msg;
-        },
-      },
+      ...TEM_ENV,
+      SCALEWAY_TEM_REGION: "nl-ams",
+      CONTACT_FROM: "contact@cetra.sh",
+      CONTACT_TO: "sales@cetra.sh",
     },
-    {
-      now: () => NOW,
-      createEmailMessage: (from, to, raw) => ({ from, to, raw }),
-    },
+    { now: () => NOW, fetchImpl },
   );
-  assert.equal(sentRes.status, 200);
-  assert.deepEqual(await sentRes.json(), { ok: true });
-  assert.equal(sentMsg.from, DEFAULT_FROM);
-  assert.equal(sentMsg.to, DEFAULT_TO);
-  assert.ok(sentMsg.raw.includes("Reply-To: ada@example.com\r\n"));
+  assert.equal(res.status, 200);
+  assert.equal(
+    calls[0].url,
+    "https://api.scaleway.com/transactional-email/v1alpha1/regions/nl-ams/emails",
+  );
+  const body = JSON.parse(calls[0].init.body);
+  assert.equal(body.from.email, "contact@cetra.sh");
+  assert.deepEqual(body.to, [{ email: "sales@cetra.sh" }]);
+});
 
-  const failRes = await handleContact(
+test("handleContact dry-runs without the TEM secret key and rejects a missing project id", async () => {
+  const { calls, fetchImpl } = recordingFetch(() => new Response("{}", { status: 200 }));
+  const dryRes = await handleContact(
     makeRequest(validPayload()),
-    {
-      CONTACT_MAIL: {
-        send: async () => {
-          throw new Error("smtp error with ada@example.com");
-        },
-      },
-    },
-    {
-      now: () => NOW,
-      createEmailMessage: (from, to, raw) => ({ from, to, raw }),
-    },
+    { SCALEWAY_TEM_PROJECT_ID: "project-1" },
+    { now: () => NOW, fetchImpl },
   );
-  assert.equal(failRes.status, 502);
-  const failBody = await failRes.json();
-  assert.equal(failBody.ok, false);
-  assert.equal(failBody.error.includes("ada@example.com"), false);
-
-  const dryRes = await handleContact(makeRequest(validPayload()), {}, { now: () => NOW });
   assert.equal(dryRes.status, 200);
   assert.deepEqual(await dryRes.json(), { ok: true, dryRun: true });
+
+  const noProject = await handleContact(
+    makeRequest(validPayload()),
+    { SCALEWAY_TEM_SECRET_KEY: "scw-secret" },
+    { now: () => NOW, fetchImpl },
+  );
+  assert.equal(noProject.status, 500);
+  assert.equal((await noProject.json()).ok, false);
+  assert.equal(calls.length, 0);
+});
+
+test("handleContact returns 502 on a non-2xx TEM answer and on a network error, logging no PII", async () => {
+  const payload = validPayload({ message: "Please call me about the secret project Zeta." });
+  let rejected;
+  const rejectedLogs = await captureConsole(async () => {
+    rejected = await handleContact(makeRequest(payload), TEM_ENV, {
+      now: () => NOW,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ message: "domain not checked for ada@example.com" }), {
+          status: 403,
+        }),
+    });
+  });
+  assert.equal(rejected.status, 502);
+  assert.deepEqual(await rejected.json(), { ok: false, error: DELIVERY_ERROR });
+  assert.match(rejectedLogs, /"status":403/);
+  assert.match(rejectedLogs, /"bytes":\d+/);
+
+  let thrown;
+  const thrownLogs = await captureConsole(async () => {
+    thrown = await handleContact(makeRequest(payload), TEM_ENV, {
+      now: () => NOW,
+      fetchImpl: async () => {
+        throw new TypeError("connect failed for ada@example.com");
+      },
+    });
+  });
+  assert.equal(thrown.status, 502);
+  assert.deepEqual(await thrown.json(), { ok: false, error: DELIVERY_ERROR });
+  assert.match(thrownLogs, /"error":"TypeError"/);
+
+  for (const logs of [rejectedLogs, thrownLogs]) {
+    for (const secret of ["ada@example.com", "Ada Lovelace", "Zeta", "Analytical", "scw-secret"]) {
+      assert.equal(logs.includes(secret), false, `logs leak ${secret}`);
+    }
+  }
 });
