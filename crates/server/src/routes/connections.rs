@@ -4070,13 +4070,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_result_after_a_concurrent_patch_is_not_stored() {
-        // The provider answers 401 after 300 ms; a PATCH saved meanwhile changes the row first.
-        let mock = MockLlm::start_with_delay(
+        // The provider holds the 401 reply until a PATCH has saved a newer `updated_at` while the
+        // test request is in flight.
+        let arrived = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let mock = MockLlm::start_gated(
             vec![Reply {
                 status: 401,
                 body: json!({"error": {"message": "bad key", "type": "invalid_request_error"}}),
             }],
-            Duration::from_millis(300),
+            Arc::clone(&arrived),
+            Arc::clone(&release),
         )
         .await;
         let (app, cookie) = egress_app().await;
@@ -4085,10 +4089,14 @@ mod tests {
         let empty = json!({});
         let renamed = json!({ "name": "Renamed" });
         let (response, patched) = tokio::join!(test(&app, &cookie, id, &empty), async {
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(10), arrived.notified())
+                .await
+                .expect("mock provider received the test request");
             // The manual clock must move, or the PATCH keeps the `updated_at` the test started from.
             app.state.clock.advance(Duration::from_secs(1));
-            patch(&app, &cookie, id, &renamed).await
+            let patched = patch(&app, &cookie, id, &renamed).await;
+            release.notify_one();
+            patched
         });
         assert_eq!(response.status, 200, "{}", text(&response));
         assert!(!response.json::<LlmConnectionTestResult>().ok);
