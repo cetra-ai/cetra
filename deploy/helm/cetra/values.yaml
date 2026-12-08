@@ -57,6 +57,11 @@ persistence:
   # Empty: the cluster's default StorageClass.
   storageClassName: ""
 
+# The default settings need about 8 GiB of memory. A smaller limit needs the small host
+# profile under config.storage: https://cetra.sh/docs/self-hosting/operate/#memory-budgets-and-host-sizing
+# resources:
+#   requests: { cpu: "2", memory: 8Gi }
+#   limits: { memory: 8Gi }
 resources: {}
 
 # More volumes for the pod and mounts for the cetra container, e.g. a backup volume for
