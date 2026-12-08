@@ -815,6 +815,8 @@ pub(crate) enum ViewItems {
     Rows(Vec<ViewItem>),
     /// More than `max_rows` rows or more than `max_text_bytes` of text (D-J-15).
     TooLarge,
+    /// The query's memory pool refused the rows (D-RL-2).
+    NoMemory,
 }
 
 #[derive(sqlx::FromRow)]
@@ -834,12 +836,14 @@ struct ViewRecord {
 /// The live items of every dataset of `project` at its current version, ordered by dataset id
 /// then item id, for the `dataset_items` SQL view (D-J-15). Rows are streamed; reading stops
 /// with `TooLarge` as soon as the rows exceed `max_rows` or the summed text exceeds
-/// `max_text_bytes`.
+/// `max_text_bytes`. Each row is also charged to `memory` as it is read (D-RL-2): reading stops
+/// with `NoMemory` when the pool refuses a row.
 pub(crate) async fn view_rows(
     pool: &SqlitePool,
     project: ProjectId,
     max_rows: usize,
     max_text_bytes: usize,
+    memory: &mut cetra_column::Reservation,
 ) -> Result<ViewItems, MetaError> {
     let mut records = sqlx::query_as::<_, ViewRecord>(
         "SELECT d.id AS dataset_id, d.name AS dataset_name, d.current_version, i.item_id, \
@@ -863,6 +867,12 @@ pub(crate) async fn view_rows(
         text_bytes = text_bytes.saturating_add(row.text_bytes());
         if text_bytes > max_text_bytes {
             return Ok(ViewItems::TooLarge);
+        }
+        if memory
+            .try_grow(row.text_bytes().saturating_add(size_of::<ViewItem>()))
+            .is_err()
+        {
+            return Ok(ViewItems::NoMemory);
         }
         rows.push(row);
     }
@@ -1595,6 +1605,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn view_rows_are_the_current_versions() {
         use super::{ViewItems, view_rows};
+        let pool = cetra_column::GlobalPool::standalone(64 * 1024 * 1024);
+        let mut memory = pool.register("test", false);
         let (_dir, db) = crate::meta::test_db().await;
         let org_id = org(&db).await;
         let project = project(&db, org_id).await;
@@ -1649,7 +1661,9 @@ mod tests {
         .await
         .unwrap();
 
-        let ViewItems::Rows(rows) = view_rows(db.reader(), project, 100, 10_000).await.unwrap()
+        let ViewItems::Rows(rows) = view_rows(db.reader(), project, 100, 10_000, &mut memory)
+            .await
+            .unwrap()
         else {
             panic!("the view is within its budget");
         };
@@ -1667,6 +1681,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn view_rows_stop_at_the_budget() {
         use super::{ViewItems, view_rows};
+        let pool = cetra_column::GlobalPool::standalone(64 * 1024 * 1024);
+        let mut memory = pool.register("test", false);
         let (_dir, db) = crate::meta::test_db().await;
         let project = project(&db, org(&db).await).await;
         let dataset = create(&db, project, "faq").await;
@@ -1678,15 +1694,42 @@ mod tests {
             .await
             .unwrap();
 
-        let too_many_rows = view_rows(db.reader(), project, 2, 10_000).await.unwrap();
+        let too_many_rows = view_rows(db.reader(), project, 2, 10_000, &mut memory)
+            .await
+            .unwrap();
         assert!(matches!(too_many_rows, ViewItems::TooLarge));
-        let too_much_text = view_rows(db.reader(), project, 100, 14).await.unwrap();
+        let too_much_text = view_rows(db.reader(), project, 100, 14, &mut memory)
+            .await
+            .unwrap();
         assert!(matches!(too_much_text, ViewItems::TooLarge));
-        let exact = view_rows(db.reader(), project, 3, 15).await.unwrap();
+        let exact = view_rows(db.reader(), project, 3, 15, &mut memory)
+            .await
+            .unwrap();
         let ViewItems::Rows(rows) = exact else {
             panic!("three rows of 15 bytes fit the budget");
         };
         assert_eq!(rows.len(), 3);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn view_rows_stops_when_the_pool_refuses() {
+        use super::{ViewItems, view_rows};
+        let (_dir, db) = crate::meta::test_db().await;
+        let project = project(&db, org(&db).await).await;
+        let dataset = create(&db, project, "faq").await;
+        let items = (0..2)
+            .map(|_| revision(Uuid::now_v7(), json!("x".repeat(2048))))
+            .collect();
+        write(&db, dataset, change(vec![], items, "add 2"))
+            .await
+            .unwrap();
+        // Each row is over the 1 KiB pool, so the read stops at the first one.
+        let pool = cetra_column::GlobalPool::standalone(1024);
+        let mut memory = pool.register("test", false);
+        let refused = view_rows(db.reader(), project, 100, 10_000, &mut memory)
+            .await
+            .unwrap();
+        assert!(matches!(refused, ViewItems::NoMemory));
     }
 
     fn hex(text: &str) -> Vec<u8> {

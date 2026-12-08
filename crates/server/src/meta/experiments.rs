@@ -161,6 +161,8 @@ pub(crate) enum ViewRows {
     Rows(Vec<ViewRow>),
     /// More than `max_rows` rows or more than `max_text_bytes` of text (D-J-15).
     TooLarge,
+    /// The query's memory pool refused the rows (D-RL-2).
+    NoMemory,
 }
 
 impl ViewRow {
@@ -845,7 +847,8 @@ pub(crate) async fn item_rows(
 /// Every result row of the visible experiments of `project`, for the `experiment_items` SQL
 /// view (J3.6). `window` keeps rows with `created_at ∈ [from, to)`. Rows are streamed; reading
 /// stops with `TooLarge` as soon as the rows exceed `max_rows` or the summed byte lengths of
-/// their text exceed `max_text_bytes`.
+/// their text exceed `max_text_bytes`. Each row is also charged to `memory` as it is read (D-RL-2):
+/// reading stops with `NoMemory` when the pool refuses a row.
 pub(crate) async fn view_rows(
     pool: &SqlitePool,
     project: ProjectId,
@@ -853,6 +856,7 @@ pub(crate) async fn view_rows(
     window: Option<(i64, i64)>,
     max_rows: usize,
     max_text_bytes: usize,
+    memory: &mut cetra_column::Reservation,
 ) -> Result<ViewRows, MetaError> {
     let mut builder = QueryBuilder::<Sqlite>::new(format!(
         "SELECT {VIEW_COLUMNS} FROM experiment_items i \
@@ -880,6 +884,12 @@ pub(crate) async fn view_rows(
         text_bytes = text_bytes.saturating_add(row.text_bytes());
         if text_bytes > max_text_bytes {
             return Ok(ViewRows::TooLarge);
+        }
+        if memory
+            .try_grow(row.text_bytes().saturating_add(size_of::<ViewRow>()))
+            .is_err()
+        {
+            return Ok(ViewRows::NoMemory);
         }
         rows.push(row);
     }
@@ -1588,6 +1598,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn view_rows_bounds() {
+        let pool = cetra_column::GlobalPool::standalone(64 * 1024 * 1024);
+        let mut memory = pool.register("test", false);
         let (_dir, db) = crate::meta::test_db().await;
         let (_org, project, dataset) = seed(&db).await;
         let item = items(&db, dataset, 1).await[0].item_id;
@@ -1622,9 +1634,17 @@ mod tests {
         upsert(&db, a, vec![a_result], 10).await;
         upsert(&db, b, vec![b_result], 20).await;
 
-        let window = view_rows(db.reader(), project, None, Some((15, 30)), 10, 100)
-            .await
-            .unwrap();
+        let window = view_rows(
+            db.reader(),
+            project,
+            None,
+            Some((15, 30)),
+            10,
+            100,
+            &mut memory,
+        )
+        .await
+        .unwrap();
         let ViewRows::Rows(rows) = window else {
             panic!("the window keeps B's row");
         };
@@ -1636,7 +1656,7 @@ mod tests {
         assert_eq!(rows[0].created_at, 20);
         assert_eq!(rows[0].input, "\"bb\"");
 
-        let visible = view_rows(db.reader(), project, Some(15), None, 10, 100)
+        let visible = view_rows(db.reader(), project, Some(15), None, 10, 100, &mut memory)
             .await
             .unwrap();
         let ViewRows::Rows(rows) = visible else {
@@ -1645,19 +1665,50 @@ mod tests {
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].experiment_id, b);
 
-        let too_many = view_rows(db.reader(), project, None, None, 1, 100)
+        let too_many = view_rows(db.reader(), project, None, None, 1, 100, &mut memory)
             .await
             .unwrap();
         assert!(matches!(too_many, ViewRows::TooLarge));
 
-        let one_less = view_rows(db.reader(), project, None, None, 10, 14)
+        let one_less = view_rows(db.reader(), project, None, None, 10, 14, &mut memory)
             .await
             .unwrap();
         assert!(matches!(one_less, ViewRows::TooLarge));
-        let exact = view_rows(db.reader(), project, None, None, 10, 15)
+        let exact = view_rows(db.reader(), project, None, None, 10, 15, &mut memory)
             .await
             .unwrap();
         assert!(matches!(exact, ViewRows::Rows(ref rows) if rows.len() == 2));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn view_rows_stops_when_the_pool_refuses() {
+        let (_dir, db) = crate::meta::test_db().await;
+        let (_org, project, dataset) = seed(&db).await;
+        let item = items(&db, dataset, 1).await[0].item_id;
+        let experiment = create(
+            &db,
+            new_experiment(Uuid::now_v7(), project, dataset, "A", 10),
+        )
+        .await;
+        let result = NewResult {
+            dataset_item_id: item,
+            repetition: 0,
+            revision_id: Uuid::now_v7(),
+            input: format!("\"{}\"", "x".repeat(2048)),
+            expected_output: None,
+            trace_id: None,
+            output: Some("\"y\"".to_owned()),
+            error: None,
+            latency_ns: None,
+        };
+        upsert(&db, experiment, vec![result], 10).await;
+        // The row is over the 1 KiB pool, so the read stops before keeping it.
+        let pool = cetra_column::GlobalPool::standalone(1024);
+        let mut memory = pool.register("test", false);
+        let refused = view_rows(db.reader(), project, None, None, 10, 100_000, &mut memory)
+            .await
+            .unwrap();
+        assert!(matches!(refused, ViewRows::NoMemory));
     }
 
     #[tokio::test(flavor = "multi_thread")]

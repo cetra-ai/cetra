@@ -4,10 +4,10 @@ mod catalog;
 
 use std::collections::HashMap;
 use std::fmt::{self, Write as _};
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::Duration;
 
-use cetra_column::{Batch, Schema};
+use cetra_column::{Batch, Reservation, Schema};
 use cetra_query::exec::{
     BatchSource, CollectSink, ScanSource, ScanSpec, run_pipeline as exec_run_pipeline,
 };
@@ -193,6 +193,9 @@ pub struct QueryContext {
     engine: EngineContext,
     window: Option<TimeWindow>,
     extra_tables: RwLock<HashMap<SqliteView, Arc<BatchSource>>>,
+    /// The memory the registered views hold on this query's pool, kept while the context
+    /// lives (D-RL-2).
+    view_memory: Mutex<Vec<Reservation>>,
 }
 
 impl fmt::Debug for QueryContext {
@@ -222,6 +225,7 @@ impl QueryContext {
             engine: source.inner,
             window,
             extra_tables: RwLock::new(HashMap::new()),
+            view_memory: Mutex::new(Vec::new()),
         })
     }
 
@@ -232,6 +236,7 @@ impl QueryContext {
             engine,
             window: None,
             extra_tables: RwLock::new(HashMap::new()),
+            view_memory: Mutex::new(Vec::new()),
         }
     }
 
@@ -240,18 +245,33 @@ impl QueryContext {
         &self.engine
     }
 
+    /// A zero-byte reservation on this query's memory pool, for the rows of a server-built view
+    /// while they are read (D-RL-2). Grow it as rows arrive; [`Self::register_sqlite_view`]
+    /// takes it and keeps it while this context lives.
+    pub fn view_reservation(&self) -> Reservation {
+        self.engine.pool().register("sqlite_view", false)
+    }
+
     /// Registers a server-built SQLite-backed view table under its view name.
+    ///
+    /// `memory` is the view's charge on this query's pool (D-RL-2). It is resized to the
+    /// batches' bytes, then kept until this context is dropped. When the registration fails,
+    /// it is dropped and its bytes go back to the pool.
     ///
     /// # Errors
     ///
-    /// Returns [`RunError::InvalidRequest`] when `view` is already registered, or
+    /// Returns [`RunError::TooLarge`] when the batches do not fit the query's memory pool,
+    /// [`RunError::InvalidRequest`] when `view` is already registered, or
     /// [`RunError::Internal`] when a batch fails schema validation.
     pub fn register_sqlite_view(
         &self,
         view: SqliteView,
         schema: Arc<Schema>,
         batches: Vec<Batch>,
+        mut memory: Reservation,
     ) -> Result<(), RunError> {
+        let bytes: usize = batches.iter().map(Batch::memory_bytes).sum();
+        memory.resize(bytes).map_err(|_| RunError::TooLarge)?;
         let source = Arc::new(
             BatchSource::new(schema, batches)
                 .map_err(|e| RunError::Internal(EngineError::from_query(&e)))?,
@@ -267,6 +287,11 @@ impl QueryContext {
             )));
         }
         guard.insert(view, source);
+        drop(guard);
+        self.view_memory
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(memory);
         Ok(())
     }
 
@@ -343,7 +368,7 @@ mod tests {
     use std::sync::Mutex;
     use std::time::Duration;
 
-    use cetra_column::Schema;
+    use cetra_column::{Column, DataType, Field, FlatColumn, FlatData, Schema, Utf8Data};
     use cetra_core::time_serde::parse_rfc3339;
     use cetra_query::QueryError;
     use cetra_query::exec::{ExecContext, PartitionStream, ScanSource, ScanSpec};
@@ -881,5 +906,57 @@ mod tests {
         let ctx = QueryContext::new(example_query(), None).expect("context");
         let rows = sql_rows(&ctx, "SELECT count(*) AS n FROM spans").await;
         assert_eq!(rows[0]["n"].as_i64(), Some(dataset_spans().len() as i64));
+    }
+
+    /// A batch of one `Utf8` row holding `text`, the shape the server's view builders make.
+    fn text_batch(text: &str) -> (Arc<Schema>, Batch) {
+        let schema =
+            Schema::try_new_arc(vec![Field::new("input", DataType::Utf8, false)]).expect("schema");
+        let data = Utf8Data::try_from_slices([text]).expect("utf8");
+        let column = Column::Flat(FlatColumn::try_new(FlatData::Utf8(data), None).expect("column"));
+        let batch = Batch::try_new_all(Arc::clone(&schema), vec![column], 1).expect("batch");
+        (schema, batch)
+    }
+
+    #[tokio::test]
+    async fn register_sqlite_view_charges_the_query_pool() {
+        let ctx = context();
+        let pool = Arc::clone(ctx.engine().pool());
+        let (schema, batch) = text_batch(&"x".repeat(64 * 1024));
+        let bytes = batch.memory_bytes();
+        ctx.register_sqlite_view(
+            SqliteView::DatasetItems,
+            schema,
+            vec![batch],
+            ctx.view_reservation(),
+        )
+        .expect("the view fits the pool");
+        assert!(pool.reserved() >= bytes, "{} < {bytes}", pool.reserved());
+        drop(ctx);
+        assert_eq!(pool.reserved(), 0);
+    }
+
+    #[tokio::test]
+    async fn register_sqlite_view_over_the_pool_cap_is_too_large() {
+        let ctx = context();
+        let pool = Arc::clone(ctx.engine().pool());
+        let mut hog = pool.register("hog", false);
+        hog.try_grow(pool.cap() - 1024).expect("the hog fits");
+        let (schema, batch) = text_batch(&"x".repeat(64 * 1024));
+        let refused = ctx.register_sqlite_view(
+            SqliteView::DatasetItems,
+            Arc::clone(&schema),
+            vec![batch.clone()],
+            ctx.view_reservation(),
+        );
+        assert!(matches!(refused, Err(RunError::TooLarge)));
+        drop(hog);
+        ctx.register_sqlite_view(
+            SqliteView::DatasetItems,
+            schema,
+            vec![batch],
+            ctx.view_reservation(),
+        )
+        .expect("registered once the hog is gone");
     }
 }
