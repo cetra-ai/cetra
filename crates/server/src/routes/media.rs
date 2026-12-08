@@ -185,6 +185,22 @@ fn part_of(bytes: &Bytes, start: u64, end_inclusive: u64) -> Result<Bytes, ApiEr
     }
 }
 
+/// `inline` for the types a browser shows without running anything from them (D-RL-4):
+/// images other than SVG, audio, video and PDF. Any other declared type downloads.
+fn disposition(mime_type: &str) -> &'static str {
+    let essence = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let inline = (essence.starts_with("image/") && essence != "image/svg+xml")
+        || essence.starts_with("audio/")
+        || essence.starts_with("video/")
+        || essence == "application/pdf";
+    if inline { "inline" } else { "attachment" }
+}
+
 /// The headers of every media answer.
 fn media_headers(mime_type: &str) -> HeaderMap {
     let content_type = HeaderValue::from_str(mime_type)
@@ -192,7 +208,10 @@ fn media_headers(mime_type: &str) -> HeaderMap {
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, content_type);
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(CONTENT_DISPOSITION, HeaderValue::from_static("inline"));
+    headers.insert(
+        CONTENT_DISPOSITION,
+        HeaderValue::from_static(disposition(mime_type)),
+    );
     headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     headers.insert(
         CACHE_CONTROL,
@@ -259,6 +278,23 @@ mod tests {
         assert_eq!(parse_range("bytes=0-1,4-5", size), RangeAnswer::Whole);
         assert_eq!(parse_range("items=0-1", size), RangeAnswer::Whole);
         assert_eq!(parse_range("bytes=x-1", size), RangeAnswer::Whole);
+    }
+
+    #[test]
+    fn media_disposition_depends_on_the_type() {
+        for mime_type in [
+            "image/png",
+            "image/png; charset=x",
+            "IMAGE/JPEG",
+            "application/pdf",
+            "audio/mpeg",
+            "video/mp4",
+        ] {
+            assert_eq!(disposition(mime_type), "inline", "{mime_type}");
+        }
+        for mime_type in ["image/svg+xml", "text/html", "application/octet-stream"] {
+            assert_eq!(disposition(mime_type), "attachment", "{mime_type}");
+        }
     }
 
     #[test]

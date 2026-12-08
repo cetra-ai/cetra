@@ -2593,7 +2593,7 @@ fn project_paths(paths: PathsBuilder) -> PathsBuilder {
     .build();
     let get_offers = operation("get_org_offers", "orgs", "Read the plans the org can buy")
         .description(Some(
-            "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
+            "On a cloud cell, the control plane's plans, add-ons and credit prices, with the org's checkout links (D-P-77). 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
         ))
         .parameters(Some(vec![path_string("org", "Org UUID or slug.")]))
         .responses(responses(

@@ -10,12 +10,39 @@ pub(crate) const REDACTED: &str = "<redacted>";
 /// The prefixes of cetra's API keys and personal access tokens.
 const KEY_PREFIXES: [&str; 3] = ["sk-cetra-", "pk-cetra-", "pat-cetra-"];
 
-/// `text` with URL user info, cetra keys and email addresses replaced by [`REDACTED`].
-/// Idempotent: scrubbing the result changes nothing.
+/// `text` with URL user info, cetra keys, email addresses and setup tokens replaced by
+/// [`REDACTED`]. Idempotent: scrubbing the result changes nothing.
 pub(crate) fn scrub_text(text: &str) -> String {
     let text = scrub_userinfo(text);
     let text = scrub_keys(&text);
-    scrub_emails(&text)
+    let text = scrub_emails(&text);
+    scrub_setup_tokens(&text)
+}
+
+/// The token after every `/setup?token=` becomes [`REDACTED`]: the longest run of key bytes
+/// (ASCII alphanumeric, `-` or `_`) after the `=`. A run that is empty changes nothing, so
+/// a second pass leaves the redacted text alone.
+fn scrub_setup_tokens(text: &str) -> String {
+    const MARK: &str = "/setup?token=";
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
+    let mut i = 0;
+    while let Some(found) = text[i..].find(MARK) {
+        let start = i + found + MARK.len();
+        let mut end = start;
+        while end < bytes.len() && is_key_byte(bytes[end]) {
+            end += 1;
+        }
+        if end > start {
+            out.push_str(&text[copied..start]);
+            out.push_str(REDACTED);
+            copied = end;
+        }
+        i = end;
+    }
+    out.push_str(&text[copied..]);
+    out
 }
 
 /// A byte of a key's body.
@@ -257,6 +284,24 @@ mod tests {
         for (input, expected) in URLS {
             assert_eq!(scrub_text(input), expected, "input: {input}");
         }
+    }
+
+    #[test]
+    fn the_setup_token_is_redacted() {
+        assert_eq!(
+            scrub_text("setup required: open http://localhost:8080/setup?token=abcDEF123_-xyz"),
+            "setup required: open http://localhost:8080/setup?token=<redacted>"
+        );
+        assert_eq!(
+            scrub_text("/setup?token=one /setup?token=two"),
+            "/setup?token=<redacted> /setup?token=<redacted>"
+        );
+        assert_eq!(
+            scrub_text("https://h.example/x?token=abc"),
+            "https://h.example/x?token=abc"
+        );
+        let once = scrub_text("/setup?token=abc");
+        assert_eq!(scrub_text(&once), once);
     }
 
     #[test]

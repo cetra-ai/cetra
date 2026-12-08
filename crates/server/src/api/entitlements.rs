@@ -257,21 +257,21 @@ pub struct OrgMonthUsage {
     pub notice: UsageNotice,
 }
 
-/// `GET /api/v1/orgs/{org}/offers` (D-P-77): cetra-control's plans, for the Plan page.
+/// `GET /api/v1/orgs/{org}/offers` (D-P-77): the control plane's plans, for the Plan page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct OrgOffers {
     /// Free first, then the plans on sale, in display order.
     pub plans: Vec<PlanOffer>,
-    /// The plan cetra-control marks Recommended. Omitted for none.
+    /// The plan the control plane marks Recommended. Omitted for none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended_plan: Option<String>,
     pub add_ons: Vec<AddOnOffer>,
-    /// Omitted while cetra-control sells no credits.
+    /// Omitted while the control plane sells no credits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub credits: Option<CreditsOffer>,
-    /// cetra-control's comparison rows, one cell per plan in `plans` order.
+    /// The control plane's comparison rows, one cell per plan in `plans` order.
     pub comparison: Vec<ComparisonRow>,
-    /// The org's billing page on cetra-control: card, invoices, credit balance.
+    /// The org's billing page on the control plane: card, invoices, credit balance.
     pub billing_url: String,
     /// Whether the caller may buy (an org owner). The checkout links are omitted otherwise.
     pub can_buy: bool,
@@ -289,14 +289,14 @@ pub struct PlanOffer {
     pub limits: OfferLimits,
     /// The cell features the plan grants; names the cell does not know are dropped.
     pub features: Vec<Feature>,
-    /// cetra-control's feature lines.
+    /// The control plane's feature lines.
     pub points: Vec<String>,
     /// Omitted for Free and when `can_buy` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub checkout_url: Option<String>,
 }
 
-/// A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:
+/// A plan's limits. An omitted limit is unlimited. The nine limits the control plane publishes:
 /// not `audit_retention_days` (the cards do not show it).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct OfferLimits {
@@ -341,11 +341,11 @@ pub struct AddOnOffer {
 pub struct CreditsOffer {
     /// The usage price's tiers above the included units, in order; the last has no `up_to`.
     pub tiers: Vec<CreditTier>,
-    /// cetra-control's texts of `tiers`, one per tier.
+    /// The control plane's texts of `tiers`, one per tier.
     pub rows: Vec<CreditTierRow>,
     pub min_dollars: u64,
     pub max_dollars: u64,
-    /// The amount picker on cetra-control. Omitted when `can_buy` is false.
+    /// The amount picker on the control plane. Omitted when `can_buy` is false.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buy_url: Option<String>,
 }
