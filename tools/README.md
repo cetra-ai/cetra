@@ -27,3 +27,12 @@ Benchmark harnesses live under `tools/bench/`:
 - `tools/bench/compare.py`: reusable branch-comparison and regression harness (`just bench-compare <base> <head> [suites]`).
 
 See [tools/bench/README.md](bench/README.md) for prerequisites, `just bench-*` recipes, and exact commands.
+
+## SQL differential harness (`tools/sql-diff/`)
+
+`cetra-sql-diff` and its Python DuckDB runner (`tools/sql-diff/py/`, uv) cross-check `cetra-query` against DuckDB over in-memory `BatchSource` datasets:
+
+- `just sql-diff [cases] [seed]` builds `cetra-sql-diff` in release mode and runs the curated `.slt` corpus plus generated Shape B SQL queries against DuckDB.
+- `just check-sql-diff` lints, type-checks, unit-tests, and runs a 50-query + `.slt` smoke diff.
+
+See [`tools/sql-diff/README.md`](sql-diff/README.md) for the wire protocol and documented dialect differences.
