@@ -22,7 +22,7 @@ general:
   telemetry:
     tracing:
       phoenix:
-        endpoint: http://<HOST>:8080/v1/traces
+        endpoint: <CETRA_URL>/v1/traces
         api_key: <SK_CETRA_KEY>
 llms:
   chat_llm:
@@ -31,7 +31,7 @@ workflow:
   _type: chat_completion
 ```
 
-Replace `<HOST>` with your cetra server and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. The exporter uses the endpoint as given, with `/v1/traces` in it, and sends the key as an `Authorization: Bearer` header. The spans carry `openinference.span.kind`, and the project name as the `openinference.project.name` resource attribute. Run the workflow with `nat run --config_file config.yml --input "…"`.
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. The exporter uses the endpoint as given, with `/v1/traces` in it, and sends the key as an `Authorization: Bearer` header. The spans carry `openinference.span.kind`, and the project name as the `openinference.project.name` resource attribute. Run the workflow with `nat run --config_file config.yml --input "…"`.
 
 For a tool-using agent, set `workflow._type` to `react_agent` with `llm_name`, `tool_names` and `use_native_tool_calling`, and list the tools under `functions` (for example `_type: current_datetime`).
 

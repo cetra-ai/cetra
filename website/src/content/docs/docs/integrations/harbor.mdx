@@ -31,14 +31,14 @@ Each `.pb` file is an OTLP `ExportTraceServiceRequest`, so the file is the reque
 
 ## Send
 
-Post each file with the bearer header. Replace `<HOST>` with the host cetra runs on, and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
+Post each file with the bearer header. Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted), and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key.
 
 ```bash
 for file in traces/*.pb; do
   curl --data-binary "@$file" \
     -H 'Content-Type: application/x-protobuf' \
     -H 'Authorization: Bearer <SK_CETRA_KEY>' \
-    http://<HOST>:8080/v1/traces
+    <CETRA_URL>/v1/traces
 done
 ```
 

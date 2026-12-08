@@ -185,7 +185,7 @@ If your service is written in Go, Java, Rust, .NET, or already exports through a
 
 | Protocol | Endpoint | Authentication |
 |---|---|---|
-| OTLP/HTTP | `http://<HOST>:8080/v1/traces` or `http://<HOST>:4318/v1/traces` | `Authorization: Bearer sk-cetra-…` |
+| OTLP/HTTP | `<CETRA_URL>/v1/traces` (self-hosted also listens on port `4318`) | `Authorization: Bearer sk-cetra-…` |
 | OTLP/gRPC | `<HOST>:4317` | Metadata header `authorization: Bearer sk-cetra-…` |
 
 cetra stores traces only (`/v1/logs` and `/v1/metrics` return `200 OK` and drop payloads). See the [OTLP reference](https://cetra.sh/docs/reference/otlp/) for accepted encodings and request limits.
@@ -197,7 +197,7 @@ To make raw OpenTelemetry spans render as rich LLM calls (chat bubbles, tokens, 
 ```bash
 pip install opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 ```
 
 ```python
@@ -239,7 +239,7 @@ provider.shutdown()
 ```bash
 pnpm add @opentelemetry/sdk-trace-node @opentelemetry/exporter-trace-otlp-proto
 export CETRA_API_KEY=sk-cetra-<YOUR_KEY>
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 ```
 
 ```ts
@@ -280,7 +280,7 @@ await provider.shutdown();
 **Go**
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-<YOUR_KEY>"
 ```
 
@@ -297,7 +297,7 @@ otel.SetTracerProvider(provider)
 **Java**
 
 ```bash
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080
+export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-<YOUR_KEY>"
 java -javaagent:opentelemetry-javaagent.jar -jar app.jar
@@ -308,7 +308,7 @@ java -javaagent:opentelemetry-javaagent.jar -jar app.jar
 ```yaml
 exporters:
   otlphttp/cetra:
-    endpoint: http://localhost:8080
+    endpoint: <CETRA_URL>
     headers:
       Authorization: Bearer ${env:CETRA_API_KEY}
 
@@ -318,4 +318,4 @@ service:
       exporters: [otlphttp/cetra]
 ```
 
-See [OpenTelemetry & semantic conventions](https://cetra.sh/docs/concepts/conventions/) for every convention cetra normalizes, and [OTLP endpoint](https://cetra.sh/docs/reference/otlp/) for wire limits and status codes.
+Replace `<CETRA_URL>` with your cetra URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting). See [OpenTelemetry & semantic conventions](https://cetra.sh/docs/concepts/conventions/) for every convention cetra normalizes, and [OTLP endpoint](https://cetra.sh/docs/reference/otlp/) for wire limits and status codes.

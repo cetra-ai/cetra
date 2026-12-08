@@ -17,7 +17,7 @@ Every cetra server exposes a read-only Streamable HTTP MCP endpoint at **`POST <
   <TabItem label="Claude Code">
 
 ```bash
-claude mcp add --transport http cetra https://<YOUR_HOST>/mcp \
+claude mcp add --transport http cetra <CETRA_URL>/mcp \
   --header "Authorization: Bearer pat-cetra-<YOUR_TOKEN>"
 ```
 
@@ -30,7 +30,7 @@ Add to `.cursor/mcp.json`:
 {
   "mcpServers": {
     "cetra": {
-      "url": "https://<YOUR_HOST>/mcp",
+      "url": "<CETRA_URL>/mcp",
       "headers": {
         "Authorization": "Bearer pat-cetra-<YOUR_TOKEN>"
       }
@@ -46,14 +46,14 @@ Add to `~/.codex/config.toml` (with `CETRA_TOKEN` exported):
 
 ```toml
 [mcp_servers.cetra]
-url = "https://<YOUR_HOST>/mcp"
+url = "<CETRA_URL>/mcp"
 bearer_token_env_var = "CETRA_TOKEN"
 ```
 
   </TabItem>
 </Tabs>
 
-Replace `<YOUR_HOST>` with your Cloud region (`eu1.cetra.sh`, `us1.cetra.sh`) or self-hosted domain (`http://localhost:8080`).
+Replace `<CETRA_URL>` with your cetra URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting).
 
 **Exposed tools:** `list_projects`, `get_schema`, `search_traces`, `get_trace`, `get_span`, `query_sql`, `list_saved_views`, `list_prompts`, `get_prompt`, and `list_issues`. Every tool is scoped to projects your account can read, rate-limited (60 req/min per PAT), and audit-logged (`query_sql` logs only the SHA-256 hash).
 

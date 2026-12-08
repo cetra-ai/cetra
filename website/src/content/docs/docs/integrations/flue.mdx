@@ -13,7 +13,7 @@ npm install @flue/runtime@2 @flue/opentelemetry@2 @earendil-works/pi-ai@1.4.0 va
 
 ## Set up
 
-Flue's instrumentation exports through the OpenTelemetry SDK your app owns: register a tracer provider with an OTLP exporter pointed at cetra, then register the instrumentation. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
+Flue's instrumentation exports through the OpenTelemetry SDK your app owns: register a tracer provider with an OTLP exporter pointed at cetra, then register the instrumentation. Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted), and set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
 
 {/* untested: calls OpenAI through Flue and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```ts
@@ -31,7 +31,7 @@ const provider = new NodeTracerProvider({
   spanProcessors: [
     new BatchSpanProcessor(
       new OTLPTraceExporter({
-        url: "http://<HOST>:8080/v1/traces",
+        url: "<CETRA_URL>/v1/traces",
         headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
       }),
     ),

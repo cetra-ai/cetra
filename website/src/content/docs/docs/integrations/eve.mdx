@@ -15,7 +15,7 @@ npm install eve @vercel/otel @ai-sdk/openai-compatible zod
 
 An eve project is a folder with a `package.json` and an `agent/` directory. The `package.json` name sets the agent and service names on the spans, and the project must declare `eve` as a dependency: eve bundles the files under `agent/` at startup and resolves their imports from the project. Set `CETRA_API_KEY` to your `sk-cetra-…` key and `OPENAI_API_KEY` to your OpenAI key.
 
-The `agent/` directory holds `instructions.md` (the system prompt), `agent.ts` (the model), `tools/*.ts` and `instrumentation/*.ts`. The instrumentation file wires the export to cetra.
+The `agent/` directory holds `instructions.md` (the system prompt), `agent.ts` (the model), `tools/*.ts` and `instrumentation/*.ts`. The instrumentation file wires the export to cetra. Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted).
 
 {/* untested: runs inside eve's dev server and needs CETRA_API_KEY */}
 ```ts
@@ -24,7 +24,7 @@ import { otelIntegration } from "eve/instrumentation/otel";
 
 export default otelIntegration({
   traceExporter: new OTLPHttpProtoTraceExporter({
-    url: "http://<HOST>:8080/v1/traces",
+    url: "<CETRA_URL>/v1/traces",
     headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
   }),
 });
