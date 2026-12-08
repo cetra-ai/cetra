@@ -356,7 +356,7 @@ test("buildTemEmail puts the visitor in Reply-To only and strips header injectio
     topic: "security-review",
     message: "Line one\r\nLine two\rLine three",
   });
-  assert.deepEqual(email.from, { email: "noreply@cetra.sh", name: FROM_NAME });
+  assert.deepEqual(email.from, { email: "no-reply@cetra.sh", name: FROM_NAME });
   assert.deepEqual(email.to, [{ email: "hello@cetra.sh" }]);
   assert.equal(email.project_id, "project-1");
   assert.deepEqual(email.additional_headers, [

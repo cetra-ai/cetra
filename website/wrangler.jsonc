@@ -15,7 +15,7 @@
     "not_found_handling": "404-page",
     "html_handling": "auto-trailing-slash"
   },
-  // /api/contact sends to hello@cetra.sh from noreply@cetra.sh through Scaleway Transactional
+  // /api/contact sends to hello@cetra.sh from no-reply@cetra.sh through Scaleway Transactional
   // Email (D-W-37), region fr-par. Its secrets SCALEWAY_TEM_SECRET_KEY and SCALEWAY_TEM_PROJECT_ID
   // are set with `wrangler secret put`; without the key it answers a dry run (previews, local dev).
   // A `vars` entry CONTACT_FROM, CONTACT_TO or SCALEWAY_TEM_REGION overrides those defaults.
