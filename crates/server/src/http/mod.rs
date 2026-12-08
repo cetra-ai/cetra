@@ -1,8 +1,7 @@
 //! axum router, shared state, and the request log (D150).
 //!
-//! `cetra serve` binds [`router`] with
-//! `into_make_service_with_connect_info::<SocketAddr>()` so [`ClientIp`] can
-//! read the socket peer. That binding is P5.
+//! `cetra serve` serves [`router`] through `crate::listen::serve_http`, which inserts the
+//! socket peer that [`ClientIp`] reads (D-RL-1).
 #![cfg_attr(not(test), allow(dead_code))] // some helpers are used only by tests
 
 pub(crate) mod access;
