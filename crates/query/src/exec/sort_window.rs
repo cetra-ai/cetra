@@ -880,6 +880,15 @@ impl ExternalSort {
         self
     }
 
+    /// Workers that can run an upstream chain at the same time as this sort.
+    fn active_workers(&self) -> usize {
+        self.ctx
+            .workers
+            .num_workers()
+            .min(self.ctx.target_partitions.max(1))
+            .max(1)
+    }
+
     /// Number of spilled runs currently held on disk (diagnostics/testing).
     #[cfg(test)]
     pub(crate) fn spilled_run_count(&self) -> usize {
@@ -1351,21 +1360,19 @@ impl PushSink for ExternalSort {
         if !buffered {
             return Ok(ControlFlow::Continue);
         }
-        // Leave enough pool headroom after `consume` returns: an upstream `OpStream`
-        // (source pull + operator scratch + output queue) can transiently hold ~3x one batch
-        // across unspillable reservations before releasing them.
+        // Leave enough pool headroom after `consume` returns: each active parallel worker's
+        // upstream chain (source pull + operator scratch + output batch) can transiently hold
+        // ~3x one batch across unspillable reservations before releasing them.
         let cap = self.ctx.pool.cap();
+        let shared_headroom = self
+            .max_batch_bytes
+            .saturating_mul(self.active_workers().saturating_mul(3));
         if self.buffered_rows > 0
             && (self
                 .res_size()
                 .saturating_add(self.max_batch_bytes.saturating_mul(3))
                 > cap
-                || self
-                    .ctx
-                    .pool
-                    .reserved()
-                    .saturating_add(self.max_batch_bytes)
-                    > cap)
+                || self.ctx.pool.reserved().saturating_add(shared_headroom) > cap)
         {
             self.spill_buffered()?;
         }
@@ -1384,10 +1391,9 @@ impl PushSink for ExternalSort {
         }
         if self.ctx.target_partitions > 1 {
             let cap = self.ctx.pool.cap();
-            let workers = self.ctx.workers.num_workers().max(1);
             let headroom = self
                 .max_batch_bytes
-                .saturating_mul(workers.saturating_add(1))
+                .saturating_mul(self.active_workers().saturating_mul(3))
                 .min(cap / 2);
             if self.ctx.pool.reserved().saturating_add(headroom) > cap {
                 self.spill_buffered()?;
@@ -7422,6 +7428,62 @@ mod tests {
         // Active rows had indices 0, 2, 4, ..., 62 -> k values 63, 61, ..., 1 -> sorted ASC: 1, 3, ..., 63
         let expected: Vec<i64> = (1..64).step_by(2).collect();
         assert_eq!(got_keys, expected);
+    }
+
+    #[test]
+    fn external_sort_headroom_scales_with_active_workers() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = Schema::try_new_arc(vec![
+            Field::new("k", DataType::I64, false),
+            Field::new("payload", DataType::Utf8, false),
+        ])
+        .unwrap();
+        let n = 64usize;
+        let pads: Vec<String> = (0..n).map(|i| format!("row-{i:0>200}")).collect();
+        let pad_refs: Vec<&str> = pads.iter().map(String::as_str).collect();
+        let batch = Batch::try_new(
+            Arc::clone(&schema),
+            vec![
+                Column::Flat(
+                    FlatColumn::try_new(FlatData::I64((0..n as i64).rev().collect()), None)
+                        .unwrap(),
+                ),
+                Column::Flat(
+                    FlatColumn::try_new(
+                        FlatData::Utf8(Utf8Data::try_from_slices(pad_refs).unwrap()),
+                        None,
+                    )
+                    .unwrap(),
+                ),
+            ],
+            n,
+            Selection::All,
+        )
+        .unwrap();
+        let batch_bytes = batch.memory_bytes();
+        let keys = vec![SortKey {
+            expr: col_expr(0, "k", DataType::I64),
+            descending: false,
+            nulls_first: false,
+        }];
+
+        // Cap of 5 batches: one buffered batch plus 3 batches of headroom fits for a single
+        // worker, but not for the 2 workers (x 3 batches each) of a parallel plan.
+        let spilled_runs = |target_partitions: usize| {
+            let mut ctx = test_ctx(dir.path(), batch_bytes * 5, 4 * 1024 * 1024);
+            ctx.target_partitions = target_partitions;
+            let mut sink = ExternalSort::new(Arc::clone(&schema), keys.clone(), None, ctx.clone());
+            let mut scan_res = ctx.pool.register("scan", false);
+            scan_res.try_grow(batch_bytes).unwrap();
+            assert_eq!(
+                sink.consume(batch.clone(), &mut scan_res).unwrap(),
+                ControlFlow::Continue
+            );
+            scan_res.free();
+            sink.spilled_run_count()
+        };
+        assert_eq!(spilled_runs(1), 0);
+        assert_eq!(spilled_runs(4), 1);
     }
 
     #[test]

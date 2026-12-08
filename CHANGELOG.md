@@ -21,6 +21,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ### Fixed
 
+- SQL queries no longer return rows for `trace_id = 'A1…'` with an uppercase hex ID (IDs are lowercase hex), keep raising errors from a failing `ORDER BY` expression inside a filtered subquery, and spill a large sort sooner instead of running out of query memory under parallel execution.
 - The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.
 - The Demo org's coding agent shows its cost step again: since the step, retried runs make about 70% of the cost and cost per run is about 2.7 times the day before.
 
