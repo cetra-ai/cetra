@@ -19,7 +19,7 @@ The default is `invite_only` (stricter than Langfuse's open default) because a s
 
 An invite token admits its own email only (D147). It does not prove the mailbox: the inviter can read the token, so an account made or verified with one is recorded as verified `via` `invite` (D-P-66). Signup under `open` with an email already registered answers 409 `conflict` (D145).
 
-An org creates at most 100 invitations per 24 hours (a token bucket in memory; over it, 429 `rate_limited` with `Retry-After`, D-RL-5).
+An org creates at most 100 invitations in a burst, refilled over 24 hours (a token bucket of 100 in memory; over it, 429 `rate_limited` with `Retry-After`, D-RL-5).
 
 ## Passwords
 

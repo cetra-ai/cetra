@@ -28,7 +28,7 @@ First stable release. cetra is an LLM observability and evaluation platform that
 - The `dataset_items` and `experiment_items` SQL views count against the query's memory budget (`storage.query.max_memory`); a view that does not fit answers `422 query_too_large` (D-RL-2).
 - API answers carry `Cache-Control: no-store` (unless the route sets its own) and `X-Content-Type-Options: nosniff` (D-RL-3).
 - Media files that are not an image (SVG included), audio, video or PDF download as attachments instead of opening in the browser (D-RL-4).
-- An org can create at most 100 invitations per 24 hours (D-RL-5).
+- An org can create 100 invitations at once, and the allowance refills over 24 hours (D-RL-5).
 - `cetra serve` logs a warning when requests carry `X-Forwarded-For` while `trusted_proxies` is empty (D-RL-8).
 - GitHub releases are created as drafts and published once the SDK packages are out (D-N-40).
 - The Compose service runs with a read-only root file system, no Linux capabilities and `no-new-privileges`.

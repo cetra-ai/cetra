@@ -974,6 +974,7 @@ mod tests {
         assert_eq!(huge_exp_batches.len(), 1);
         assert_eq!(huge_exp_batches[0].num_rows(), 1);
     }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_view_larger_than_the_query_memory_is_query_too_large() {
         use bytesize::ByteSize;
