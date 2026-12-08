@@ -339,6 +339,7 @@ Milestones run in order. Each gets its own plan written just before it starts, f
 - [x] **M6** — Storage internals, WAL framing and memtable migration
 - [x] **M7** — Atomic workspace cut-over, DataFusion removal, and full verification
 - [x] **M8** — Post-review architectural hardening, security/DoS bounds, and verification gates (`08-m8-hardening.md`)
+- [x] **M9** — Query verification suite: `sqllogictest` corpus, metamorphic/TLP harness, DuckDB differential tool (`10-m9-query-verification.md`)
 
 ### M1 — `cetra-column` data plane and checksummed binary framing *(Done)*
 
