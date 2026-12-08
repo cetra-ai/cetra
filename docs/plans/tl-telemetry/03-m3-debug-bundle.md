@@ -9,7 +9,7 @@
 - the CLI reference, a "Reporting a bug" docs page, a GitHub issue form that asks for the bundle, specs 09 and 12, and the CHANGELOG.
 
 **Prerequisites.**
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
+- Work in `.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
 - **M1** (`01-m1-self-monitoring-logs.md`) and **M4** (`04-m4-heartbeat.md`) are committed on this branch (through `bcd67db Format track TL's M1 and M4 code`). Every M1/M4 name, signature and anchor this plan uses was checked against that code. Each phase lists the names it uses.
 - **M2** (spans), **M5** (crash reports) and **M6** (product analytics) are implemented in parallel with this milestone, in the same checkout, and any of them may land first in a shared file: `observability/subscriber.rs` (`build`, `Observability`), `observability/mod.rs`, `config.rs`, `switchboard::Decision`, `crates/cli/src/main.rs`, `telemetry.md`, `CHANGELOG.md`, spec 12. **Every edit this plan makes to a shared file is additive: add your lines beside what is there, and keep every addition another milestone made, even when it is not described here.** If an anchor this plan names has moved because another milestone added lines around it, use the same anchor text where it now is. Stop only when an item this plan uses was removed or renamed. The coordinator never runs two phases on one file at once (§ Phase graph).
 

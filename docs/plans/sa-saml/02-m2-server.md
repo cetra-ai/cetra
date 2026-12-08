@@ -27,7 +27,7 @@ When M2 is done:
 1. `AGENTS.md` (rules, privacy, tests) and the conventions of this plan below.
 2. [`README.md`](README.md): § Architecture, § Contracts, decisions D-SA-2 to D-SA-19.
 3. `docs/plans/p-entitlements/05-m5-org-sso.md` § Decisions (D-P-51 to D-P-65): the OIDC org SSO this milestone extends.
-4. The code facts gathered for this plan: `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/sa-m2-code-facts.md` (paths, line numbers, function signatures; read it whole).
+4. The code facts gathered for this plan: `<session-notes>/sa-m2-code-facts.md` (paths, line numbers, function signatures; read it whole).
 5. The code each phase names, before changing it. The main files are:
    - `crates/server/src/ee/org_sso/{mod,store,login,settings}.rs`;
    - `crates/server/src/auth/oidc/{flow,state_cookie}.rs`;

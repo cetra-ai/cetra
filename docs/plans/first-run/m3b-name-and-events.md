@@ -187,12 +187,12 @@ export const WEB_EVENT_PROPERTIES: Record<WebEvent["name"], readonly string[]> =
 5. `web/src/lib/analytics.ts`: the contract above (the module comment and everything else unchanged).
 6. Regenerate and test on the heavy-run host (the worktree has no Rust build; its disk is shared with other sessions). From the worktree root:
    ```bash
-   rsync -a --delete --exclude target --exclude node_modules --exclude .git ./ macbook-m4-vm:~/cetra-fr-m3b-p1/
-   ssh macbook-m4-vm 'cd ~/cetra-fr-m3b-p1 && export CARGO_TARGET_DIR=$HOME/cetra-fr-m3b-target && cargo test -p cetra-server --lib analytics:: && cargo test -p cetra-server --lib routes::analytics && cargo clippy -p cetra-server --all-targets -- -D warnings && cargo fmt --all && just openapi'
-   rsync macbook-m4-vm:~/cetra-fr-m3b-p1/crates/server/openapi.json crates/server/openapi.json
-   rsync macbook-m4-vm:~/cetra-fr-m3b-p1/web/src/api/schema.gen.ts web/src/api/schema.gen.ts
+   rsync -a --delete --exclude target --exclude node_modules --exclude .git ./ arm64-dev-vm:~/cetra-fr-m3b-p1/
+   ssh arm64-dev-vm 'cd ~/cetra-fr-m3b-p1 && export CARGO_TARGET_DIR=$HOME/cetra-fr-m3b-target && cargo test -p cetra-server --lib analytics:: && cargo test -p cetra-server --lib routes::analytics && cargo clippy -p cetra-server --all-targets -- -D warnings && cargo fmt --all && just openapi'
+   rsync arm64-dev-vm:~/cetra-fr-m3b-p1/crates/server/openapi.json crates/server/openapi.json
+   rsync arm64-dev-vm:~/cetra-fr-m3b-p1/web/src/api/schema.gen.ts web/src/api/schema.gen.ts
    ```
-   then bring back the formatted Rust file: `rsync macbook-m4-vm:~/cetra-fr-m3b-p1/crates/server/src/analytics/catalog.rs crates/server/src/analytics/catalog.rs` (rustfmt splits the new struct literals over several lines, as the file's other entries are). The copied `rust-toolchain.toml` is what lets the host's cargo pick the toolchain. `CARGO_TARGET_DIR` is this branch's own target on the host (the coordinating session reuses it for the final `just check`). `just openapi` runs `pnpm install --frozen-lockfile` on the host first (its `js-install` dependency); the host has Node and pnpm on its PATH. The first build takes several minutes: run the `ssh` command with a 30-minute timeout. `git diff --stat` must then show only the six files of **Edit**; the two generated files change only in the description string.
+   then bring back the formatted Rust file: `rsync arm64-dev-vm:~/cetra-fr-m3b-p1/crates/server/src/analytics/catalog.rs crates/server/src/analytics/catalog.rs` (rustfmt splits the new struct literals over several lines, as the file's other entries are). The copied `rust-toolchain.toml` is what lets the host's cargo pick the toolchain. `CARGO_TARGET_DIR` is this branch's own target on the host (the coordinating session reuses it for the final `just check`). `just openapi` runs `pnpm install --frozen-lockfile` on the host first (its `js-install` dependency); the host has Node and pnpm on its PATH. The first build takes several minutes: run the `ssh` command with a 30-minute timeout. `git diff --stat` must then show only the six files of **Edit**; the two generated files change only in the description string.
 
 ### Tests
 

@@ -9,14 +9,14 @@
 **Prerequisites.**
 - M3 is committed and green: the Audit log pages, `Feature::AuditLog`, the P-5 instance gate and `ee/audit/` exist.
 - M6 may run beside M4 only on files neither lists.
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`.
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`.
 - The next free migration number: check `crates/server/migrations/meta/`.
 
 **Read first.**
 - `docs/plans/ea-enterprise-admin/README.md` § SIEM stream, D-EA-11, D-EA-19, D-EA-20.
 - The M1 plan's shared rules; M5's P-8 (clone state into closures).
 - `crates/server/src/alerts/deliver.rs` (`backoff_ns`, `send_to_channel`'s webhook arm, `post`, `egress_error`), `crates/server/src/alerts/channel.rs` (sealing, header validation), `crates/server/src/crypto.rs` (`Aad`, `SecretBox`, `ENCRYPTED_COLUMNS`), `crates/server/src/entitlements/notices.rs` (emailing owners), `crates/server/src/email/mod.rs` (an `Email` variant end to end).
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m3-m4-code-facts.md` §8–§9.
+- The facts file `<session-notes>/ea-m3-m4-code-facts.md` §8–§9.
 
 ## What it is, and what it is not
 

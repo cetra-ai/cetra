@@ -22,7 +22,7 @@ The coordinating session runs `just check` once after W4.
 ## Read first
 
 - `AGENTS.md`, `website/STYLE.md`.
-- The session note `ao-m4-code-facts.md` in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/`:
+- The session note `ao-m4-code-facts.md` in `<session-notes>/`:
   - § 1: the site layout and URL mapping;
   - § 2: the converter over every page, and the multi-line `LinkCard` finding;
   - § 3: `PageTitle`, `_headers`;

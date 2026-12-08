@@ -18,7 +18,7 @@ Incoming `traceparent` headers are ignored (D-TL-7).
   - in `observability/subscriber.rs`: `build`, `init`, `Observability`, `export_filter`, `export_target_allowed`, `FLUSH_TIMEOUT`, `EXPORT_FAILURE_TARGET`.
 - These names were checked against the committed code. Each phase lists the names it relies on. **If one differs, stop and report.**
 - M2 uses none of M4's code. M4's heartbeat reads `SelfMonitoringConfig::exports()`, which M2 widens to traces.
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
+- Work in `.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
 
 **Choices this plan applies.** The design records them: `README.md` § "Details settled while planning", bullet "Server spans (M2)".
 - Events recorded on spans pass the log-export filter.

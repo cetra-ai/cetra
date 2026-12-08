@@ -1,6 +1,6 @@
 # How competitors get instrumentation fixtures
 
-Research for track B2 (`tools/capture`), done on 2026-11-10 in the checkouts under `/home/sebastien/github/`. It asks one question: how do LLM observability projects get the OTel spans that real instrumentation libraries emit, so that their ingestion code can be tested against them? Paths are relative to each repository. No code was copied.
+Research for track B2 (`tools/capture`), done on 2026-11-10 in the checkouts under `~/github/`. It asks one question: how do LLM observability projects get the OTel spans that real instrumentation libraries emit, so that their ingestion code can be tested against them? Paths are relative to each repository. No code was copied.
 
 ## Summary
 

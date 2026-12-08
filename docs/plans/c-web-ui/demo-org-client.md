@@ -561,7 +561,7 @@ DC1, DC2, DC3 and DC5 touch disjoint files and can be written in parallel from t
 ## Final checks (coordinating session)
 
 After merging DC1–DC6 into the plan branch:
-1. On `macbook-m4-vm`, in this plan's own checkout, in this order:
+1. On `arm64-dev-vm`, in this plan's own checkout, in this order:
    1. `pnpm install --lockfile-only` (DC3 moved `msw` to `dependencies`; `js-install` runs a frozen install, so the lockfile must come first); check that `pnpm --dir web licenses list --prod` lists `msw`.
    2. `cargo metadata --format-version 1 >/dev/null` to refresh `Cargo.lock` (DC1 drops `humantime-serde` from `cetra-server`).
    3. `just openapi` and `just fmt` (the phases were written without running a formatter).

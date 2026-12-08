@@ -7,14 +7,14 @@
 
 **Prerequisites.**
 - M5 is committed and green.
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`.
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`.
 - The next free migration number is `0035`: check it. M4 takes the one after.
 
 **Read first.**
 - `docs/plans/ea-enterprise-admin/README.md` § SCIM (Endpoints, Roles from groups, Gating and lapses), D-EA-12, D-EA-14, D-EA-18, D-EA-19.
 - `docs/plans/ea-enterprise-admin/05-m5-scim-users.md` (its P-1 to P-8 still apply; P-5 is replaced here).
 - The M1 plan's shared rules.
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m6-code-facts.md` (§0–§8: every function, helper and test helper named below).
+- The facts file `<session-notes>/ea-m6-code-facts.md` (§0–§8: every function, helper and test helper named below).
 
 ## What it is, and what it is not
 

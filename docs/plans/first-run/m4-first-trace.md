@@ -883,5 +883,5 @@ export function FirstTraceNotice(): ReactNode;
 ## After the phases
 
 1. Code review on Sonnet of the whole branch against `origin/main`; fixes by an implementer with an exact brief.
-2. On `macbook-m4-vm`, in a checkout of this session's own: `df -h ~` first; `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH` (the VM's nvm directory: check `ls ~/.local/share/nvm/`); `just openapi` must leave `crates/server/openapi.json` and `web/src/api/schema.gen.ts` unchanged; then `just check`. Then repeat the real-server check (§ The check against a real server) with that build's `target/debug/cetra`.
+2. On `arm64-dev-vm`, in a checkout of this session's own: `df -h ~` first; `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH` (the VM's nvm directory: check `ls ~/.local/share/nvm/`); `just openapi` must leave `crates/server/openapi.json` and `web/src/api/schema.gen.ts` unchanged; then `just check`. Then repeat the real-server check (§ The check against a real server) with that build's `target/debug/cetra`.
 3. Remove the build directories this session created on the VM.

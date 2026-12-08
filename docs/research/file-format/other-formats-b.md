@@ -2,7 +2,7 @@
 
 Date: 2026-11-15. Status: research. Companion to [README.md](README.md) (the "Strata" two-layer design). Parquet and Vortex are not reviewed here.
 
-**Sourcing.** Local source is cited as `path:line`. These checkouts were read: ClickHouse (`/home/sebastien/travaux/ClickHouse`), Quickwit (`/home/sebastien/travaux/quickwit`), VictoriaLogs (`/home/sebastien/travaux/VictoriaLogs`), GreptimeDB (`/home/sebastien/travaux/greptimedb`). The Lance numbers come from the Lance paper (arxiv.org/html/2504.15247) and lance.org/format/file/encoding, both fetched. Everything marked *(recalled)* is from the primary paper or spec as I remember it and was **not re-verified** in this session; treat its numbers as ±.
+**Sourcing.** Local source is cited as `path:line`. These checkouts were read: ClickHouse (`~/travaux/ClickHouse`), Quickwit (`~/travaux/quickwit`), VictoriaLogs (`~/travaux/VictoriaLogs`), GreptimeDB (`~/travaux/greptimedb`). The Lance numbers come from the Lance paper (arxiv.org/html/2504.15247) and lance.org/format/file/encoding, both fetched. Everything marked *(recalled)* is from the primary paper or spec as I remember it and was **not re-verified** in this session; treat its numbers as ±.
 
 Workload tags: A = narrow filtered scans, B = point lookup by sorted key, C = large text and substring search, D = write and compaction, E = S3.
 

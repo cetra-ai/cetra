@@ -112,7 +112,7 @@ Each finding below lists the reviewer ids it merges, the verdict, and the refere
   - deploy/docker/Dockerfile lines 13,16
   - docs/plans/n-packaging/m2/00-design.md § Trigger (line ~109: backup dir writable by uid 65532)
   - docs/spec/12-operations.md line 70 (distroless)
-  - side-session-notes n-requests-for-q.md line 21
+  - session notes n-requests-for-q.md line 21
 
 **Problem.** Q's M1 scripts and runbooks hard-code uid 10001 for `/srv/cetra/data` and `/srv/cetra/backups`, and use a Debian-based image with `rm`, `chown` and `curl`. N's image runs as 65532 and, being distroless, has none of those tools. Q's design cites spec 12 for uid 10001, but spec 12 says 65532. N told Q about the uid, but no Q document carries a switch step.
 

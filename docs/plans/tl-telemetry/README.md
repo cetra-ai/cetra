@@ -1,6 +1,6 @@
 # Track TL — cetra's own telemetry and error reporting: design
 
-Status: **approved by the user** (2026-11-23), with every open question answered as proposed (§ Answers). Decisions `D-TL-<n>` (`docs/mvp-decisions.md` § Track TL). "(user)" marks the user's answers of 2026-11-23. One Sonnet cold review done and fixed (`side-session-notes/…/tl-design-review.md`).
+Status: **approved by the user** (2026-11-23), with every open question answered as proposed (§ Answers). Decisions `D-TL-<n>` (`docs/mvp-decisions.md` § Track TL). "(user)" marks the user's answers of 2026-11-23. One Sonnet cold review done and fixed (`<session-notes>/tl-design-review.md`).
 
 Today `cetra serve` sends nothing anywhere: it writes logs to stdout and serves Prometheus `/metrics` when `metrics_addr` is set (D-N-28). This track adds six things, each documented and switchable:
 
@@ -11,7 +11,7 @@ Today `cetra serve` sends nothing anywhere: it writes logs to stdout and serves 
 5. **An anonymous daily heartbeat** from self-hosted installs, on by default (user), off with `CETRA_TELEMETRY=off`, `DO_NOT_TRACK` or in CI.
 6. **Product analytics (user).** One typed catalog of product events: on our cloud, per-user events go to PostHog through the server; self-hosted installs send no product events.
 
-Research: `side-session-notes/…/tl-competitors.md` (Langfuse, Laminar, Opik, MLflow, Helicone).
+Research: `<session-notes>/tl-competitors.md` (Langfuse, Laminar, Opik, MLflow, Helicone).
 
 ## Goals
 
@@ -208,7 +208,7 @@ The user wants to know what people do in the product: which features they use an
 
 **Server events.** API handlers record the events whose truth is on the server (an evaluator created through the API or MCP, an export downloaded, a backfill started) with the same `record` function, so an action is recorded once whether the UI, the CLI, the SDK or an agent did it.
 
-**PostHog sink (cloud).** `[analytics]` with `posthog_host` (e.g. `https://eu.i.posthog.com`) and `posthog_key` (a secret path); off when unset. A self-hosted operator may point it at their own PostHog; nothing in the binary names ours. Each event goes to PostHog's capture API in batches (every 10 s or 100 events, bounded queue of 10 000, dropped when full, failures logged at `debug` once a minute): `distinct_id` = the user's UUID, `$groups` = `{ "org": <org id> }`, the catalog properties, `$ip` = null, `$process_person_profile` true. No email, name or org name is ever sent; PostHog person and group properties are limited to the user's org role and the org's plan name. Our cloud's PostHog is self-hosted on our ovh-us server (Virginia) and reached over the tailnet.
+**PostHog sink (cloud).** `[analytics]` with `posthog_host` (e.g. `https://eu.i.posthog.com`) and `posthog_key` (a secret path); off when unset. A self-hosted operator may point it at their own PostHog; nothing in the binary names ours. Each event goes to PostHog's capture API in batches (every 10 s or 100 events, bounded queue of 10 000, dropped when full, failures logged at `debug` once a minute): `distinct_id` = the user's UUID, `$groups` = `{ "org": <org id> }`, the catalog properties, `$ip` = null, `$process_person_profile` true. No email, name or org name is ever sent; PostHog person and group properties are limited to the user's org role and the org's plan name. Our cloud's PostHog is self-hosted on our ops-host server (Virginia) and reached over the tailnet.
 
 ### Details settled while planning (coordinator, 2026-11-23)
 
@@ -291,12 +291,12 @@ All are MIT or Apache-2.0 (on the `deny.toml` allow-list).
 
 ## Requests to track Q
 
-Written to `side-session-notes/…/tl-requests-for-q.md` when the design is approved.
+Written to `<session-notes>/tl-requests-for-q.md` when the design is approved.
 
 - **TL-Q1 — the relay at `telemetry.cetra.sh`.** `POST /v1/heartbeat` and `POST /v1/crash`, JSON bodies of D-TL-8 and D-TL-5 (schema 1; unknown schema → 400), bodies ≤ 64 KiB, 2xx with an empty body; rate limits kept in memory by source address (never stored): 60 heartbeats and 120 crash reports an hour per address, 2 000 crash reports an hour in all, `429` above them (D-Q-156–D-Q-167). cetra sends far fewer: one heartbeat a day, at most 20 crash reports an hour per instance, and it keeps a report answered `429` for a later pass. Heartbeats stored without the address (one row per `instance_id` per day, kept 13 months). Crash reports forwarded to our error destination, kept 90 days. A way to delete an instance's data on request.
 - **TL-Q2 — cells.** Each cell sets `self_monitoring.otlp_endpoint` to the relay's OTLP log intake over the tailnet (`http://<ops VM Tailscale IP>:<port>`) and `otlp_headers` to its own bearer token (from a secret), `self_monitoring.traces = false` (GlitchTip does not take OTLP traces yet), `self_monitoring.resource = "cetra.cell=<name>"`, `telemetry.heartbeat = false` (a cell is ours) and `telemetry.crash_reports = false` (its errors already reach us through self-monitoring).
 - **TL-Q3 — the control plane** sends its own OTLP logs to the same relay intake with its own token, so cloud errors are in one place.
-- **TL-Q4 — PostHog.** A self-hosted PostHog on our ovh-us server (Virginia), reached over the tailnet (user, 2026-11-24; replaces PostHog Cloud EU); each cell sets `analytics.posthog_host` and `analytics.posthog_key` (from a secret); the control plane's own pages, if they want events, use the same catalog names.
+- **TL-Q4 — PostHog.** A self-hosted PostHog on our ops-host server (Virginia), reached over the tailnet (user, 2026-11-24; replaces PostHog Cloud EU); each cell sets `analytics.posthog_host` and `analytics.posthog_key` (from a secret); the control plane's own pages, if they want events, use the same catalog names.
 - **Destination: self-hosted GlitchTip (user, 2026-11-24, D-TL-13; replaces Sentry EU).** GlitchTip runs with Postgres on our monitoring VM (Hetzner, Germany), so no new processor. The relay forwards crash reports to it as events grouped by `[kind, location]`, without the `instance_id`; heartbeats stay in the relay's SQLite. GlitchTip 7.0.0 stores OTLP log records in its Logs view but never turns them into issues, and takes no OTLP traces, so the cells and the control plane send their OTLP logs to an intake on the relay (TL-Q2, TL-Q3): the relay forwards every record to GlitchTip's Logs and also sends each ERROR record as a Sentry-format event grouped by `[service.name, target, code location]`, which becomes an issue with email alerts (user, 2026-11-24). Cells keep `self_monitoring.traces = false` until GlitchTip takes traces. Sentry EU was dropped: its OTLP log records go to Logs, not Issues, and its free plan keeps errors 30 days. The binary only knows an OTLP endpoint and the relay's hostname, so none of this changes the code.
 
 ## Milestones

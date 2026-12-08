@@ -177,7 +177,7 @@ Because Cetra's core platform is tuned to **43,000 spans/s** sustained ingest an
 - **Cetra zero-regression (M1 & M2):**
   - Stored bytes: `+0.00%` size delta on Cetra's `W1`–`W4` and `spans`/`traces`/`scores` files (modulo magic bytes and `Events`/`Links` `List<Struct>` equivalence on non-empty rows).
   - Cloud I/O: `0` regressions in S3 GET count, cold-open 1-GET invariant (`<= 192 KiB`), or S3 bytes across the full 88-query cross-format benchmark suite.
-  - CPU & Ingest Throughput: Interleaved back-to-back A/B checks on the cross-format benchmark suite and the 120 s sustained ingest benchmark (`43k spans/s` baseline on `big-server-vm`) confirming zero real regression beyond host noise.
+  - CPU & Ingest Throughput: Interleaved back-to-back A/B checks on the cross-format benchmark suite and the 120 s sustained ingest benchmark (`43k spans/s` baseline on `bench-vm`) confirming zero real regression beyond host noise.
   - Correctness, Safety & Boundary: Full `just check-rust` (including `check-format-boundary` verifying `Apache-2.0`, zero server/`ee/` deps, and zero `arrow` in default-feature `cetra-cli`), dedicated Rust `1.88` MSRV check on `cetra-format`, Miri on pure-Rust/SIMD-dispatch tests, and `cargo fuzz` replay all green.
 - **Ecosystem first-class speed (M2–M7):**
   - Arrow `RecordBatch` read/write throughput on `cetra-format` matches native `cetra-column` throughput and preserves Cetra's latency/GET advantage over Parquet/Vortex/Lance on local CPU and live S3/R2.
@@ -221,7 +221,7 @@ None — all design decisions are settled.
 - **Delivers:**
   - `Struct` and recursive `List<Struct<...>>` physical-column shredding (`FLAG_HAS_SHREDDED_STRUCTS`, `COL_FLAG_IS_VARLEN_CHILD`, `> 65,535` nested items without `u16` overflow, inline `StructEncoded` inside `Map`/`FixedSizeList`).
   - Nested `ExternalPayload` + `CR01` top-level `row_id` indexing, `ScanRequest::field_paths` I/O pruning, dotted-path `SubstringQuery`, and GDPR erasure on nested payloads.
-  - Migrating OTel `Events`/`Links` off legacy wire tags onto standard `List<Struct<...>>` with zero-copy `cetra-storage` adapters, regenerated `v1-draft` fuzz seeds, docs/spec sync, and full M1 Zero-Regression Gates (§ 4, including `cetra_bench` and `big-server-vm` 120 s sustained ingest A/B gate).
+  - Migrating OTel `Events`/`Links` off legacy wire tags onto standard `List<Struct<...>>` with zero-copy `cetra-storage` adapters, regenerated `v1-draft` fuzz seeds, docs/spec sync, and full M1 Zero-Regression Gates (§ 4, including `cetra_bench` and `bench-vm` 120 s sustained ingest A/B gate).
 - **Depends on:** Milestone 1b-1.
 - **Leaves out:** Public Arrow `RecordBatch` API, Sans-I/O async/WASM I/O drivers, final `v1` wire freeze, crates.io publishing, and all external bindings.
 

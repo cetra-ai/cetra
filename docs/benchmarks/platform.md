@@ -1,11 +1,13 @@
 # Cetra V11 (`frame16`) — Complete Competitor Benchmark Report (Equal-Runs 3× Campaign)
 
+Statam is the working name of `cetra-format`: `.statam` files are now `.cetra`, and `.stpk` packs are `.ctpk`. The measurements predate the rename.
+
 **Date:** 2026-12-07  
-**Machine:** `big-server-vm` (`Intel Core i7-8700 @ 3.20 GHz`, 6C/12T, 94.3 GiB RAM, `vda` virtio SSD, Linux x86_64)  
+**Machine:** `bench-vm` (`Intel Core i7-8700 @ 3.20 GHz`, 6C/12T, 94.3 GiB RAM, `vda` virtio SSD, Linux x86_64)  
 **Cetra Build:** `4bcb79d` (PR #329 `perf/traces-l0-visibility` on top of PR #327 pure-Rust LZ4, PR #319 ingest pipeline Rounds 1–10, `V11 frame16`, and `D1–D4` dashboard vectorization; `--release`, `lto = "thin"`, `codegen-units = 1`, full L0 trigram blooms preserved bit-exact)
 
 > [!IMPORTANT]
-> **Headline Result (3× Repeated Equal-Runs Campaign, All 8 Self-Hostable OSS Platforms):** Across fresh, strictly equal benchmark suites on `big-server-vm` (3 repeated trials per platform per suite, identical `fastgen` 600 s sustained holds, equal-rate 120 s Visibility Sweep, and identical 1,000,000-span `oasst2` settled snapshots for all 6 platforms able to ingest 1M spans within practical run time):
+> **Headline Result (3× Repeated Equal-Runs Campaign, All 8 Self-Hostable OSS Platforms):** Across fresh, strictly equal benchmark suites on `bench-vm` (3 repeated trials per platform per suite, identical `fastgen` 600 s sustained holds, equal-rate 120 s Visibility Sweep, and identical 1,000,000-span `oasst2` settled snapshots for all 6 platforms able to ingest 1M spans within practical run time):
 > - **600 s Sustained Ingest (`M1`):** Cetra holds **`40,281 spans/s`** median achieved (`39,497–40,753 /s`, `42,000 /s` target, `0` errors) — **`32.2×` MLflow `3.18.0`** (`1,250 /s`), **`40.3×` Langfuse v4.86** (`1,000 /s`), **`80.6×` Laminar full** (`500 /s`), **`268.4×` Phoenix PG17** (`150 /s`), **`402.8×` Opik `2.4.7`** (`100 /s`), **`3,992×` LangWatch** (`10.1 /s`), and **`4,073×` Helicone** (`9.9 /s`).
 > - **Live Visibility (`M2 @ ½ M1`):** Cetra delivers **`16.7 ms` p50 / `29.2 ms` p95** at **`21,000 spans/s`** — **`1.7×` faster than Helicone** (`28.0 ms` @ `5/s`), **`1.9×` faster than MLflow** (`31.6 ms` @ `625/s`), **`19.5×` faster than Phoenix** (`326 ms` @ `75/s`), **`23.7×` faster than LangWatch** (`396 ms` @ `5/s`), **`31.2×` faster than Opik** (`521 ms` @ `50/s`), **`31.3×` faster than Laminar** (`522 ms` @ `250/s`), and **`66.5×` faster than Langfuse** (`1,111 ms` @ `500/s`).
 > - **1M-Span Settled Footprint (`M6b` / `M5`):** **`869.8 MiB` on disk** (single UTC day, `151.1 MiB` idle RSS) — **`10.2×` smaller than Phoenix PG17** (`8,844 MiB`), **`10.5×` smaller than MLflow** (`9,142 MiB`), **`12.6×` smaller than Langfuse** (`10,965 MiB`), **`18.3×` smaller than Opik** (`15,884 MiB`), and **`28.2×` smaller than Laminar** (`24,542 MiB`). *(LangWatch and Helicone cap at `~10 spans/s`, making a 1M-span OTLP preload impractical at `~28–35 h` each; LangWatch's 50k preload projected `26,022 MiB/1M` raw.)*
@@ -17,7 +19,7 @@
 
 ## Methodology (Equal-Runs 3× Protocol)
 
-All eight self-hostable open-source platforms were benchmarked sequentially in complete isolation on `big-server-vm` (`6C/12T i7-8700`, `94.3 GiB` RAM, virtio SSD) using official production deployments and the seeded `oasst2` OTLP/HTTP protobuf corpus (`seed = 42`):
+All eight self-hostable open-source platforms were benchmarked sequentially in complete isolation on `bench-vm` (`6C/12T i7-8700`, `94.3 GiB` RAM, virtio SSD) using official production deployments and the seeded `oasst2` OTLP/HTTP protobuf corpus (`seed = 42`):
 
 1. **Suite 1 — Equal 600 s True-Max Core (`equal-truemax-600s`):** Every platform first ran 600 s failed-rung probes above its ceiling (`43,000 /s` Cetra; `1,500 /s` MLflow; `1,500` & `1,250 /s` Langfuse; `850` & `750 /s` Laminar; `200 /s` Phoenix; `250`, `200`, & `150 /s` Opik; `100`, `50`, & `25 /s` LangWatch; `15 /s` Helicone) using the identical `fastgen` load generator (`batch_spans = 50`), followed by **3 independent full runs** at its true 600 s maximum (pass bar: `0` errors/rejections, `>= 95%` target achieved, `< 60 s` visibility), plus `M2` (`@ ½ M1`), 50k unique `src.orig` preload `M3`/`M4`/`M6` (skipped for Helicone via `--skip-preload` because `50k @ 8/s` takes ~`5 h` across 3 runs), `M5` idle RSS, `M7` cold startup, and `M8` footprint.
 2. **Visibility Sweep — Equal-Rate 120 s Burst (`visibility-sweep-120s`, 1× per rate):** Identical 120 s bursts at `100, 200, 500, 1,000, 1,500, 5,000, 20,000, 40,000 spans/s` with a clean reset between points (`--timeout-secs 0` on all platforms except LangWatch, capped at `1,800 s` / 30 min per rate after `500/s+` queued backlogs exceeded 30 min).
@@ -148,7 +150,7 @@ All six platforms restored from settled **1,000,000-span** `oasst2` snapshots (`
 
 ## 4. File-Format Benchmarks vs Parquet, Vortex & Lance (12 Workloads, 8 Threads)
 
-Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 8`, `scale=full`).
+Benchmarked on `bench-vm` (`--statam-write-threads 8 --statam-read-threads 8`, `scale=full`).
 
 ### 4A. Stored File Size Across All 12 Workloads (`statam-bench7` + `external_bench`, KiB; `%` vs `pq_default`)
 
@@ -201,7 +203,7 @@ Benchmarked on `big-server-vm` (`--statam-write-threads 8 --statam-read-threads 
 
 ## 5. Live Cloudflare R2 S3 Benchmarks & Storage Integration Tests
 
-Executed directly from `big-server-vm` against **live Cloudflare R2** (`eu.r2.cloudflarestorage.com`) with `STATAM_S3_ONLY=1` and `STATAM_PACK_POSTING_MODE=frame16`.
+Executed directly from `bench-vm` against **live Cloudflare R2** (`eu.r2.cloudflarestorage.com`) with `STATAM_S3_ONLY=1` and `STATAM_PACK_POSTING_MODE=frame16`.
 
 ### 5A. Live Cloudflare R2 — Direct HTTP Range GETs (`real-s3-direct`, 64 KiB coalescing)
 

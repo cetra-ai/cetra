@@ -9,7 +9,7 @@
 - README § Decisions (D-W-1, D-W-2, D-W-4, D-W-15), § Information architecture, § Tooling and versions, § Style guide.
 - `pnpm-workspace.yaml`, root `package.json`, `biome.json`, `.gitignore`, `justfile` (recipes `js-install`, `check-web`, `check`), `.github/workflows/ci.yml` (jobs `web`, `ci-ok`), `.github/actions/js/action.yml`.
 - `AGENTS.md` § Layout, § Source of truth, § Commands, § Commits and reports.
-- The holding page: `/home/sebastien/travaux/cetra-website/index.html` (outside the repository; if you cannot read it, its full text is in § Step 6 below).
+- The holding page: `~/travaux/cetra-website/index.html` (outside the repository; if you cannot read it, its full text is in § Step 6 below).
 - After `pnpm install`: `website/node_modules/@astrojs/starlight/README.md` and the READMEs of `starlight-links-validator` and `starlight-sidebar-topics`, for their 0.x option names.
 
 **Check first:** `pnpm-workspace.yaml` lists exactly `web` and `sdks/typescript`; `biome.json` has a `files.includes` list. If not, stop and report.

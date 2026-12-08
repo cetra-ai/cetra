@@ -14,14 +14,14 @@
 **Prerequisites.**
 - M1 is green.
 - M2 is fully committed and green (all of B1–B6 and its fix phase). M5 edits `audit/`, `routes/members.rs`, `routes/invites.rs`, `routes/datasets.rs`, `routes/annotation_queues.rs` and other files M1 and M2 touched, so it starts from a clean tree.
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`.
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`.
 - The next free migration number when C1a starts: check `crates/server/migrations/meta/`. It is `0034` (after main's `0032_org_sso_saml.sql`) unless an M2 phase added one; use the next free number and say so.
 
 **Read first.**
 - `docs/plans/ea-enterprise-admin/README.md` § SCIM 2.0 (all of it), D-EA-12 to D-EA-19.
 - `AGENTS.md` § Rules, § Naming, § Tests.
 - The M1 plan's shared rules (`01-m1-audit-recording.md`) and `crates/server/src/audit/` (the API).
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m5-code-facts.md`. Phases cite its sections (§1–§8); lines may have moved, so locate by name.
+- The facts file `<session-notes>/ea-m5-code-facts.md`. Phases cite its sections (§1–§8); lines may have moved, so locate by name.
 - RFC 7644 § 3.4.2 (filtering), § 3.5.2 (PATCH), § 3.12 (errors); RFC 7643 § 4.1 (User). The plan restates everything the code needs.
 
 ## What it is, and what it is not

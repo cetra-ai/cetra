@@ -294,7 +294,7 @@ M1 checks these ranges are free (`grep -rn "00000000c0\|0000000000c\|0000000000d
 
 ## Competitors
 
-From their source in `/home/sebastien/github` (2026-11-15):
+From their source in `~/github` (2026-11-15):
 
 - **Item shape.** Langfuse and Phoenix keep input / expected / metadata; Langfuse added optional JSON Schemas in late 2025. Opik and LangWatch use free-form columns with a column-type side structure; LangWatch migrated from a fixed shape to it.
 - **Versions.** Langfuse uses validity ranges with a stable id (its API takes a timestamp as the version); Phoenix a revision log with integer versions; Opik and LangWatch whole-dataset snapshots, which forced LangWatch into retention and thinning rules. Every one that added versioning late needed a primary-key change or a backfill migration.

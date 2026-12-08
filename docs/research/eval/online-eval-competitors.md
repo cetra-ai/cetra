@@ -1,6 +1,6 @@
 # Online evaluation: how competitors do it
 
-Research notes (design only, nothing copied). Checkouts in `/home/sebastien/github/{langfuse,phoenix,opik,langwatch,lmnr}`.
+Research notes (design only, nothing copied). Checkouts in `~/github/{langfuse,phoenix,opik,langwatch,lmnr}`.
 Paths below are relative to each repo. "Online eval" = LLM-as-judge (or code check) run automatically on incoming production traces.
 
 Scope caveats:

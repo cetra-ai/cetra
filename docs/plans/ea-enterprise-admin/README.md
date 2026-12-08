@@ -31,7 +31,7 @@ The product questions were answered by the user on 2026-11-23 (§ Settled by the
 
 ## What competitors do
 
-Full notes: `side-session-notes/…/ea-competitors.md` (Langfuse, LangWatch; Phoenix lists an audit log as a non-goal; Opik, Laminar, Helicone and MLflow have neither feature).
+Full notes: `<session-notes>/ea-competitors.md` (Langfuse, LangWatch; Phoenix lists an audit log as a non-goal; Opik, Laminar, Helicone and MLflow have neither feature).
 
 **Audit logs.**
 - **Langfuse** records about 45 resource types (create, update, delete) with whole before/after objects, on every plan, so an upgrade shows past history. Its cloud adds IP, user agent, outcome and opt-in read events in ClickHouse, with no TTL. The UI has no filters, export is a batch job, and there is no stream. Gated by `audit-logs` (cloud enterprise or self-hosted licence).

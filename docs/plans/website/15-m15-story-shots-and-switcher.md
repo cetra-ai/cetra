@@ -742,7 +742,7 @@ Tests (names exact):
 
 #### 6. Scratch Playwright check (not committed)
 
-Write `scratchpad/story-switcher.mjs` (the scratchpad directory, outside the repo) using `playwright` (`import { chromium } from "/home/sebastien/travaux/llm-observer/.claude/worktrees/website-research-c9eb27/website/node_modules/playwright/index.mjs"`) and `STORIES`, `panelsOf` imported from `website/src/marketing/data/stories.mjs`. Chromium: `pnpm --dir website exec playwright install chromium` once.
+Write `scratchpad/story-switcher.mjs` (the scratchpad directory, outside the repo) using `playwright` (`import { chromium } from ".claude/worktrees/website-research-c9eb27/website/node_modules/playwright/index.mjs"`) and `STORIES`, `panelsOf` imported from `website/src/marketing/data/stories.mjs`. Chromium: `pnpm --dir website exec playwright install chromium` once.
 
 Run: `pnpm --dir website build` (or `astro build`), then `pnpm --dir website exec astro preview --port 4329 &` (check the port with `node -e` and `scripts/port-free.mjs`'s `portIsFree(4329)` first; never kill a process you did not start), and the script against `http://localhost:4329/`. The script exits 1 on the first failed check and prints which. Helpers: `pickers = page.locator("[data-story-picker]")`; `selected(page)` returns for each picker the index of its tab with `aria-selected="true"`; `visibleImgs(page)` returns the `img` elements in `[data-story-picker] [role=tabpanel]:not([hidden])`.
 

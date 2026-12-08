@@ -10,7 +10,7 @@ Every rule is backed by a captured case. The spikes (`spikes/m4-python-genai.md`
 
 Implementer: the GLM 5.3 agent (the user, 2026-11-23), one agent per phase. Conventions as in `03-m3-frameworks.md`:
 - Node on `PATH`: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`;
-- `CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target` on cargo and just commands;
+- `CARGO_TARGET_DIR=target` on cargo and just commands;
 - `git commit -m … -- <paths>`;
 - `touch tools/capture/src/main.rs` before the first capture (another session's binary may sit in the shared target).
 

@@ -1,6 +1,6 @@
 # Evaluation research: LLM judges, checks, mapping, judge traces
 
-Notes for track E (`docs/plans/e-eval/`). They compare how Phoenix, Opik, Langfuse and LangWatch build LLM-as-judge evaluators. The checkouts in `/home/sebastien/github/` were read at their HEADs of 2026-11-06 to 2026-11-09. These are design notes only: no code or prompt was copied, and none may be.
+Notes for track E (`docs/plans/e-eval/`). They compare how Phoenix, Opik, Langfuse and LangWatch build LLM-as-judge evaluators. The checkouts in `~/github/` were read at their HEADs of 2026-11-06 to 2026-11-09. These are design notes only: no code or prompt was copied, and none may be.
 
 Abbreviations: **P** Phoenix, **O** Opik, **LF** Langfuse, **LW** LangWatch.
 

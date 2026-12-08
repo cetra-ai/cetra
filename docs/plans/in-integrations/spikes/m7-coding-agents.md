@@ -97,7 +97,7 @@ Dates are from the npm packuments in the local cache (**run**: `npm-cache/_cacac
 - Spans, service `omp`, scope `@oh-my-pi/pi-agent-core`: `invoke_agent` (agent), `chat gpt-4o-mini` x5 (llm, tokens), `execute_tool read` (tool). Five model requests reached the fake (`model_posts=5`), so the five `chat` spans are real calls, not duplicates. **run**: `runs/omp-1/norm.jsonl`, `runs/omp-1/http.jsonl`.
 - Without content capture (`omp-1`), llm and tool spans have no I/O. With `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT=true` (`omp-content`), I/O is present on all llm and tool spans. **run**.
 - `provider` is `fake`, taken from the config's provider name `fake/gpt-4o-mini`, not from the endpoint. Expected with the spike's config. **run**.
-- Isolation note: `omp` read `/home/sebastien/.claude-extra/skills/...` through the real home (reads only, no writes). **run**: `runs/omp-1/real-home.txt`.
+- Isolation note: `omp` read `~/.claude-extra/skills/...` through the real home (reads only, no writes). **run**: `runs/omp-1/real-home.txt`.
 
 ### Pi
 

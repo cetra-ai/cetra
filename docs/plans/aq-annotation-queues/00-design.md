@@ -26,7 +26,7 @@ Decisions are `D-AQ-<n>` in `docs/mvp-decisions.md` § Track AQ. "(user)" marks 
 
 ## What competitors do
 
-Read in their code (`/home/sebastien/github/…`; never copied):
+Read in their code (`~/github/…`; never copied):
 
 | | Langfuse | Opik | LangWatch | MLflow | Laminar |
 |---|---|---|---|---|---|

@@ -2,7 +2,7 @@
 
 Scope: how Phoenix, MLflow and LangWatch (in depth), and Langfuse, Opik, Helicone and Laminar (briefly) store and query traces and spans. Each finding is mapped to our spec (`docs/spec/01`, `03`, `05`).
 
-All paths are relative to `/home/sebastien/github/<repo>/`. Nothing in those repos was edited and no code was copied.
+All paths are relative to `~/github/<repo>/`. Nothing in those repos was edited and no code was copied.
 
 ## Snapshot dates
 

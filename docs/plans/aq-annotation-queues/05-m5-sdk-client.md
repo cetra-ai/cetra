@@ -4,7 +4,7 @@
 
 There are two phases, one per SDK, and they run in parallel: they share no file.
 
-**Prerequisites.** M2's Q4 is committed. The routes, `openapi.json` and the fixtures `fixtures/api/static/annotation-queue*.json` exist. Work on branch `claude/aq-impl` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/aq-annotation-queues-f38be7`.
+**Prerequisites.** M2's Q4 is committed. The routes, `openapi.json` and the fixtures `fixtures/api/static/annotation-queue*.json` exist. Work on branch `claude/aq-impl` in `.claude/worktrees/aq-annotation-queues-f38be7`.
 
 **Read first.**
 - `00-design.md` § Milestones (M5) and `02-m2-queues-server.md` § Q4, steps 3 and 4: the DTOs and the routes.

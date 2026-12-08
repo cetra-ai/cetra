@@ -1,6 +1,6 @@
 # Arize Phoenix: self-hosted auth
 
-Sources: https://arize.com/docs/phoenix/self-hosting/features/authentication (Nov 2026), release note https://arize.com/docs/phoenix/release-notes/09.26.2024-authentication-and-rbac, and a glance at `/home/sebastien/github/phoenix` to confirm hashing, key derivation and OAuth matching. Nothing copied.
+Sources: https://arize.com/docs/phoenix/self-hosting/features/authentication (Nov 2026), release note https://arize.com/docs/phoenix/release-notes/09.26.2024-authentication-and-rbac, and a glance at `~/github/phoenix` to confirm hashing, key derivation and OAuth matching. Nothing copied.
 
 ## Stack
 

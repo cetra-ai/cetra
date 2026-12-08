@@ -214,7 +214,7 @@ Settled here, written into the design's § Cloud routing in E3:
 - `website/src/content/docs/docs/reference/cetra-cli.md`
 - `CHANGELOG.md`
 - `docs/roadmap.md`
-- `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ao-requests-for-q.md` (new, outside the repository)
+- `<session-notes>/ao-requests-for-q.md` (new, outside the repository)
 
 **Steps.**
 1. **`ao-requests-for-q.md`.** Title "AO requests for track Q: device sign-in through app.cetra.sh". It lists what the control plane builds:

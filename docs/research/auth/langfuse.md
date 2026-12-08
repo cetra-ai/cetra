@@ -1,6 +1,6 @@
 # Langfuse: self-hosted auth
 
-Sources: public docs (Nov 2026) and a glance at `/home/sebastien/github/langfuse` (HEAD 2026-11-09) to confirm hashing and session details. Nothing copied.
+Sources: public docs (Nov 2026) and a glance at `~/github/langfuse` (HEAD 2026-11-09) to confirm hashing and session details. Nothing copied.
 
 - Auth & SSO: https://langfuse.com/self-hosting/security/authentication-and-sso
 - Headless init: https://langfuse.com/self-hosting/administration/headless-initialization

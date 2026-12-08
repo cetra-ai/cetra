@@ -35,3 +35,7 @@ tools/capture/ts/scenarios/genai/eve-agent-tool/work/
 website/.astro/
 website/src/generated/
 website/src/content/docs/docs/platform/changelog.md
+
+# Local agent state
+/.claude/settings.local.json
+/.claude/worktrees/
