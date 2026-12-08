@@ -21,7 +21,7 @@ OTLP/HTTP SDKs append `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT` automaticall
 
 ## Option B: Switch from the Braintrust SDK
 
-Replace `init_logger`, `wrap_openai`, and `@traced` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` and `CETRA_BASE_URL`.
+Replace `init_logger`, `wrap_openai`, and `@traced` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting).
 
 <Tabs syncKey="lang">
   <TabItem label="Python">

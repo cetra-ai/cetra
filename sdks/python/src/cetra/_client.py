@@ -73,7 +73,9 @@ class Client:
     """REST client for datasets and annotation queues (spec 10 § Datasets and experiments).
 
     Configuration resolves as for ``init()``: the argument, then ``CETRA_API_KEY``
-    and ``CETRA_BASE_URL``, then the default URL. Raises ``ConfigError`` without a key.
+    and ``CETRA_BASE_URL``, then the Cloud cell URL inferred from ``api_key`` or
+    ``CETRA_API_KEY`` (if cell-encoded), and finally ``http://localhost:8080``.
+    Raises ``ConfigError`` without a key.
     """
 
     def __init__(self, *, api_key: str | None = None, base_url: str | None = None) -> None:

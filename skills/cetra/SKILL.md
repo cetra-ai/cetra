@@ -15,12 +15,12 @@ Follow the steps in order. Keep the change small: add tracing, change nothing el
 
 ## 1. Check the key and the URL
 
-The app needs two environment variables:
+The app reads its key (and optionally the server URL) from the environment:
 
-- `CETRA_API_KEY`: a project key that starts with `sk-cetra-`.
-- `CETRA_BASE_URL`: the cetra server, for example `https://eu1.cetra.sh` or `http://localhost:8080`.
+- `CETRA_API_KEY`: a project key that starts with `sk-cetra-`. Cloud keys (`sk-cetra-<cell>-…`) encode the regional URL automatically.
+- `CETRA_BASE_URL`: the cetra server, for example `http://localhost:8080` — only needed when self-hosting or overriding Cloud cell routing.
 
-`npx @cetra-ai/cli init` writes both to `.env`. If they are missing, ask the user to run it. Never ask the user to paste a key into the chat, never write a key into code, and never commit `.env`.
+`npx @cetra-ai/cli init` writes `CETRA_API_KEY` to `.env` on cetra Cloud (and both `CETRA_API_KEY` and `CETRA_BASE_URL` when self-hosting). If `CETRA_API_KEY` is missing, ask the user to run it. Never ask the user to paste a key into the chat, never write a key into code, and never commit `.env`.
 
 The SDKs read the process environment, not the `.env` file. Load `.env` the way the app already loads its settings: `python-dotenv`, `node --env-file=.env`, or the framework's own loader. If the app loads nothing yet, use one of those.
 
@@ -57,7 +57,7 @@ Read the project's manifest (`pyproject.toml`, `requirements.txt`, `package.json
 ## 3. Add tracing
 
 - Install the SDK with the project's package manager: `cetra-sdk` with the extras of the libraries the app uses (for example `cetra-sdk[openai]`), or `@cetra-ai/sdk` with the instrumentation packages its reference page names.
-- Call `init` once, at startup, before the app creates its LLM clients. Pass the instrumentations the reference page gives for each library. Leave `api_key` and `base_url` out: the SDK reads `CETRA_API_KEY` and `CETRA_BASE_URL`.
+- Call `init` once, at startup, before the app creates its LLM clients. Pass the instrumentations the reference page gives for each library. Leave `api_key` and `base_url` out: the SDK infers the Cloud URL from `CETRA_API_KEY`, or reads `CETRA_BASE_URL` when set.
 - Wrap the app's entry point or request handler with `observe`, so each request is one trace with the LLM calls under it.
 - When the app has conversations or signed-in users, set `session_id` and `user_id` with `context` (Python) or `withContext` (TypeScript). See [sessions-and-users.md](references/sessions-and-users.md).
 - In scripts, tests and serverless handlers, call `flush()` (Python) or `await flush()` (TypeScript) before the process ends. Otherwise the last spans are lost.
@@ -79,13 +79,13 @@ npx @cetra-ai/cli query "SELECT trace_id, name, start_time, span_count, llm_coun
 The command reads the server and the project from `.cetra/project.json`, which `npx @cetra-ai/cli init` wrote. The columns are in [sql-schema.md](references/sql-schema.md).
 
 - **Rows come back:** check that `llm_count` is above 0 and `error_count` is 0. To see the spans of a trace, query the `spans` view with `WHERE trace_id = '<id>'`.
-- **No rows:** read "Traces are not showing up" in [troubleshooting.md](references/troubleshooting.md). The usual causes are a missing `flush()`, a key or URL the app did not load, or `init` called after the LLM client was created.
+- **No rows:** read "Traces are not showing up" in [troubleshooting.md](references/troubleshooting.md). The usual causes are a missing `flush()`, a key or server URL the app did not load, or `init` called after the LLM client was created.
 
 If the user has the `cetra` binary and has run `cetra login`, `cetra query "<sql>" --project <org>/<project> --since 15m --format json` works too. An agent connected to cetra's MCP server can run the same SQL with its `query_sql` tool.
 
 ## 6. Report
 
-Tell the user which files changed, which libraries are traced, and where to see the traces: `<CETRA_BASE_URL>/<org>/<project>/traces`.
+Tell the user which files changed, which libraries are traced, and where to see the traces (read the server URL from `.cetra/project.json`'s `server` field or `CETRA_BASE_URL`: `<server>/<org>/<project>/traces`).
 
 ## More
 

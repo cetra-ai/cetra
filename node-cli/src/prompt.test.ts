@@ -6,6 +6,7 @@ import { agentPrompt, CHECK_QUERY } from "./prompt.js";
 const VALUES = {
   envFile: "/work/app/.env",
   tracesUrl: "http://localhost:8080/o/acme/p/demo/traces",
+  baseUrlInEnv: true,
 };
 
 const QUERY_LINE = `   npx @cetra-ai/cli query "${CHECK_QUERY}" --since 15m --json`;
@@ -25,6 +26,14 @@ describe("agentPrompt", () => {
         "5. Tell me what you changed, and give me this link: http://localhost:8080/o/acme/p/demo/traces",
       ].join("\n"),
     );
+  });
+
+  it("omits CETRA_BASE_URL from step 2 when baseUrlInEnv is false", () => {
+    const text = agentPrompt({ ...VALUES, skill: true, baseUrlInEnv: false });
+    expect(text.split("\n")[3]).toBe(
+      "2. Find the app's language and LLM libraries, and install the cetra SDK with the matching extras or instrumentations. Call init once at startup. The API key is CETRA_API_KEY in /work/app/.env: load that file the way the app loads its settings. Never paste the key into code or chat.",
+    );
+    expect(text).not.toContain("CETRA_BASE_URL");
   });
 
   it("points at llms.txt alone without the skill", () => {

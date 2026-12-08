@@ -93,7 +93,8 @@ async fn create_api_key(
     let (kind, scopes) = checked_scopes(body.kind, body.scopes)?;
     let now = state.clock.now_ns();
     let expires_at = checked_expiry(body.expires_at.map(|time| time.ns()), now)?;
-    let minted = secret::new_key(kind).map_err(|error| ApiError::Internal(Box::new(error)))?;
+    let minted = secret::new_key_in_cell(kind, state.config.cloud_cell())
+        .map_err(|error| ApiError::Internal(Box::new(error)))?;
     let project_id = access.project.id;
     let org_id = access.project.org_id;
     let user_id = user.id;
@@ -869,5 +870,51 @@ mod tests {
             assert!(row.1.is_some(), "the org is the project's org");
             assert_eq!(row.2.as_deref(), Some(owner.project_id.as_str()));
         }
+    }
+
+    #[tokio::test]
+    async fn cloud_cell_mints_and_authenticates_cell_encoded_keys() {
+        let app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url = serde_json::from_value(json!("https://eu1.cetra.sh")).unwrap();
+        })
+        .await;
+        let owner = owner(&app).await;
+
+        let created_sk = create(&app, &owner, json!({"kind": "secret", "scopes": ["read"]})).await;
+        let sk_secret = created_sk["secret"].as_str().unwrap();
+        assert!(sk_secret.starts_with("sk-cetra-eu1-"), "{sk_secret}");
+        assert_eq!(
+            created_sk["key"]["prefix"],
+            secret::display_prefix(sk_secret)
+        );
+        let current = app
+            .request(Method::GET, "/api/v1/projects/current")
+            .header(header::AUTHORIZATION.as_str(), &bearer(sk_secret))
+            .send()
+            .await;
+        assert_eq!(current.status, 200);
+
+        let created_pk = create(&app, &owner, json!({"kind": "public"})).await;
+        let pk_secret = created_pk["secret"].as_str().unwrap();
+        assert!(pk_secret.starts_with("pk-cetra-eu1-"), "{pk_secret}");
+        assert_eq!(
+            created_pk["key"]["prefix"],
+            secret::display_prefix(pk_secret)
+        );
+        let denied = app
+            .request(Method::GET, "/api/v1/projects/current")
+            .header(header::AUTHORIZATION.as_str(), &bearer(pk_secret))
+            .send()
+            .await;
+        assert_eq!(denied.status, 403);
+        let feedback = app
+            .request(Method::POST, "/api/public/feedback")
+            .header(header::AUTHORIZATION.as_str(), &bearer(pk_secret))
+            .header(header::CONTENT_TYPE.as_str(), "application/json")
+            .body("{}")
+            .send()
+            .await;
+        assert_eq!(feedback.status, 400);
     }
 }

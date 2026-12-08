@@ -2,7 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { basename, isAbsolute, relative, resolve, sep } from "node:path";
 import { optionsHelp, parseOptions } from "./args.js";
 import { credentialsPath, saveToken, serverUrl } from "./credentials.js";
-import { deviceSignIn } from "./device.js";
+import { cloudCellUrl, deviceSignIn } from "./device.js";
 import { ignoreInGit, readVariable, setVariables, writeEnvFile } from "./envfile.js";
 import { CliError, type Deps, Exit, type ExitCode, type Io } from "./errors.js";
 import { localHost } from "./host.js";
@@ -97,7 +97,7 @@ export async function init(args: string[], io: Io, deps: Deps = {}): Promise<Exi
   // 5. The env file and the git ignore line.
   const envName = basename(envPath);
   const existing = await readEnvFile(envPath);
-  const assignments: Record<string, string> = { CETRA_BASE_URL: signedIn.grantServer };
+  let newKey: string | undefined;
   if (existing !== undefined && readVariable(existing, "CETRA_API_KEY") !== undefined) {
     // A new key always differs from the existing one, so any existing key is asked about.
     const replace =
@@ -105,13 +105,20 @@ export async function init(args: string[], io: Io, deps: Deps = {}): Promise<Exi
       (interactive() &&
         affirmative(await ask(`Replace the CETRA_API_KEY in ${envName}? [y/N] `, ""), false));
     if (replace) {
-      assignments.CETRA_API_KEY = signedIn.key;
+      newKey = signedIn.key;
     } else {
       io.stderr(`kept the existing CETRA_API_KEY in ${envName}`);
     }
   } else {
-    assignments.CETRA_API_KEY = signedIn.key;
+    newKey = signedIn.key;
   }
+  const activeKey =
+    newKey ?? (existing === undefined ? undefined : readVariable(existing, "CETRA_API_KEY"));
+  const omitBaseUrl = activeKey !== undefined && cloudCellUrl(activeKey) === signedIn.grantServer;
+  const assignments: Record<string, string | undefined> = {
+    CETRA_BASE_URL: omitBaseUrl ? undefined : signedIn.grantServer,
+    ...(newKey !== undefined ? { CETRA_API_KEY: newKey } : {}),
+  };
   await writeEnvFile(envPath, setVariables(existing, assignments));
   if (await ignoreInGit(dir, envPath)) {
     io.stderr(`Added ${displayPath(dir, envPath)} to .gitignore.`);
@@ -148,6 +155,7 @@ export async function init(args: string[], io: Io, deps: Deps = {}): Promise<Exi
     envFile: displayPath(dir, envPath),
     tracesUrl,
     skill: values["no-skill"] !== true,
+    baseUrlInEnv: !omitBaseUrl,
   });
   io.stderr("");
   io.stderr("Paste this prompt into your coding agent:");

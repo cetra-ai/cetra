@@ -25,6 +25,10 @@ pub(crate) enum AuthError {
     /// argon2 rejected the parameters or the hash operation failed.
     #[error("password hash failed")]
     PasswordHash,
+    /// The Cloud cell label was empty, longer than 63 chars, not `[a-z0-9]+`,
+    /// or passed for a key kind (`scim`) that cannot carry a cell.
+    #[error("invalid cloud cell label")]
+    InvalidCell,
 }
 
 pub(crate) use roles::{

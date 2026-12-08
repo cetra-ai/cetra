@@ -84,6 +84,10 @@ one warning — `cetra: no API key; set CETRA_API_KEY, or CETRA_ENABLED=false
 to silence this; tracing is disabled` — and the SDK runs as a no-op: nothing
 raises, nothing is sent. Set `CETRA_ENABLED=false` to silence the warning.
 
+Cloud API keys (`sk-cetra-<cell>-…`) infer the Cloud server URL from `api_key`
+or `CETRA_API_KEY` automatically; set `CETRA_BASE_URL` (or `base_url`) only for
+self-hosted servers or custom URLs.
+
 ## Documentation
 
 The full guide and reference are at https://cetra.sh/docs/reference/python/ (configuration,

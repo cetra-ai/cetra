@@ -42,7 +42,7 @@ impl FromStr for Token {
 /// Server and token flags shared by every API command.
 #[derive(Debug, Clone, Args)]
 pub(crate) struct ConnectionArgs {
-    /// Server URL. Defaults to the only server saved by `cetra login`.
+    /// Server URL. Defaults to the Cloud cell encoded in `--token` / `CETRA_TOKEN`, or the only server saved by `cetra login`.
     #[arg(long, env = "CETRA_URL", value_name = "URL")]
     pub(crate) url: Option<String>,
     /// Personal access token. Defaults to the token `cetra login` saved for the server. A value given as a flag is visible to other local users in the process list; prefer CETRA_TOKEN or `cetra login`.
@@ -82,7 +82,15 @@ pub(crate) fn resolve_target(
             server: credentials::server_url(url)?,
             token: token.clone(),
         },
-        (None, Some(_)) => bail!("--token needs --url (or CETRA_URL)"),
+        (None, Some(token)) => {
+            let Some(server) = cetra_server::api::keys::cloud_cell_url(token.expose()) else {
+                bail!("--token needs --url (or CETRA_URL)");
+            };
+            Target {
+                server,
+                token: token.clone(),
+            }
+        }
         (Some(url), None) => {
             let server = credentials::server_url(url)?;
             let file = credentials::load(&credentials()?)?;
@@ -402,6 +410,48 @@ mod tests {
         let upper =
             resolve_target(&args(Some("HTTPS://h"), Some("pat-x")), no_credentials).unwrap();
         assert_eq!(upper.server, "HTTPS://h");
+    }
+
+    #[test]
+    fn resolve_target_derives_cloud_cell_url_from_token_when_url_is_omitted() {
+        let cloud_pat = format!("pat-cetra-eu1-{}", "A".repeat(32));
+        let plain_pat = format!("pat-cetra-{}", "A".repeat(32));
+
+        // No credentials file at all.
+        let target = resolve_target(&args(None, Some(&cloud_pat)), no_credentials).unwrap();
+        assert_eq!(target.server, "https://eu1.cetra.sh");
+        assert_eq!(target.token.expose(), cloud_pat);
+
+        // Credentials file has a different single server or multiple servers: key cell wins.
+        let (_one_dir, one) = saved_file(&[("http://localhost:8080", "pat-saved")]);
+        let target_one = resolve_target(&args(None, Some(&cloud_pat)), || Ok(one.clone())).unwrap();
+        assert_eq!(target_one.server, "https://eu1.cetra.sh");
+        assert_eq!(target_one.token.expose(), cloud_pat);
+
+        let (_two_dir, two) = saved_file(&[
+            ("http://localhost:8080", "pat-a"),
+            ("https://us1.cetra.sh", "pat-b"),
+        ]);
+        let target_two = resolve_target(&args(None, Some(&cloud_pat)), || Ok(two.clone())).unwrap();
+        assert_eq!(target_two.server, "https://eu1.cetra.sh");
+        assert_eq!(target_two.token.expose(), cloud_pat);
+
+        // Explicit --url overrides the token cell.
+        let explicit = resolve_target(
+            &args(Some("https://staging.example/"), Some(&cloud_pat)),
+            no_credentials,
+        )
+        .unwrap();
+        assert_eq!(explicit.server, "https://staging.example");
+        assert_eq!(explicit.token.expose(), cloud_pat);
+
+        // Non-cell tokens without --url still fail without leaking the token value.
+        for non_cell in ["pat-x", plain_pat.as_str()] {
+            let error = resolve_target(&args(None, Some(non_cell)), no_credentials).unwrap_err();
+            let message = error.to_string();
+            assert_eq!(message, "--token needs --url (or CETRA_URL)");
+            assert!(!message.contains(non_cell));
+        }
     }
 
     #[test]

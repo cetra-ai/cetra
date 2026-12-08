@@ -21,7 +21,7 @@ Explicit exporter constructors (`OTLPSpanExporter(endpoint="<CETRA_URL>/v1/trace
 
 ## Option B: Switch from the Opik SDK
 
-Replace `track_openai` and `@opik.track` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` and `CETRA_BASE_URL`.
+Replace `track_openai` and `@opik.track` with `cetra.init(instrument=[...])` and `@cetra.observe` in Python, or `init(...)`, `openai(OpenAI)`, and `observe()` / `withSpan()` in TypeScript. Set `CETRA_API_KEY` (and `CETRA_BASE_URL` when self-hosting).
 
 <Tabs syncKey="lang">
   <TabItem label="Python">

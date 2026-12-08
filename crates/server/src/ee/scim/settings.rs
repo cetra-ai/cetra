@@ -719,4 +719,33 @@ mod tests {
             .expect("the owner is listed");
         assert!(!owner_row.scim_managed);
     }
+
+    #[tokio::test]
+    async fn cloud_cell_scim_token_never_carries_cell() {
+        let app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url = serde_json::from_value(json!("https://eu1.cetra.sh")).unwrap();
+            c.license_key = Some(crate::config::Secret::new(
+                crate::test_support::license_key(&["scim"]),
+            ));
+        })
+        .await;
+        let seeded = app.seed().await;
+        let owner = app
+            .add_member(&seeded, "owner@acme.test", OrgRole::Owner)
+            .await;
+        let response = create_token(&app, &owner.cookie, "Okta").await;
+        assert_eq!(response.status, StatusCode::CREATED);
+        let created: CreatedScimToken = response.json();
+        assert!(
+            created.secret.starts_with("scim-cetra-"),
+            "{}",
+            created.secret
+        );
+        assert!(
+            !created.secret.starts_with("scim-cetra-eu1-"),
+            "{}",
+            created.secret
+        );
+    }
 }

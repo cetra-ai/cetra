@@ -1,6 +1,8 @@
-# Cell-encoded API keys (deferred)
+# Cell-encoded API keys
 
-**Status:** Deferred (to implement later).
+**Status:** Implemented (D199, [`cell-encoded-api-keys-plan.md`](cell-encoded-api-keys-plan.md)).
+
+> **Implementation note:** Compared to the original proposal below, the server derives `<cell>` automatically when `entitlements.control_plane = true` and `public_url` has origin `https://<cell>.cetra.sh` (no `cloud.cell_id` config section), embeds `<cell>` in `pat-cetra-<cell>-…` personal access tokens as well as `sk`/`pk`, adds cell resolution to the Rust `cetra` CLI (`login`, `agents setup`, `query`, `traces`, `projects`) and `@cetra-ai/cli` (`init`, `query`), and omits `CETRA_BASE_URL` in web UI SDK snippets and `node-cli init` `.env` files on Cloud cells.
 
 ## Problem
 

@@ -496,3 +496,25 @@ it("keeps Revoke disabled until the token name is typed", async () => {
   expect(revoke).toBeEnabled();
   expect(deletes).toEqual([]);
 });
+
+it("renders cell-encoded token prefixes", async () => {
+  server.use(
+    http.get("/api/v1/me/tokens", () =>
+      HttpResponse.json({
+        data: [
+          {
+            ...personalTokensFixture.data[0],
+            prefix: "pat-cetra-eu1-EXAMPL",
+          },
+        ],
+        next_cursor: null,
+      }),
+    ),
+  );
+
+  await renderApp("/account");
+
+  const table = await screen.findByRole("grid", { name: "Personal access tokens" });
+  const row = within(table).getByRole("row", { name: /CLI/ });
+  expect(within(row).getByText("pat-cetra-eu1-EXAMPL")).toBeInTheDocument();
+});

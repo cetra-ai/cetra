@@ -156,6 +156,53 @@ describe("feedback", () => {
       Object.defineProperty(globalThis, "fetch", { value: previous, configurable: true });
     }
   });
+
+  it("derives the cloud cell URL from publicKey when baseUrl is omitted", async () => {
+    const { fetch, calls } = recordingFetch();
+    const cellKey = `pk-cetra-eu1-${"A".repeat(24)}`;
+    const result = await feedback({ publicKey: cellKey, traceId: TRACE_ID, value: 5, fetch });
+    expect(result).toEqual({ ok: true });
+    expect(calls[0]?.url).toBe("https://eu1.cetra.sh/api/public/feedback");
+    expect(calls[0]?.headers.Authorization).toBe(`Bearer ${cellKey}`);
+  });
+
+  it("prefers explicit baseUrl over a cell-encoded publicKey", async () => {
+    const { fetch, calls } = recordingFetch();
+    const cellKey = `pk-cetra-eu1-${"A".repeat(24)}`;
+    const result = await feedback({
+      baseUrl: "https://custom.example",
+      publicKey: cellKey,
+      traceId: TRACE_ID,
+      value: 5,
+      fetch,
+    });
+    expect(result).toEqual({ ok: true });
+    expect(calls[0]?.url).toBe("https://custom.example/api/public/feedback");
+  });
+
+  it.each([
+    ["a self-hosted full key", `pk-cetra-${"A".repeat(24)}`],
+    ["a short non-cell key", "pk-cetra-public"],
+    ["an uppercase cell key", `pk-cetra-EU1-${"A".repeat(24)}`],
+  ])("resolves ok:false without a request when baseUrl is omitted for %s", async (_label, key) => {
+    const { fetch, calls } = recordingFetch();
+    expect(await feedback({ publicKey: key, traceId: TRACE_ID, value: 5, fetch })).toEqual({
+      ok: false,
+    });
+    expect(calls).toEqual([]);
+  });
+
+  it.each(["ftp://example.com", "http://host/?q=1"])(
+    "resolves ok:false for an explicit invalid baseUrl %s even with a cell publicKey",
+    async (baseUrl) => {
+      const { fetch, calls } = recordingFetch();
+      const cellKey = `pk-cetra-eu1-${"A".repeat(24)}`;
+      expect(
+        await feedback({ baseUrl, publicKey: cellKey, traceId: TRACE_ID, value: 5, fetch }),
+      ).toEqual({ ok: false });
+      expect(calls).toEqual([]);
+    },
+  );
 });
 
 describe("browser imports", () => {

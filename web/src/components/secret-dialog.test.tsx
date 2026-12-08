@@ -74,9 +74,21 @@ it("shows snippets for a secret key", async () => {
   expect(screen.getByRole("dialog")).toHaveTextContent(`Authorization=Bearer ${SK_SECRET}`);
   await user.click(screen.getByRole("tab", { name: "Python" }));
   expect(screen.getByRole("dialog")).toHaveTextContent(`export CETRA_API_KEY=${SK_SECRET}`);
+  expect(screen.getByRole("dialog")).toHaveTextContent("CETRA_BASE_URL=");
   expect(screen.getByRole("dialog")).toHaveTextContent("cetra.init()");
   expect(screen.getByRole("button", { name: "Copy Python environment" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Copy Python code" })).toBeInTheDocument();
+});
+
+it("omits CETRA_BASE_URL from snippets for a cloud cell secret key", async () => {
+  const cloudSecret = `sk-cetra-eu1-${"A".repeat(32)}`;
+  const { user } = setup();
+  render(<Harness secret={cloudSecret} showSnippets onDone={vi.fn()} />);
+  await user.click(screen.getByRole("tab", { name: "Python" }));
+  const dialog = screen.getByRole("dialog");
+  expect(dialog).toHaveTextContent(`export CETRA_API_KEY=${cloudSecret}`);
+  expect(dialog).toHaveTextContent("# reads CETRA_API_KEY");
+  expect(dialog).not.toHaveTextContent("CETRA_BASE_URL");
 });
 
 it("shows no snippets unless asked for a secret key", () => {

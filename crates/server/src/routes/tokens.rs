@@ -99,8 +99,8 @@ async fn create_token(
     let scopes = token_scopes(&body.scopes)?;
     let now = state.clock.now_ns();
     let expires_at = checked_expiry(body.expires_at.map(|time| time.ns()), now)?;
-    let minted =
-        secret::new_key(KeyKind::Personal).map_err(|error| ApiError::Internal(Box::new(error)))?;
+    let minted = secret::new_key_in_cell(KeyKind::Personal, state.config.cloud_cell())
+        .map_err(|error| ApiError::Internal(Box::new(error)))?;
     let user_id = user.id;
     let hash = minted.hash.clone();
     let prefix = minted.prefix.clone();
@@ -880,5 +880,25 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(actor.as_deref(), Some(user.as_str()));
+    }
+
+    #[tokio::test]
+    async fn cloud_cell_mints_and_authenticates_cell_encoded_pat() {
+        let app = TestApp::with_config(|c| {
+            c.entitlements.control_plane = true;
+            c.public_url = serde_json::from_value(json!("https://eu1.cetra.sh")).unwrap();
+        })
+        .await;
+        let account = account(&app).await;
+        let created = create(&app, &account, json!({"name": "cloud", "scopes": ["read"]})).await;
+        let secret = created["secret"].as_str().unwrap();
+        assert!(secret.starts_with("pat-cetra-eu1-"), "{secret}");
+        assert_eq!(created["token"]["prefix"], secret::display_prefix(secret));
+        let me = app
+            .request(Method::GET, "/api/auth/me")
+            .header(header::AUTHORIZATION.as_str(), &bearer(secret))
+            .send()
+            .await;
+        assert_eq!(me.status, 200);
     }
 }

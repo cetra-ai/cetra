@@ -9,7 +9,7 @@ Helicone logs requests through an inline proxy (`oai.helicone.ai` or `ai-gateway
 
 ## Option A: Drop the proxy and use the cetra SDK
 
-Remove `base_url="https://oai.helicone.ai/v1"` (or `ai-gateway.helicone.ai`) and `Helicone-Auth` headers so requests go straight to your model provider, and set `CETRA_API_KEY` and `CETRA_BASE_URL` (e.g. `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` self-hosted).
+Remove `base_url="https://oai.helicone.ai/v1"` (or `ai-gateway.helicone.ai`) and `Helicone-Auth` headers so requests go straight to your model provider, and set `CETRA_API_KEY` (plus `CETRA_BASE_URL`, e.g. `http://localhost:8080`, when self-hosting).
 
 <Tabs syncKey="lang">
   <TabItem label="Python">

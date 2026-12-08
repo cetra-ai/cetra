@@ -2,6 +2,7 @@ import { type ChildProcess, type SpawnOptions, spawn } from "node:child_process"
 import { afterEach, describe, expect, it } from "vitest";
 import { openBrowser } from "./browser.js";
 import {
+  cloudCellUrl,
   deviceSignIn,
   isPersonalToken,
   isSecretKey,
@@ -139,18 +140,43 @@ describe("the shape checks", () => {
     expect(isUserCode("BCDF-GHJKL")).toBe(false);
   });
 
-  it("accepts a personal token of pat-cetra- and 32 letters or digits", () => {
+  it("accepts a personal token of pat-cetra-, optional cell, and 32 letters or digits", () => {
     expect(isPersonalToken(PAT)).toBe(true);
+    expect(isPersonalToken(`pat-cetra-eu1-${"A".repeat(32)}`)).toBe(true);
+    expect(isPersonalToken(`pat-cetra-${"a".repeat(63)}-${"A".repeat(32)}`)).toBe(true);
     expect(isPersonalToken(`pat-cetra-${"A".repeat(31)}`)).toBe(false);
     expect(isPersonalToken(`pat-cetra-${"A".repeat(33)}`)).toBe(false);
     expect(isPersonalToken(`pat-other-${"A".repeat(32)}`)).toBe(false);
     expect(isPersonalToken(`pat-cetra-${"A".repeat(31)}-`)).toBe(false);
+    expect(isPersonalToken(`pat-cetra-EU1-${"A".repeat(32)}`)).toBe(false);
+    expect(isPersonalToken(`pat-cetra-eu_1-${"A".repeat(32)}`)).toBe(false);
+    expect(isPersonalToken(`pat-cetra--${"A".repeat(32)}`)).toBe(false);
+    expect(isPersonalToken(`pat-cetra-${"a".repeat(64)}-${"A".repeat(32)}`)).toBe(false);
   });
 
-  it("accepts a secret key of sk-cetra- and 32 letters or digits", () => {
+  it("accepts a secret key of sk-cetra-, optional cell, and 32 letters or digits", () => {
     expect(isSecretKey(KEY)).toBe(true);
+    expect(isSecretKey(`sk-cetra-eu1-${"B".repeat(32)}`)).toBe(true);
+    expect(isSecretKey(`sk-cetra-${"b".repeat(63)}-${"B".repeat(32)}`)).toBe(true);
     expect(isSecretKey(`sk-cetra-${"B".repeat(31)}`)).toBe(false);
     expect(isSecretKey(`sk-other-${"B".repeat(32)}`)).toBe(false);
+    expect(isSecretKey(`sk-cetra-EU1-${"B".repeat(32)}`)).toBe(false);
+    expect(isSecretKey(`sk-cetra-eu_1-${"B".repeat(32)}`)).toBe(false);
+    expect(isSecretKey(`sk-cetra--${"B".repeat(32)}`)).toBe(false);
+    expect(isSecretKey(`sk-cetra-${"b".repeat(64)}-${"B".repeat(32)}`)).toBe(false);
+  });
+
+  it("extracts the Cloud cell URL from cell-encoded keys and PATs only", () => {
+    expect(cloudCellUrl(`sk-cetra-eu1-${"B".repeat(32)}`)).toBe("https://eu1.cetra.sh");
+    expect(cloudCellUrl(`pat-cetra-us1-${"A".repeat(32)}`)).toBe("https://us1.cetra.sh");
+    expect(cloudCellUrl(KEY)).toBeUndefined();
+    expect(cloudCellUrl(PAT)).toBeUndefined();
+    expect(cloudCellUrl(`sk-cetra-EU1-${"B".repeat(32)}`)).toBeUndefined();
+    expect(cloudCellUrl(`pat-cetra-eu_1-${"A".repeat(32)}`)).toBeUndefined();
+    expect(cloudCellUrl(`sk-cetra--${"B".repeat(32)}`)).toBeUndefined();
+    expect(cloudCellUrl(`sk-cetra-${"a".repeat(64)}-${"B".repeat(32)}`)).toBeUndefined();
+    expect(cloudCellUrl(`pk-cetra-eu1-${"A".repeat(24)}`)).toBeUndefined();
+    expect(cloudCellUrl("sk-cetra-test")).toBeUndefined();
   });
 });
 

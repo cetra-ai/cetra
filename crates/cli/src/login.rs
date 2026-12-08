@@ -11,6 +11,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::Context;
+use cetra_server::api::keys::is_personal_token;
 use serde::{Deserialize, Serialize};
 
 use crate::credentials::{SavedToken, chosen_server, load, save, server_url};
@@ -295,16 +296,6 @@ fn local_host() -> Option<String> {
         .or_else(|| fs::read_to_string("/etc/hostname").ok())
 }
 
-fn is_personal_token(token: &str) -> bool {
-    let mut prefix = String::from("pat-");
-    prefix.push_str(cetra_core::names::PRODUCT);
-    prefix.push('-');
-    let Some(tail) = token.strip_prefix(&prefix) else {
-        return false;
-    };
-    tail.len() == 32 && tail.bytes().all(|byte| byte.is_ascii_alphanumeric())
-}
-
 /// The body of `POST /api/auth/device/code`, which carries no cookie and no `Origin`.
 #[derive(Serialize)]
 struct CodeRequest<'a> {
@@ -518,6 +509,24 @@ mod tests {
         assert!(is_personal_token(&token));
         assert!(!is_personal_token(&format!(
             "sk-{}-{tail}",
+            cetra_core::names::PRODUCT
+        )));
+    }
+
+    #[test]
+    fn cell_encoded_personal_tokens_are_accepted_and_bad_cells_rejected() {
+        let tail32 = "A".repeat(32);
+        let tail24 = "B".repeat(24);
+        assert!(is_personal_token(&format!(
+            "pat-{}-eu1-{tail32}",
+            cetra_core::names::PRODUCT
+        )));
+        assert!(!is_personal_token(&format!(
+            "pat-{}-EU1-{tail32}",
+            cetra_core::names::PRODUCT
+        )));
+        assert!(!is_personal_token(&format!(
+            "pat-{}-eu1-{tail24}",
             cetra_core::names::PRODUCT
         )));
     }

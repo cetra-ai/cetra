@@ -94,8 +94,7 @@ Capture thumbs up/down, ratings, or comments directly from a frontend using `@ce
 import { feedback } from "@cetra-ai/sdk/browser";
 
 const { ok } = await feedback({
-  baseUrl: "https://eu1.cetra.sh",
-  publicKey: "pk-cetra-<YOUR_PUBLIC_KEY>",
+  publicKey: "pk-cetra-eu1-<YOUR_PUBLIC_KEY>",
   traceId: currentReply.traceId,
   name: "user_feedback",
   value: true,
@@ -103,7 +102,7 @@ const { ok } = await feedback({
 });
 ```
 
-`feedback()` targets `traceId` (plus optional `spanId`), uses `keepalive: true`, never throws, and updates in place if the user changes their vote for the same `(target, name)`.
+On cetra Cloud, `feedback()` infers `https://<cell>.cetra.sh` from a `pk-cetra-<cell>-…` key; pass `baseUrl` when self-hosting (or to override the target URL). `feedback()` targets `traceId` (plus optional `spanId`), uses `keepalive: true`, never throws, and updates in place if the user changes their vote for the same `(target, name)`.
 
 ## Score definitions
 

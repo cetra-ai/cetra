@@ -994,6 +994,23 @@ impl ServerConfig {
                 SignupPolicy::InviteOnly | SignupPolicy::Disabled => EmailRecipients::Any,
             })
     }
+
+    /// Cloud cell label (e.g. `"eu1"`) derived when `entitlements.control_plane` is true
+    /// and `public_url` has origin `https://<cell>.cetra.sh`.
+    pub(crate) fn cloud_cell(&self) -> Option<&str> {
+        self.entitlements
+            .control_plane
+            .then(|| parse_cloud_cell(self.public_url.origin()))
+            .flatten()
+    }
+}
+
+fn parse_cloud_cell(origin: &str) -> Option<&str> {
+    let host = origin.strip_prefix("https://")?;
+    let cell = host
+        .strip_suffix(crate::auth::secret::CLOUD_DOMAIN)?
+        .strip_suffix('.')?;
+    crate::auth::secret::is_valid_cell(cell).then_some(cell)
 }
 
 /// Why [`ServerConfig::load`] rejected the configuration.
@@ -4908,5 +4925,39 @@ link_existing_by_email = true
         assert_eq!(config.ingest.max_request_bytes, ByteSize::kib(1));
         assert_eq!(config.media.min_bytes, ByteSize::b(1));
         assert_eq!(config.media.max_bytes, ByteSize::gib(1));
+    }
+
+    #[test]
+    fn cloud_cell_derives_from_control_plane_and_public_url() {
+        let eu1 = load_from(
+            Some("public_url = \"https://eu1.cetra.sh\"\n[entitlements]\ncontrol_plane = true\n"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(eu1.cloud_cell(), Some("eu1"));
+
+        let off = load_from(
+            Some("public_url = \"https://eu1.cetra.sh\"\n[entitlements]\ncontrol_plane = false\n"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(off.cloud_cell(), None);
+
+        for url in [
+            "http://eu1.cetra.sh",
+            "https://eu1.cetra.sh:8443",
+            "https://a.b.cetra.sh",
+            "https://eu-1.cetra.sh",
+            "https://cetra.sh",
+        ] {
+            let cfg = load_from(
+                Some(&format!(
+                    "public_url = \"{url}\"\n[entitlements]\ncontrol_plane = true\n"
+                )),
+                &[],
+            )
+            .unwrap();
+            assert_eq!(cfg.cloud_cell(), None, "unexpected cell for {url}");
+        }
     }
 }

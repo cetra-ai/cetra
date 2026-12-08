@@ -190,3 +190,64 @@ pub(crate) mod optional_time {
         }
     }
 }
+
+/// Cloud base URL (`https://<cell>.cetra.sh`) encoded in a key or token, if any.
+///
+/// Only full-format Cloud keys (`sk-cetra-<cell>-<32 base62>`, `pk-cetra-<cell>-<24 base62>`,
+/// `pat-cetra-<cell>-<32 base62>` with `[a-z0-9]+` cell) return `Some`.
+#[must_use]
+pub fn cloud_cell_url(key: &str) -> Option<String> {
+    crate::auth::secret::cloud_cell_url(key)
+}
+
+/// Whether `token` matches the format of a personal access token (`pat-cetra-(<cell>-)?<32 base62>`).
+#[must_use]
+pub fn is_personal_token(token: &str) -> bool {
+    crate::auth::secret::parse_key(token) == Some(crate::auth::secret::KeyKind::Personal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{cloud_cell_url, is_personal_token};
+
+    #[test]
+    fn cloud_cell_url_parses_cloud_keys_only() {
+        let tail32 = "A".repeat(32);
+        let tail24 = "B".repeat(24);
+        assert_eq!(
+            cloud_cell_url(&format!("sk-cetra-eu1-{tail32}")).as_deref(),
+            Some("https://eu1.cetra.sh")
+        );
+        assert_eq!(
+            cloud_cell_url(&format!("pk-cetra-eu1-{tail24}")).as_deref(),
+            Some("https://eu1.cetra.sh")
+        );
+        assert_eq!(
+            cloud_cell_url(&format!("pat-cetra-eu1-{tail32}")).as_deref(),
+            Some("https://eu1.cetra.sh")
+        );
+
+        assert_eq!(cloud_cell_url(&format!("sk-cetra-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("pk-cetra-{tail24}")), None);
+        assert_eq!(cloud_cell_url(&format!("pat-cetra-{tail32}")), None);
+        assert_eq!(cloud_cell_url("sk-cetra-test"), None);
+        assert_eq!(cloud_cell_url(&format!("sk-cetra-EU1-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("sk-cetra-eu-1-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("sk-cetra-eu_1-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("sk-cetra-eu1-{tail24}")), None);
+        assert_eq!(cloud_cell_url(&format!("pk-cetra-eu1-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("scim-cetra-{tail32}")), None);
+        assert_eq!(cloud_cell_url(&format!("scim-cetra-eu1-{tail32}")), None);
+    }
+
+    #[test]
+    fn is_personal_token_accepts_plain_and_cloud_pats() {
+        let tail32 = "A".repeat(32);
+        let tail24 = "B".repeat(24);
+        assert!(is_personal_token(&format!("pat-cetra-{tail32}")));
+        assert!(is_personal_token(&format!("pat-cetra-eu1-{tail32}")));
+        assert!(!is_personal_token(&format!("sk-cetra-{tail32}")));
+        assert!(!is_personal_token(&format!("pat-cetra-EU1-{tail32}")));
+        assert!(!is_personal_token(&format!("pat-cetra-eu1-{tail24}")));
+    }
+}

@@ -7,6 +7,15 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 
 ## [Unreleased]
 
+### Added
+
+- Cloud cells (`entitlements.control_plane = true` with `https://<cell>.cetra.sh`) mint cell-encoded API keys and personal access tokens (`sk-cetra-<cell>-…`, `pk-cetra-<cell>-…`, `pat-cetra-<cell>-…`), so the Python, TypeScript, and browser SDKs, the `cetra` CLI, and `npx @cetra-ai/cli` resolve the Cloud cell URL locally without `CETRA_BASE_URL` or `--url` (D199).
+
+### Changed
+
+- Browser feedback (`@cetra-ai/sdk/browser` `feedback()`) no longer requires `baseUrl` when called with a Cloud `pk-cetra-<cell>-…` public key.
+- `npx @cetra-ai/cli init` and the web UI SDK setup snippets omit `CETRA_BASE_URL` on Cloud cells while keeping it for self-hosted instances and raw OpenTelemetry exporters.
+
 ### Fixed
 
 - The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.

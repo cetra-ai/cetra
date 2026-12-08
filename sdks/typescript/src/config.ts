@@ -9,7 +9,7 @@ import type { ReadableSpan } from "@opentelemetry/sdk-trace";
 
 import type { Instrumentation } from "./instrument.js";
 import { warnOnce } from "./log.js";
-import { hasHttpAuthority, runtimeGlobals } from "./web.js";
+import { cloudCellUrl, hasHttpAuthority, runtimeGlobals } from "./web.js";
 
 const ENV_PREFIX = "CETRA_";
 const ENV_API_KEY = `${ENV_PREFIX}API_KEY`;
@@ -108,7 +108,7 @@ export function resolveConfig(options: CetraOptions = {}, env?: Env): Config {
   return finish({
     enabled: true,
     apiKey,
-    baseUrl: resolveBaseUrl(raw.baseUrl, source),
+    baseUrl: resolveBaseUrl(raw.baseUrl, source, apiKey),
     serviceName: readEnv(source, ENV_SERVICE_NAME),
     environment: resolveEnvironment(raw.environment, source),
     release: resolveRelease(raw.release, source),
@@ -223,15 +223,15 @@ function resolveApiKey(value: unknown, source: Env): string | undefined {
   return raw;
 }
 
-function resolveBaseUrl(value: unknown, source: Env): string {
+function resolveBaseUrl(value: unknown, source: Env, apiKey: string): string {
   if (value !== undefined) {
     return checkBaseUrl(value, "baseUrl");
   }
   const raw = readEnv(source, ENV_BASE_URL);
-  if (raw === undefined) {
-    return DEFAULT_BASE_URL;
+  if (raw !== undefined) {
+    return checkBaseUrl(raw, ENV_BASE_URL);
   }
-  return checkBaseUrl(raw, ENV_BASE_URL);
+  return cloudCellUrl(apiKey, "secret") ?? DEFAULT_BASE_URL;
 }
 
 const SAMPLE_RATE_ENV = /^(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)$/;

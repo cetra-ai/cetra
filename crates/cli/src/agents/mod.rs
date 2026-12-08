@@ -107,7 +107,7 @@ pub(crate) enum AgentsCommand {
 #[derive(Debug, clap::Args)]
 pub(crate) struct SetupArgs {
     pub(crate) agent: Agent,
-    /// cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the server saved by `cetra login`.
+    /// cetra server URL, for example `https://eu1.cetra.sh` or `http://localhost:8080`. Defaults to the Cloud cell encoded in `--key` / `CETRA_INGEST_KEY`, or the server saved by `cetra login`.
     #[arg(long, env = "CETRA_URL", value_name = "URL")]
     pub(crate) url: Option<String>,
     /// Project secret key with the `ingest` scope. A value given as a flag is visible to other local users in the process list; prefer CETRA_INGEST_KEY.

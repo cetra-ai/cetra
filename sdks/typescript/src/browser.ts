@@ -7,7 +7,7 @@
  * browser bundle on its own.
  */
 
-import { type FetchLike, getFetch, hasHttpAuthority, utf8Encode } from "./web.js";
+import { cloudCellUrl, type FetchLike, getFetch, hasHttpAuthority, utf8Encode } from "./web.js";
 
 const PUBLIC_KEY_PREFIX = "pk-cetra-";
 const TRACE_ID = /^[0-9a-f]{32}$/;
@@ -17,7 +17,8 @@ const MAX_BODY_BYTES = 4096;
 const FEEDBACK_PATH = "/api/public/feedback";
 
 export interface FeedbackOptions {
-  baseUrl: string;
+  /** Base URL of the cetra server (`http://` or `https://`). Optional for Cloud `pk-cetra-<cell>-…` keys; required for self-hosted keys. */
+  baseUrl?: string;
   publicKey: string;
   traceId: string;
   spanId?: string;
@@ -49,16 +50,25 @@ interface PreparedRequest {
  */
 function prepare(options: FeedbackOptions): PreparedRequest | undefined {
   const { baseUrl, publicKey, traceId, value } = options;
-  if (
-    typeof baseUrl !== "string" ||
-    !hasHttpAuthority(baseUrl) ||
-    baseUrl.includes("?") ||
-    baseUrl.includes("#")
-  ) {
-    return undefined;
-  }
   if (typeof publicKey !== "string" || !publicKey.startsWith(PUBLIC_KEY_PREFIX)) {
     return undefined;
+  }
+  let targetUrl: string | undefined;
+  if (baseUrl !== undefined) {
+    if (
+      typeof baseUrl !== "string" ||
+      !hasHttpAuthority(baseUrl) ||
+      baseUrl.includes("?") ||
+      baseUrl.includes("#")
+    ) {
+      return undefined;
+    }
+    targetUrl = baseUrl;
+  } else {
+    targetUrl = cloudCellUrl(publicKey, "public");
+    if (targetUrl === undefined) {
+      return undefined;
+    }
   }
   if (typeof traceId !== "string" || !TRACE_ID.test(traceId)) {
     return undefined;
@@ -94,11 +104,12 @@ function prepare(options: FeedbackOptions): PreparedRequest | undefined {
   if (bytes > MAX_BODY_BYTES) {
     return undefined;
   }
-  return { url: `${baseUrl.replace(/\/+$/, "")}${FEEDBACK_PATH}`, body: json };
+  return { url: `${targetUrl.replace(/\/+$/, "")}${FEEDBACK_PATH}`, body: json };
 }
 
 /**
- * Post one end-user feedback score to `{baseUrl}/api/public/feedback`.
+ * Post one end-user feedback score to `{baseUrl}/api/public/feedback`
+ * (resolved from `publicKey` when `baseUrl` is omitted on Cloud).
  * Resolves `{ ok: boolean }`: false for invalid input, a missing `fetch`,
  * a rejected request or a non-2xx response. Never throws, never retries.
  */

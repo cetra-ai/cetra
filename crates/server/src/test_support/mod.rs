@@ -518,9 +518,10 @@ impl TestApp {
     /// Writes the [`Seeded`] rows directly, without HTTP.
     pub(crate) async fn seed(&self) -> Seeded {
         let now = self.state.clock.now_ns();
-        let ingest = secret::new_key(KeyKind::Secret).unwrap();
-        let read = secret::new_key(KeyKind::Secret).unwrap();
-        let public = secret::new_key(KeyKind::Public).unwrap();
+        let cell = self.state.config.cloud_cell();
+        let ingest = secret::new_key_in_cell(KeyKind::Secret, cell).unwrap();
+        let read = secret::new_key_in_cell(KeyKind::Secret, cell).unwrap();
+        let public = secret::new_key_in_cell(KeyKind::Public, cell).unwrap();
         let ingest_key = ingest.plaintext.clone();
         let read_key = read.plaintext.clone();
         let public_key = public.plaintext.clone();
@@ -580,7 +581,8 @@ impl TestApp {
         retention_days: Option<u32>,
     ) -> (ProjectRow, String) {
         let now = self.state.clock.now_ns();
-        let ingest = secret::new_key(KeyKind::Secret).unwrap();
+        let ingest =
+            secret::new_key_in_cell(KeyKind::Secret, self.state.config.cloud_cell()).unwrap();
         let plaintext = ingest.plaintext.clone();
         let org_id = seeded.org_id;
         let slug = slug.to_owned();
@@ -648,7 +650,8 @@ impl TestApp {
     /// A personal access token for `user_id`, returned as its plaintext: scope `read`, plus
     /// `write` when `write` is true.
     pub(crate) async fn personal_token(&self, user_id: Uuid, write: bool) -> String {
-        let minted = secret::new_key(KeyKind::Personal).unwrap();
+        let minted =
+            secret::new_key_in_cell(KeyKind::Personal, self.state.config.cloud_cell()).unwrap();
         let plaintext = minted.plaintext.clone();
         let now = self.state.clock.now_ns();
         let scopes = if write {
@@ -960,7 +963,7 @@ impl TestApp {
 
     /// A `sk-cetra-…` key with `["read", "write"]` on `seeded.project`, as its plaintext.
     pub(crate) async fn write_key(&self, seeded: &Seeded) -> String {
-        let key = secret::new_key(KeyKind::Secret).unwrap();
+        let key = secret::new_key_in_cell(KeyKind::Secret, self.state.config.cloud_cell()).unwrap();
         let plaintext = key.plaintext.clone();
         let now = self.state.clock.now_ns();
         let project = seeded.project.id;

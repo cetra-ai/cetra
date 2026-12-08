@@ -53,12 +53,12 @@ Without an API key (neither `apiKey` nor `CETRA_API_KEY`), `init()` logs one war
 
 ## Configuration
 
-Precedence is explicit option → environment variable → default. Env values are trimmed and empty strings count as unset.
+Precedence is explicit option → environment variable → default (`baseUrl` resolves `https://<cell>.cetra.sh` when `apiKey` is a Cloud `sk-cetra-<cell>-…` key, else `http://localhost:8080`). Env values are trimmed and empty strings count as unset.
 
 | Option | Env | Default |
 |---|---|---|
 | `apiKey` | `CETRA_API_KEY` | unset (logs one warning, SDK disabled) |
-| `baseUrl` | `CETRA_BASE_URL` | `http://localhost:8080` |
+| `baseUrl` | `CETRA_BASE_URL` | `https://<cell>.cetra.sh` from Cloud `apiKey`, else `http://localhost:8080` |
 | `environment` | `CETRA_ENVIRONMENT` | unset |
 | `release` | `CETRA_RELEASE` | unset (falls back to `GIT_COMMIT`, then `SOURCE_VERSION`) |
 | `captureContent` | `CETRA_CAPTURE_CONTENT` | `true` |

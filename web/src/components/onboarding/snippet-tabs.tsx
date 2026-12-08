@@ -4,6 +4,7 @@ import {
   otelSnippet,
   PLACEHOLDER_KEY,
   pythonSnippet,
+  sdkInfersBaseUrl,
   typescriptSnippet,
   vercelSnippet,
 } from "@/components/onboarding/snippets";
@@ -44,6 +45,7 @@ export function SnippetTabs({
   apiKey?: string;
   onCopied?: () => void;
 }) {
+  const cloud = sdkInfersBaseUrl(origin, apiKey);
   return (
     <Tabs defaultValue="otel">
       <TabsList className="max-w-full">
@@ -61,7 +63,7 @@ export function SnippetTabs({
             onCopied={onCopied}
           />
           {tab.code ? (
-            <SnippetBlock value={tab.code()} label={`${tab.label} code`} onCopied={onCopied} />
+            <SnippetBlock value={tab.code(cloud)} label={`${tab.label} code`} onCopied={onCopied} />
           ) : null}
         </TabsContent>
       ))}
