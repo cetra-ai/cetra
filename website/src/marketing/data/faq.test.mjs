@@ -51,8 +51,8 @@ test("coding-agent FAQ lists all 10 supported agents", () => {
   });
 });
 
-test("PRICING_FAQ returns 5 valid items", () => {
-  assert.equal(PRICING_FAQ.length, 5);
+test("PRICING_FAQ returns 6 valid items", () => {
+  assert.equal(PRICING_FAQ.length, 6);
 
   for (const [i, item] of PRICING_FAQ.entries()) {
     assert.ok(item.question.trim().length > 0, `pricing[${i}] question`);

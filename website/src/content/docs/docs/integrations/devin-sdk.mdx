@@ -26,7 +26,7 @@ const provider = new BasicTracerProvider({
   spanProcessors: [
     new BatchSpanProcessor(
       new OTLPTraceExporter({
-        url: `${process.env.CETRA_BASE_URL ?? "http://localhost:8080"}/v1/traces`,
+        url: "<CETRA_URL>/v1/traces",
         headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
       }),
     ),
@@ -38,7 +38,7 @@ const devin = createDevin({
 });
 ```
 
-Set `CETRA_API_KEY` to a project key with `ingest` scope (and `CETRA_BASE_URL` to your cetra Cloud region such as `https://eu1.cetra.sh`, or `http://localhost:8080` when self-hosting).
+Replace `<CETRA_URL>` with your cetra URL (for example `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting), and set `CETRA_API_KEY` to a project key with `ingest` scope.
 
 ## What you get
 

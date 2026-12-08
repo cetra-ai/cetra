@@ -64,7 +64,8 @@
         "5 years of data",
         "Unlimited alerts, online rules, issue sources and queues",
         "Retention management",
-        "Teams add-on"
+        "Priority support",
+        "Eligible for Teams add-on"
       ],
       "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?plan=pro&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
     }
@@ -82,8 +83,10 @@
         "project_roles"
       ],
       "points": [
+        "OIDC single sign-on (Okta, Google, Entra)",
+        "Domain SSO enforcement",
         "Project roles",
-        "Single sign-on"
+        "Shared Slack or Teams channel"
       ],
       "checkout_url": "https://app.example.com/orgs/01900000-0000-7000-8000-000000000010/checkout?add_on=teams&return=https%3A%2F%2Fapp.example.com%2Facme%2Fsettings%2Fplan"
     }
@@ -105,15 +108,15 @@
     "rows": [
       {
         "range": "Up to 10M",
-        "price": "$0.04 per 1,000"
+        "price": "$4 per 100k"
       },
       {
         "range": "10M to 50M",
-        "price": "$0.03 per 1,000"
+        "price": "$3 per 100k"
       },
       {
         "range": "Above 50M",
-        "price": "$0.02 per 1,000"
+        "price": "$2 per 100k"
       }
     ],
     "min_dollars": 50,

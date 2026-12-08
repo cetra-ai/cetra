@@ -123,7 +123,7 @@ Defaults to `--limit 100`; use `cetra query` or the HTTP API for parameters and 
 Send `POST /api/v1/projects/current/sql` (or pass a project UUID or URL-encoded `org/project` slug) with `Accept` set to `application/json`, `text/csv`, `application/x-ndjson`, or `application/vnd.apache.parquet`:
 
 ```bash
-curl -sS -X POST "$CETRA_BASE_URL/api/v1/projects/current/sql" \
+curl -sS -X POST "<CETRA_URL>/api/v1/projects/current/sql" \
   -H "Authorization: Bearer $CETRA_API_KEY" \
   -H "Content-Type: application/json" \
   -H "Accept: text/csv" \
@@ -134,7 +134,7 @@ curl -sS -X POST "$CETRA_BASE_URL/api/v1/projects/current/sql" \
   }'
 ```
 
-Send `from` and `to` together, or omit both to query all history within your retention window.
+Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted). Send `from` and `to` together, or omit both to query all history within your retention window.
 
   </TabItem>
 </Tabs>

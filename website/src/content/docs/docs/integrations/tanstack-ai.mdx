@@ -13,7 +13,7 @@ npm install @tanstack/ai @tanstack/ai-openai @arizeai/openinference-tanstack-ai 
 
 ## Set up
 
-The middleware emits through the tracer you give it. Register a tracer provider with an OTLP exporter pointed at cetra, and pass the middleware to `chat`. Set `CETRA_API_KEY` to your `sk-cetra-…` key; the OpenAI adapter reads `OPENAI_API_KEY`.
+The middleware emits through the tracer you give it. Register a tracer provider with an OTLP exporter pointed at cetra, and pass the middleware to `chat`. Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted), and set `CETRA_API_KEY` to your `sk-cetra-…` key; the OpenAI adapter reads `OPENAI_API_KEY`.
 
 {/* untested: calls OpenAI through TanStack AI and needs CETRA_API_KEY and OPENAI_API_KEY */}
 ```ts
@@ -30,7 +30,7 @@ const provider = new NodeTracerProvider({
   spanProcessors: [
     new BatchSpanProcessor(
       new OTLPTraceExporter({
-        url: "http://<HOST>:8080/v1/traces",
+        url: "<CETRA_URL>/v1/traces",
         headers: { Authorization: `Bearer ${process.env.CETRA_API_KEY}` },
       }),
     ),

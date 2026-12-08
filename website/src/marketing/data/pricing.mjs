@@ -28,8 +28,18 @@ export const DEFAULT_SCORES = 50_000;
 /** The largest unit count the calculator takes. At or above it the estimate is "Talk to us". */
 export const MAX_UNITS = 1_000_000_000_000;
 
-/** USD per 100,000 units over the included amount (D177: "$4 per 100k, lower with volume"). */
+/** USD per 100,000 units in the first overage tier (D177: "$4 per 100k, lower with volume"). */
 export const OVERAGE_PER_100K = 4;
+
+/**
+ * Progressive volume tiers for usage above a plan's included units.
+ * Matches cetra-control's catalog.toml (`upTo` is the upper bound of extra units in the tier).
+ */
+export const VOLUME_TIERS = [
+  { upTo: 10_000_000, per100k: OVERAGE_PER_100K },
+  { upTo: 50_000_000, per100k: 3 },
+  { upTo: null, per100k: 2 },
+];
 
 /** @type {Plan[]} */
 export const PLANS = [
@@ -46,7 +56,7 @@ export const PLANS = [
     support: null,
     cta: "Start free",
     signupQuery: "",
-    blurb: "For trying cetra on a side project.",
+    blurb: "Full product for a side project or evaluation. No credit card required.",
   },
   {
     id: "starter",
@@ -61,7 +71,7 @@ export const PLANS = [
     support: null,
     cta: "Get Starter",
     signupQuery: "?plan=starter",
-    blurb: "For a team shipping its first LLM features.",
+    blurb: "For teams shipping to production without paying per seat.",
   },
   {
     id: "pro",
@@ -76,7 +86,7 @@ export const PLANS = [
     support: "Priority support",
     cta: "Get Pro",
     signupQuery: "?plan=pro",
-    blurb: "For production apps: long history and retention controls.",
+    blurb: "For production apps needing 5-year history, unlimited rules and priority support.",
   },
 ];
 
@@ -129,7 +139,7 @@ export const SELF_HOSTED = {
 };
 
 /**
- * Monthly list price of a paid plan for a number of units (no volume discount, no tax).
+ * Monthly price of a paid plan for a number of units, using progressive volume tiers (no tax).
  * @param {{ priceMonthly: number, includedUnits: number, overage: boolean }} plan
  * @param {number} units
  * @returns {number | null} null when the plan has no overage and the units exceed it
@@ -137,7 +147,16 @@ export const SELF_HOSTED = {
 export function monthlyPrice(plan, units) {
   const extra = Math.max(0, units - plan.includedUnits);
   if (extra > 0 && !plan.overage) return null;
-  return plan.priceMonthly + (extra / 100_000) * OVERAGE_PER_100K;
+  let overageCost = 0;
+  let covered = 0;
+  for (const tier of VOLUME_TIERS) {
+    if (extra <= covered) break;
+    const upper = tier.upTo === null ? extra : Math.min(extra, tier.upTo);
+    const unitsInTier = Math.max(0, upper - covered);
+    overageCost += (unitsInTier / 100_000) * tier.per100k;
+    covered = upper;
+  }
+  return plan.priceMonthly + overageCost;
 }
 
 /**

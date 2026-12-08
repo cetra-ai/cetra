@@ -9,7 +9,13 @@ import type { Schema } from "@/api/types";
 import { BucketBar, roundsTop } from "@/components/charts/plot-helpers";
 import { FEATURE_NAMES, type Feature, featureOffer } from "@/components/plan/feature-label";
 import { monthDays } from "@/components/plan/month-days";
-import { AddOnCards, Comparison, CreditsCard, PlanCards } from "@/components/plan/plan-cards";
+import {
+  AddOnCards,
+  Comparison,
+  CreditsCard,
+  EnterpriseCallout,
+  PlanCards,
+} from "@/components/plan/plan-cards";
 import { upgradeLabel } from "@/components/plan/plan-kind";
 import { usageMessage } from "@/components/plan/usage-banner";
 import { day, numbers, UsageMeter } from "@/components/plan/usage-meter";
@@ -281,6 +287,7 @@ function PlanDetails({
             <AddOnCards offers={selling} entitlements={entitlements} />
             <CreditsCard offers={selling} entitlements={entitlements} />
           </div>
+          <EnterpriseCallout />
           <Comparison offers={selling} entitlements={entitlements} allows={allows} />
         </>
       )}
