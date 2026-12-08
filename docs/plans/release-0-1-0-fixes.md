@@ -658,7 +658,9 @@ P1 merged ──> P7 hygiene ┘
            let service = app
                .clone()
                .map_request(move |mut request: Request<Incoming>| {
-                   request.extensions_mut().insert(ConnectInfo::<SocketAddr>(peer));
+                   request
+                       .extensions_mut()
+                       .insert(ConnectInfo::<SocketAddr>(peer));
                    request.map(axum::body::Body::new)
                });
            let connection = hyper::server::conn::http1::Builder::new()
@@ -716,7 +718,7 @@ P1 merged ──> P7 hygiene ┘
    - `read_capped` gets a fourth parameter `deadline: Duration` and its doc gains `The whole body must arrive within \`deadline\`; otherwise \`Timeout\`.` Wrap the `Limited::new(body, max).collect()` future in `tokio::time::timeout(deadline, …)`; `Err(_elapsed)` returns `Err(BodyError::Timeout)`, and the inner result is mapped as today.
    - Update the existing `read_capped` tests to pass `OTLP_BODY_TIMEOUT`.
 
-6. Callers: `crates/server/src/routes/otlp.rs` lines with `read_capped(body, headers, state.ingest.max_request_bytes())` (three: `drop_logs`, `export_metrics`, `export_body`) pass `crate::ingest::body::OTLP_BODY_TIMEOUT` as the fourth argument. `grep -rn 'read_capped(' crates/` must show no other caller.
+6. Callers: the three `read_capped(…, state.ingest.max_request_bytes())` calls in `crates/server/src/routes/otlp.rs` (about lines 94 in `drop_logs`, 131 in `export_metrics`, which passes `&headers`, and 234 in `export_body`) pass `crate::ingest::body::OTLP_BODY_TIMEOUT` as the fourth argument. `grep -rn 'read_capped(' crates/` must show no other caller.
 
 7. `crates/server/src/ingest/mod.rs`, `impl From<IngestError> for ApiError`: add `IngestError::Body(BodyError::Timeout) => bad_request("the request body did not arrive in time"),` next to the `BodyError::Read` arm.
 
@@ -793,9 +795,9 @@ The budget is released because the reservation is a guard owned by the handler: 
    - Update the module and function doc comments: the views are charged to the query pool (D-RL-2); the substring test stays (D-J-15). Say that the charge counts the text columns and the row structs while reading (names are not counted), then the batches, so the peak can briefly be about twice the charge.
 
 **Tests:**
-- `crates/storage/src/views/mod.rs` (no test calls `register_sqlite_view` today; use the module's `context()` test helper and a test-built schema matching one `Utf8` column):
+- `crates/storage/src/views/mod.rs` (no test calls `register_sqlite_view` today; use the module's `context()` test helper, and build the one-`Utf8`-column schema and batch the way `crates/server/src/datasets/sql_views.rs` builds its batches, about lines 426–441):
   - `register_sqlite_view_charges_the_query_pool`: `let ctx = context(); let pool = Arc::clone(ctx.engine().pool());` build one `Batch` of a `Utf8` column with about 64 KiB of text and record `n = batch.memory_bytes()`; `ctx.register_sqlite_view(SqliteView::DatasetItems, schema, vec![batch], ctx.view_reservation())` is `Ok`; `assert!(pool.reserved() >= n)`; `drop(ctx); assert_eq!(pool.reserved(), 0)`.
-  - `register_sqlite_view_over_the_pool_cap_is_too_large`: `let ctx = context(); let pool = Arc::clone(ctx.engine().pool()); let mut hog = pool.register("hog", false); hog.try_grow(pool.cap() - 1024).unwrap();` registering the 64 KiB batch gives `Err(RunError::TooLarge)`; `drop(hog)`; registering the same view again succeeds (nothing was registered the first time).
+  - `register_sqlite_view_over_the_pool_cap_is_too_large`: `let ctx = context(); let pool = Arc::clone(ctx.engine().pool()); let mut hog = pool.register("hog", false); hog.try_grow(pool.cap() - 1024).unwrap();` registering the 64 KiB batch (pass `batch.clone()` and a fresh `ctx.view_reservation()`) gives an error that `matches!(_, RunError::TooLarge)` (`RunError` has no `PartialEq`); `drop(hog)`; registering the same view again with the batch and another fresh `view_reservation()` succeeds (nothing was registered the first time).
 - `crates/server/src/meta/datasets.rs`: `view_rows_stops_when_the_pool_refuses`: with a reservation from a 1 KiB standalone pool and items whose text is larger, the answer is `ViewItems::NoMemory`.
 - `crates/server/src/meta/experiments.rs`: the same for `ViewRows::NoMemory`.
 - `crates/server/src/datasets/sql_views.rs` tests: `a_view_larger_than_the_query_memory_is_query_too_large`: a `TestApp` configured like `routes/sql.rs` around line 1205 (`storage.query.max_memory`, `initial_memory` and `max_memory_total` all 1 MiB), a dataset with at least two items of about 600 KiB of text each (an item is at most 1 MiB, `datasets::MAX_ITEM_BYTES`), created with the module's existing test helpers (`faq` or its neighbours), and `POST .../sql` with `SELECT count(*) FROM dataset_items` answers 422 with code `query_too_large`.
