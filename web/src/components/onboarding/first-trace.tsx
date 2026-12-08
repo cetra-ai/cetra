@@ -1,13 +1,12 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
-import { CircleCheck, Loader2 } from "lucide-react";
 import { useEffect } from "react";
 import { api } from "@/api/client";
 import { projectRef } from "@/api/project-ref";
 import { AuthLayout } from "@/components/auth/auth-layout";
 import { FirstScreen } from "@/components/onboarding/first-screen";
 import { onboardingPollMs } from "@/components/onboarding/poll";
-import { WAITING_LINE } from "@/components/onboarding/snippets";
+import { WaitingLine } from "@/components/onboarding/waiting-line";
 import { Button } from "@/components/ui/button";
 import { demoOrgEnabled } from "@/lib/demo-org";
 import { claimWaitingProject, setWaitingProject } from "@/lib/waiting-project";
@@ -77,17 +76,7 @@ export function FirstTraceScreen({
         demo={demoOrgEnabled()}
         secret={secret}
       />
-      {received ? (
-        <p role="status" className="flex items-center gap-2 text-body">
-          <CircleCheck aria-hidden="true" className="size-4" />
-          First trace received
-        </p>
-      ) : (
-        <p role="status" className="flex items-center gap-2 text-body text-muted-foreground">
-          <Loader2 aria-hidden="true" className="size-4 animate-spin" />
-          {WAITING_LINE}
-        </p>
-      )}
+      <WaitingLine received={received} />
       <Button asChild className="w-fit">
         <Link to="/$org/$project/traces" params={{ org, project }}>
           Go to project

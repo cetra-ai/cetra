@@ -700,7 +700,7 @@ it("shows the first screen when the project has no traces", async () => {
   await renderApp("/acme/support-bot/traces");
   expect(await screen.findByRole("heading", { name: "Connect your app" })).toBeInTheDocument();
   expect(screen.getByRole("heading", { name: "Send your first trace" })).toBeInTheDocument();
-  expect(screen.getByText("Waiting for the first trace…")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("Waiting for the first trace…");
   expect(
     screen.getByText(
       `npx @cetra-ai/cli@latest init --url ${window.location.origin} --project acme/support-bot`,
