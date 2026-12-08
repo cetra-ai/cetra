@@ -126,6 +126,8 @@ export function AddOnCards({
     return null;
   }
   const current = currentPlanId(entitlements.plan);
+  const currentOffer = offers.plans.find((plan) => plan.id === current);
+  const isFree = currentOffer?.paid === false;
   return (
     <SettingsCard title="Add-ons" className="flex h-full flex-col">
       <div className="flex flex-1 flex-col gap-4">
@@ -136,20 +138,53 @@ export function AddOnCards({
             .filter((plan) => addOn.plans.includes(plan.id))
             .map((plan) => plan.name);
           const [firstPlan] = addOn.plans;
-          const firstName = offers.plans.find((plan) => plan.id === firstPlan)?.name;
+          const firstOffer = offers.plans.find((plan) => plan.id === firstPlan);
+          const firstName = firstOffer?.name ?? firstPlan;
+
+          let availabilityNote: string | null = null;
+          if (included) {
+            availabilityNote =
+              currentOffer !== undefined
+                ? `Active on your ${currentOffer.name} plan.`
+                : "Active on your plan.";
+          } else if (onPlan && planNames.length > 0) {
+            availabilityNote = `Available on ${planNames.join(", ")}.`;
+          } else if (planNames.length > 0) {
+            availabilityNote = `Requires ${planNames.join(" or ")}.`;
+          }
 
           let action: ReactNode = null;
-          if (addOn.checkout_url !== undefined && onPlan && !included) {
+          if (included) {
             action = (
               <Button asChild variant="outline">
+                <a href={offers.billing_url}>Manage in billing</a>
+              </Button>
+            );
+          } else if (onPlan && addOn.checkout_url !== undefined) {
+            action = (
+              <Button asChild variant="default">
                 <a href={addOn.checkout_url}>Add {addOn.name}</a>
               </Button>
             );
-          } else if (!onPlan && firstPlan !== undefined) {
+          } else if (!onPlan && isFree && addOn.checkout_url !== undefined && firstName) {
             action = (
-              <a className="text-body underline underline-offset-4" href={`#plan-${firstPlan}`}>
-                See {firstName ?? firstPlan}
-              </a>
+              <Button asChild variant="outline">
+                <a href={addOn.checkout_url}>
+                  Get {firstName} + {addOn.name}
+                </a>
+              </Button>
+            );
+          } else if (!onPlan && firstOffer?.checkout_url !== undefined && firstName) {
+            action = (
+              <Button asChild variant="outline">
+                <a href={firstOffer.checkout_url}>
+                  Upgrade to {firstName} to add {addOn.name}
+                </a>
+              </Button>
+            );
+          } else if (firstPlan !== undefined || onPlan) {
+            action = (
+              <p className="text-body text-muted-foreground">Ask an owner to add {addOn.name}.</p>
             );
           }
 
@@ -158,7 +193,7 @@ export function AddOnCards({
               key={addOn.id}
               addOn={addOn}
               included={included}
-              planNames={planNames}
+              availabilityNote={availabilityNote}
               action={action}
             />
           );
@@ -171,12 +206,12 @@ export function AddOnCards({
 function AddOnCard({
   addOn,
   included,
-  planNames,
+  availabilityNote,
   action,
 }: {
   addOn: Offers["add_ons"][number];
   included: boolean;
-  planNames: string[];
+  availabilityNote: string | null;
   action: ReactNode;
 }) {
   const titleId = useId();
@@ -206,11 +241,11 @@ function AddOnCard({
           </li>
         ))}
       </ul>
-      {planNames.length > 0 ? (
-        <p className="text-body text-muted-foreground">Available on {planNames.join(", ")}.</p>
+      {availabilityNote !== null ? (
+        <p className="text-body text-muted-foreground">{availabilityNote}</p>
       ) : null}
       {action === null ? null : (
-        <div className="mt-auto flex flex-wrap items-center gap-3">{action}</div>
+        <div className="mt-auto flex flex-wrap items-center gap-3 pt-2">{action}</div>
       )}
     </article>
   );
