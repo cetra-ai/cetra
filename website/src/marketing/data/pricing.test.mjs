@@ -95,8 +95,10 @@ test("monthly price", () => {
   assert.equal(monthlyPrice(starter, 200_000), 30);
   assert.equal(monthlyPrice(starter, 300_000), 34);
   assert.equal(monthlyPrice(starter, 1_200_000), 70);
+  assert.equal(monthlyPrice(starter, 25_000_000), 874);
   assert.equal(monthlyPrice(pro, 400_000), 150);
   assert.equal(monthlyPrice(pro, 1_200_000), 182);
+  assert.equal(monthlyPrice(pro, 60_000_000), 1942);
   assert.equal(monthlyPrice(free, 100_000), 0);
   assert.equal(monthlyPrice(free, 100_001), null);
 });

@@ -1,4 +1,4 @@
-import { Check, ChevronDown } from "lucide-react";
+import { Check, ChevronDown, ExternalLink } from "lucide-react";
 import { type ReactNode, useId } from "react";
 import type { Schema } from "@/api/types";
 import { SettingsCard } from "@/components/settings/settings-card";
@@ -41,22 +41,33 @@ export function PlanCards({
   );
 }
 
+const PLAN_BLURBS: Record<string, string> = {
+  free: "For side projects and evaluating cetra.",
+  starter: "For teams shipping to production. Zero per-seat tax.",
+  pro: "For production apps needing 5-year history and priority support.",
+};
+
+const ADDON_BLURBS: Record<string, string> = {
+  teams: "Enterprise access controls and direct engineering support on Pro.",
+};
+
 function PlanCard({ card, offers, current }: { card: PlanOffer; offers: Offers; current: string }) {
   const titleId = useId();
   const isCurrent = card.id === current;
   const upgrade = !isCurrent && isUpgrade(offers, card, current);
   const recommended = upgrade && offers.recommended_plan === card.id;
+  const blurb = PLAN_BLURBS[card.id];
 
   let action: ReactNode = null;
   if (!isCurrent && card.checkout_url !== undefined && upgrade) {
     action = (
-      <Button asChild variant={recommended ? "default" : "outline"}>
+      <Button asChild variant={recommended ? "default" : "outline"} className="w-full">
         <a href={card.checkout_url}>Upgrade to {card.name}</a>
       </Button>
     );
   } else if (!isCurrent && card.checkout_url !== undefined) {
     action = (
-      <Button asChild variant="outline">
+      <Button asChild variant="outline" className="w-full">
         <a href={card.checkout_url}>Switch to {card.name}</a>
       </Button>
     );
@@ -68,10 +79,14 @@ function PlanCard({ card, offers, current }: { card: PlanOffer; offers: Offers; 
     <article
       id={`plan-${card.id}`}
       aria-labelledby={titleId}
-      className="flex flex-col gap-4 rounded-lg border bg-card p-5 text-card-foreground"
+      className={
+        recommended
+          ? "flex flex-col gap-4 rounded-lg border border-primary/50 bg-card bg-[radial-gradient(90%_45%_at_50%_0%,rgb(45_212_191_/_0.09),transparent_75%)] p-5 text-card-foreground shadow-[inset_0_1px_0_rgb(45_212_191_/_0.18)]"
+          : "flex flex-col gap-4 rounded-lg border bg-card p-5 text-card-foreground"
+      }
     >
       <div className="flex flex-col gap-2">
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 id={titleId} className="text-ui font-medium">
             {card.name}
           </h3>
@@ -82,17 +97,18 @@ function PlanCard({ card, offers, current }: { card: PlanOffer; offers: Offers; 
           <span className="text-title font-medium">{formatPrice(card.price_cents)}</span>{" "}
           <span className="text-muted-foreground">/month</span>
         </p>
+        {blurb !== undefined ? <p className="text-body text-muted-foreground">{blurb}</p> : null}
       </div>
       <ul className="flex flex-col gap-2">
         {card.points.map((point) => (
           <li key={point} className="flex items-start gap-2 text-body">
-            <Check className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Check className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
             <span>{point}</span>
           </li>
         ))}
       </ul>
       {action === null ? null : (
-        <div className="mt-auto flex flex-wrap items-center gap-3">{action}</div>
+        <div className="mt-auto flex flex-wrap items-center gap-3 pt-2">{action}</div>
       )}
     </article>
   );
@@ -110,9 +126,11 @@ export function AddOnCards({
     return null;
   }
   const current = currentPlanId(entitlements.plan);
+  const currentOffer = offers.plans.find((plan) => plan.id === current);
+  const isFree = currentOffer?.paid === false;
   return (
     <SettingsCard title="Add-ons" className="flex h-full flex-col">
-      <div className="flex flex-col gap-4">
+      <div className="flex flex-1 flex-col gap-4">
         {offers.add_ons.map((addOn) => {
           const included = entitlements.plan.add_ons.includes(addOn.id);
           const onPlan = addOn.plans.includes(current);
@@ -120,20 +138,53 @@ export function AddOnCards({
             .filter((plan) => addOn.plans.includes(plan.id))
             .map((plan) => plan.name);
           const [firstPlan] = addOn.plans;
-          const firstName = offers.plans.find((plan) => plan.id === firstPlan)?.name;
+          const firstOffer = offers.plans.find((plan) => plan.id === firstPlan);
+          const firstName = firstOffer?.name ?? firstPlan;
+
+          let availabilityNote: string | null = null;
+          if (included) {
+            availabilityNote =
+              currentOffer !== undefined
+                ? `Active on your ${currentOffer.name} plan.`
+                : "Active on your plan.";
+          } else if (onPlan && planNames.length > 0) {
+            availabilityNote = `Available on ${planNames.join(", ")}.`;
+          } else if (planNames.length > 0) {
+            availabilityNote = `Requires ${planNames.join(" or ")}.`;
+          }
 
           let action: ReactNode = null;
-          if (addOn.checkout_url !== undefined && onPlan && !included) {
+          if (included) {
             action = (
               <Button asChild variant="outline">
+                <a href={offers.billing_url}>Manage in billing</a>
+              </Button>
+            );
+          } else if (onPlan && addOn.checkout_url !== undefined) {
+            action = (
+              <Button asChild variant="default">
                 <a href={addOn.checkout_url}>Add {addOn.name}</a>
               </Button>
             );
-          } else if (!onPlan && firstPlan !== undefined) {
+          } else if (!onPlan && isFree && addOn.checkout_url !== undefined && firstName) {
             action = (
-              <a className="text-body underline underline-offset-4" href={`#plan-${firstPlan}`}>
-                See {firstName ?? firstPlan}
-              </a>
+              <Button asChild variant="outline">
+                <a href={addOn.checkout_url}>
+                  Get {firstName} + {addOn.name}
+                </a>
+              </Button>
+            );
+          } else if (!onPlan && firstOffer?.checkout_url !== undefined && firstName) {
+            action = (
+              <Button asChild variant="outline">
+                <a href={firstOffer.checkout_url}>
+                  Upgrade to {firstName} to add {addOn.name}
+                </a>
+              </Button>
+            );
+          } else if (firstPlan !== undefined || onPlan) {
+            action = (
+              <p className="text-body text-muted-foreground">Ask an owner to add {addOn.name}.</p>
             );
           }
 
@@ -142,7 +193,7 @@ export function AddOnCards({
               key={addOn.id}
               addOn={addOn}
               included={included}
-              planNames={planNames}
+              availabilityNote={availabilityNote}
               action={action}
             />
           );
@@ -155,17 +206,22 @@ export function AddOnCards({
 function AddOnCard({
   addOn,
   included,
-  planNames,
+  availabilityNote,
   action,
 }: {
   addOn: Offers["add_ons"][number];
   included: boolean;
-  planNames: string[];
+  availabilityNote: string | null;
   action: ReactNode;
 }) {
   const titleId = useId();
+  const blurb = ADDON_BLURBS[addOn.id];
   return (
-    <article id={`add-on-${addOn.id}`} aria-labelledby={titleId} className="flex flex-col gap-3">
+    <article
+      id={`add-on-${addOn.id}`}
+      aria-labelledby={titleId}
+      className="flex flex-1 flex-col gap-3"
+    >
       <div className="flex flex-wrap items-center gap-2">
         <h3 id={titleId} className="text-ui font-medium">
           {addOn.name}
@@ -176,19 +232,20 @@ function AddOnCard({
         <span className="font-medium">{formatPrice(addOn.price_cents)}</span>{" "}
         <span className="text-muted-foreground">/month</span>
       </p>
+      {blurb !== undefined ? <p className="text-body text-muted-foreground">{blurb}</p> : null}
       <ul className="flex flex-col gap-2">
         {addOn.points.map((point) => (
           <li key={point} className="flex items-start gap-2 text-body">
-            <Check className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+            <Check className="mt-0.5 size-4 shrink-0 text-primary" aria-hidden="true" />
             <span>{point}</span>
           </li>
         ))}
       </ul>
-      {planNames.length > 0 ? (
-        <p className="text-body text-muted-foreground">Available on {planNames.join(", ")}.</p>
+      {availabilityNote !== null ? (
+        <p className="text-body text-muted-foreground">{availabilityNote}</p>
       ) : null}
       {action === null ? null : (
-        <div className="mt-auto flex flex-wrap items-center gap-3">{action}</div>
+        <div className="mt-auto flex flex-wrap items-center gap-3 pt-2">{action}</div>
       )}
     </article>
   );
@@ -211,8 +268,9 @@ export function CreditsCard({
   return (
     <SettingsCard title="Usage credits" className="flex h-full flex-col">
       <p className="text-body text-muted-foreground">
-        Prepaid usage beyond your plan's units, from ${numbers.format(credits.min_dollars)} to $
-        {numbers.format(credits.max_dollars)}.
+        Prepaid usage beyond your plan's included units (1 unit = 1 span or score), from $
+        {numbers.format(credits.min_dollars)} to ${numbers.format(credits.max_dollars)}. Volume
+        discounts apply automatically.
       </p>
       <Table aria-label="Credit prices">
         <TableHeader>
@@ -230,7 +288,7 @@ export function CreditsCard({
           ))}
         </TableBody>
       </Table>
-      <div className="flex flex-wrap items-center gap-3">
+      <div className="mt-auto flex flex-wrap items-center gap-3">
         {credits.buy_url !== undefined && paid ? (
           <Button asChild variant="outline">
             <a href={credits.buy_url}>Buy credits</a>
@@ -246,6 +304,34 @@ export function CreditsCard({
 
 /** Where the Enterprise plan is sold: the same address as the website's pricing page. */
 export const ENTERPRISE_CONTACT = "mailto:hello@cetra.sh";
+
+/** The Enterprise contact form on cetra.sh. */
+export const ENTERPRISE_CONTACT_PAGE = "https://cetra.sh/contact/?topic=cloud-enterprise";
+
+/** Visible Enterprise callout strip placed above the collapsed feature comparison. */
+export function EnterpriseCallout() {
+  return (
+    <section
+      aria-label="Enterprise"
+      className="flex flex-wrap items-center justify-between gap-4 rounded-lg border bg-card px-5 py-4 text-card-foreground"
+    >
+      <div className="flex flex-col gap-1">
+        <h2 className="text-ui font-medium">
+          Need SAML 2.0, SCIM, audit logs or a dedicated cell?
+        </h2>
+        <p className="text-body text-muted-foreground">
+          Custom volume pricing, SLAs, dedicated infrastructure or an offline self-hosted licence.
+        </p>
+      </div>
+      <Button asChild size="sm" variant="outline">
+        <a href={ENTERPRISE_CONTACT_PAGE} target="_blank" rel="noopener noreferrer">
+          Contact sales
+          <ExternalLink aria-hidden="true" />
+        </a>
+      </Button>
+    </section>
+  );
+}
 
 /**
  * The cell features of the comparison, after cetra-control's rows. Single sign-on and its

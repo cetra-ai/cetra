@@ -322,7 +322,8 @@ it("shows the cards with prices, points and the recommended badge", async () => 
 
   const pro = await screen.findByRole("article", { name: "Pro" });
   expect(within(pro).getByText("$150")).toBeInTheDocument();
-  expect(within(pro).getByText("Teams add-on")).toBeInTheDocument();
+  expect(within(pro).getByText("Priority support")).toBeInTheDocument();
+  expect(within(pro).getByText("Eligible for Teams add-on")).toBeInTheDocument();
   expect(within(pro).getByText("Recommended")).toBeInTheDocument();
 
   const starter = screen.getByRole("article", { name: "Starter" });
@@ -448,7 +449,7 @@ it("a paid card below the current plan reads Switch to", async () => {
   );
 });
 
-it("the Teams card says Included when the plan has it", async () => {
+it("the Teams card says Included and links to billing when the plan has it", async () => {
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () =>
       HttpResponse.json({
@@ -461,6 +462,40 @@ it("the Teams card says Included when the plan has it", async () => {
 
   const teams = await screen.findByRole("article", { name: "Teams" });
   expect(within(teams).getByText("Included")).toBeInTheDocument();
+  expect(within(teams).getByText("Active on your Pro plan.")).toBeInTheDocument();
+  expect(within(teams).getByRole("link", { name: "Manage in billing" })).toHaveAttribute(
+    "href",
+    BILLING,
+  );
+  expect(within(teams).queryByRole("link", { name: /Add Teams/ })).toBeNull();
+});
+
+it("the Teams card offers Get Pro + Teams directly on Free", async () => {
+  asFree();
+  await renderApp("/acme/settings/plan");
+
+  const teams = await screen.findByRole("article", { name: "Teams" });
+  expect(within(teams).getByText("Requires Pro.")).toBeInTheDocument();
+  expect(within(teams).getByRole("link", { name: "Get Pro + Teams" })).toHaveAttribute(
+    "href",
+    TEAMS_CHECKOUT,
+  );
+});
+
+it("a non-owner on Pro without Teams reads Ask an owner to add Teams", async () => {
+  server.use(
+    http.get("/api/v1/orgs/:org/entitlements", () =>
+      HttpResponse.json({
+        ...entitlementsFixture,
+        plan: { id: "pro", name: "Pro", add_ons: [], source: "token" },
+      }),
+    ),
+  );
+  answerOffers(MEMBER_OFFERS);
+  await renderApp("/acme/settings/plan");
+
+  const teams = await screen.findByRole("article", { name: "Teams" });
+  expect(within(teams).getByText("Ask an owner to add Teams.")).toBeInTheDocument();
   expect(within(teams).queryByRole("link", { name: /Add Teams/ })).toBeNull();
 });
 
@@ -497,7 +532,7 @@ it("shows Features and Limits only without offers", async () => {
   expect(screen.queryByRole("region", { name: "Limits" })).toBeNull();
 });
 
-it("the Teams card points to Pro on Starter", async () => {
+it("the Teams card offers upgrading to Pro on Starter", async () => {
   server.use(
     http.get("/api/v1/orgs/:org/entitlements", () =>
       HttpResponse.json({
@@ -509,8 +544,12 @@ it("the Teams card points to Pro on Starter", async () => {
   await renderApp("/acme/settings/plan");
 
   const teams = await screen.findByRole("article", { name: "Teams" });
-  expect(within(teams).getByRole("link", { name: "See Pro" })).toHaveAttribute("href", "#plan-pro");
-  expect(within(teams).queryByRole("link", { name: /Add Teams/ })).toBeNull();
+  expect(within(teams).getByText("Requires Pro.")).toBeInTheDocument();
+  expect(within(teams).getByRole("link", { name: "Upgrade to Pro to add Teams" })).toHaveAttribute(
+    "href",
+    PRO_CHECKOUT,
+  );
+  expect(within(teams).queryByRole("link", { name: /^Add Teams$/ })).toBeNull();
 });
 
 it("credits show Q's tier rows, Buy credits and See your balance", async () => {
@@ -518,7 +557,7 @@ it("credits show Q's tier rows, Buy credits and See your balance", async () => {
 
   const credits = await screen.findByRole("region", { name: "Usage credits" });
   expect(within(credits).getByRole("cell", { name: "Up to 10M" })).toBeInTheDocument();
-  expect(within(credits).getByRole("cell", { name: "$0.04 per 1,000" })).toBeInTheDocument();
+  expect(within(credits).getByRole("cell", { name: "$4 per 100k" })).toBeInTheDocument();
   expect(within(credits).getByRole("link", { name: "Buy credits" })).toHaveAttribute(
     "href",
     CREDITS_BUY,
@@ -526,6 +565,11 @@ it("credits show Q's tier rows, Buy credits and See your balance", async () => {
   expect(within(credits).getByRole("link", { name: "See your balance" })).toHaveAttribute(
     "href",
     BILLING,
+  );
+  const enterprise = screen.getByRole("region", { name: "Enterprise" });
+  expect(within(enterprise).getByRole("link", { name: "Contact sales" })).toHaveAttribute(
+    "href",
+    "https://cetra.sh/contact/?topic=cloud-enterprise",
   );
 });
 
