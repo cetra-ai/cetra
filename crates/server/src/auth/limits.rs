@@ -424,6 +424,8 @@ pub(crate) struct Limits {
     pub(crate) login: KeyedLimiter<(IpAddr, String)>,
     /// 5 checks per minute per client IP.
     pub(crate) ip_forms: KeyedLimiter<IpAddr>,
+    /// 100 invitations per 24 hours per org (D-RL-5).
+    pub(crate) invites: KeyedLimiter<cetra_core::ids::OrgId>,
     /// 3 checks per hour per email.
     pub(crate) email_mail: KeyedLimiter<String>,
     /// 10 requests per second per (key id, client IP) on public feedback (D-G-16).
@@ -477,6 +479,13 @@ impl Limits {
                 Bucket {
                     capacity: 5,
                     per: Duration::from_secs(60),
+                },
+                MAX_KEYS,
+            ),
+            invites: KeyedLimiter::new(
+                Bucket {
+                    capacity: 100,
+                    per: Duration::from_secs(24 * 60 * 60),
                 },
                 MAX_KEYS,
             ),
@@ -575,6 +584,7 @@ impl Limits {
     pub(crate) fn prune(&self, now: i64) {
         self.login.prune(now);
         self.ip_forms.prune(now);
+        self.invites.prune(now);
         self.email_mail.prune(now);
         self.feedback.prune(now);
         self.product_feedback.prune(now);

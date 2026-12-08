@@ -3,7 +3,7 @@
 //! `cetra serve` binds [`router`] with
 //! `into_make_service_with_connect_info::<SocketAddr>()` so [`ClientIp`] can
 //! read the socket peer. That binding is P5.
-#![cfg_attr(not(test), allow(dead_code))] // `cetra serve` binds this in P5
+#![cfg_attr(not(test), allow(dead_code))] // some helpers are used only by tests
 
 pub(crate) mod access;
 pub(crate) mod client_ip;
@@ -19,6 +19,7 @@ use tokio::sync::OnceCell;
 
 use axum::Router;
 use axum::extract::{DefaultBodyLimit, MatchedPath, Request};
+use axum::http::{HeaderValue, header};
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use cetra_core::ids::ProjectId;
@@ -206,6 +207,7 @@ fn finish(state: AppState, routed: Router<AppState>, ui: Option<Router>) -> Rout
         .layer(middleware::from_fn(crate::ee::scim::error::scim_errors))
         // DNT and Sec-GPC for the length of the request (D-TL-15).
         .layer(middleware::from_fn(crate::analytics::actor::privacy_signal))
+        .layer(middleware::from_fn(api_headers))
         .layer(middleware::from_fn(log_request))
         .layer(middleware::from_fn_with_state(
             state.clone(),
@@ -214,16 +216,20 @@ fn finish(state: AppState, routed: Router<AppState>, ui: Option<Router>) -> Rout
         .with_state(state)
 }
 
-/// Unknown API paths are `404` problems; any other path goes to the UI when there is one.
-async fn fallback(ui: Option<Router>, request: Request) -> Response {
-    let path = request.uri().path();
-    let api = matches!(
+/// Whether `path` belongs to the API (every path the fallback refuses with a problem).
+fn is_api_path(path: &str) -> bool {
+    matches!(
         path,
         "/api" | "/v1" | "/mcp" | "/scim/v2" | "/healthz" | "/readyz"
     ) || path.starts_with("/api/")
         || path.starts_with("/v1/")
         || path.starts_with("/mcp/")
-        || path.starts_with("/scim/v2/");
+        || path.starts_with("/scim/v2/")
+}
+
+/// Unknown API paths are `404` problems; any other path goes to the UI when there is one.
+async fn fallback(ui: Option<Router>, request: Request) -> Response {
+    let api = is_api_path(request.uri().path());
     match ui {
         Some(ui) if !api => match ui.oneshot(request).await {
             Ok(response) => response,
@@ -231,6 +237,23 @@ async fn fallback(ui: Option<Router>, request: Request) -> Response {
         },
         _ => not_found().await,
     }
+}
+
+/// API answers are neither cached nor sniffed (D-RL-3). A value the route set (media's
+/// `Cache-Control`, an export's `no-store`) is kept.
+async fn api_headers(request: Request, next: Next) -> Response {
+    let api = is_api_path(request.uri().path());
+    let mut response = next.run(request).await;
+    if api {
+        let headers = response.headers_mut();
+        headers
+            .entry(header::CACHE_CONTROL)
+            .or_insert(HeaderValue::from_static("no-store"));
+        headers
+            .entry(header::X_CONTENT_TYPE_OPTIONS)
+            .or_insert(HeaderValue::from_static("nosniff"));
+    }
+    response
 }
 
 async fn not_found() -> Response {
@@ -328,6 +351,38 @@ mod tests {
         let problem = down.problem();
         assert_eq!(problem.code, ProblemCode::Busy);
         assert_eq!(problem.detail.as_deref(), Some("meta.db"));
+    }
+
+    #[test]
+    fn is_api_path_covers_the_api_roots_only() {
+        for path in [
+            "/api/v1/x",
+            "/api/auth/me",
+            "/v1/traces",
+            "/mcp",
+            "/scim/v2/Users",
+            "/healthz",
+            "/readyz",
+        ] {
+            assert!(super::is_api_path(path), "{path}");
+        }
+        for path in ["/", "/login", "/assets/app.js"] {
+            assert!(!super::is_api_path(path), "{path}");
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn api_answers_are_not_cached_or_sniffed() {
+        let app = TestApp::new().await;
+        let response = app
+            .request(axum::http::Method::GET, "/api/auth/me")
+            .send()
+            .await;
+        assert_eq!(response.headers.get("cache-control").unwrap(), "no-store");
+        assert_eq!(
+            response.headers.get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]

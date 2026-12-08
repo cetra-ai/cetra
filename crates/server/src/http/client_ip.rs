@@ -2,6 +2,7 @@
 #![cfg_attr(not(test), allow(dead_code))]
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::extract::{ConnectInfo, FromRef, FromRequestParts};
 use axum::http::HeaderMap;
@@ -34,6 +35,22 @@ pub(crate) fn client_ip(peer: IpAddr, headers: &HeaderMap, trusted: &[IpNet]) ->
         }
     }
     entries.first().copied().flatten().unwrap_or(peer)
+}
+
+/// True when a request carries `X-Forwarded-For` and no proxy is trusted: the header is
+/// ignored, and behind a proxy every client has the proxy's address (D-RL-8).
+pub(crate) fn ignored_forwarding(headers: &HeaderMap, trusted: &[IpNet]) -> bool {
+    trusted.is_empty() && headers.contains_key("x-forwarded-for")
+}
+
+/// Logs the D-RL-8 warning once per process. The text names no address and no header value.
+fn warn_ignored_forwarding() {
+    static WARNED: AtomicBool = AtomicBool::new(false);
+    if !WARNED.swap(true, Ordering::Relaxed) {
+        tracing::warn!(
+            "a request carries X-Forwarded-For but trusted_proxies is empty: the header is ignored and per-IP rate limits see the proxy's address; set trusted_proxies (CETRA_TRUSTED_PROXIES) to the proxy's CIDR"
+        );
+    }
 }
 
 fn is_trusted(ip: IpAddr, trusted: &[IpNet]) -> bool {
@@ -84,6 +101,9 @@ where
         let Some(ConnectInfo(peer)) = parts.extensions.get::<ConnectInfo<SocketAddr>>() else {
             return Err(ApiError::Internal(Box::new(MissingPeer)));
         };
+        if ignored_forwarding(&parts.headers, &state.config.trusted_proxies) {
+            warn_ignored_forwarding();
+        }
         Ok(Self(client_ip(
             peer.ip(),
             &parts.headers,
@@ -111,7 +131,15 @@ mod tests {
     use axum::http::{HeaderMap, HeaderValue};
     use ipnet::IpNet;
 
-    use super::client_ip;
+    use super::{client_ip, ignored_forwarding};
+
+    #[test]
+    fn ignored_forwarding_needs_a_header_and_no_trusted_proxy() {
+        let with_header = headers(&["198.51.100.9"]);
+        assert!(ignored_forwarding(&with_header, &[]));
+        assert!(!ignored_forwarding(&HeaderMap::new(), &[]));
+        assert!(!ignored_forwarding(&with_header, &[net("10.0.0.0/8")]));
+    }
 
     fn ip(text: &str) -> IpAddr {
         text.parse().unwrap()
