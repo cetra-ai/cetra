@@ -7586,7 +7586,7 @@
           "orgs"
         ],
         "summary": "Read the plans the org can buy",
-        "description": "On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
+        "description": "On a cloud cell, the control plane's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.",
         "operationId": "get_org_offers",
         "parameters": [
           {
@@ -33045,7 +33045,7 @@
         "properties": {
           "buy_url": {
             "type": "string",
-            "description": "The amount picker on cetra-control. Omitted when `can_buy` is false."
+            "description": "The amount picker on the control plane. Omitted when `can_buy` is false."
           },
           "max_dollars": {
             "type": "integer",
@@ -33062,7 +33062,7 @@
             "items": {
               "$ref": "#/components/schemas/CreditTierRow"
             },
-            "description": "cetra-control's texts of `tiers`, one per tier."
+            "description": "The control plane's texts of `tiers`, one per tier."
           },
           "tiers": {
             "type": "array",
@@ -38077,7 +38077,7 @@
       },
       "OfferLimits": {
         "type": "object",
-        "description": "A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:\nnot `audit_retention_days` (the cards do not show it).",
+        "description": "A plan's limits. An omitted limit is unlimited. The nine limits the control plane publishes:\nnot `audit_retention_days` (the cards do not show it).",
         "properties": {
           "data_access_days": {
             "type": "integer",
@@ -38592,7 +38592,7 @@
       },
       "OrgOffers": {
         "type": "object",
-        "description": "`GET /api/v1/orgs/{org}/offers`: cetra-control's plans, for the Plan page.",
+        "description": "`GET /api/v1/orgs/{org}/offers`: the control plane's plans, for the Plan page.",
         "required": [
           "plans",
           "add_ons",
@@ -38609,7 +38609,7 @@
           },
           "billing_url": {
             "type": "string",
-            "description": "The org's billing page on cetra-control: card, invoices, credit balance."
+            "description": "The org's billing page on the control plane: card, invoices, credit balance."
           },
           "can_buy": {
             "type": "boolean",
@@ -38620,11 +38620,11 @@
             "items": {
               "$ref": "#/components/schemas/ComparisonRow"
             },
-            "description": "cetra-control's comparison rows, one cell per plan in `plans` order."
+            "description": "The control plane's comparison rows, one cell per plan in `plans` order."
           },
           "credits": {
             "$ref": "#/components/schemas/CreditsOffer",
-            "description": "Omitted while cetra-control sells no credits."
+            "description": "Omitted while the control plane sells no credits."
           },
           "plans": {
             "type": "array",
@@ -38635,7 +38635,7 @@
           },
           "recommended_plan": {
             "type": "string",
-            "description": "The plan cetra-control marks Recommended. Omitted for none."
+            "description": "The plan the control plane marks Recommended. Omitted for none."
           }
         }
       },
@@ -39247,7 +39247,7 @@
             "items": {
               "type": "string"
             },
-            "description": "cetra-control's feature lines."
+            "description": "The control plane's feature lines."
           },
           "price_cents": {
             "type": "integer",

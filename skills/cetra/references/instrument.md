@@ -281,7 +281,7 @@ await provider.shutdown();
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-<YOUR_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-<YOUR_KEY>"
 ```
 
 ```go
@@ -299,7 +299,7 @@ otel.SetTracerProvider(provider)
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-<YOUR_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-<YOUR_KEY>"
 java -javaagent:opentelemetry-javaagent.jar -jar app.jar
 ```
 
