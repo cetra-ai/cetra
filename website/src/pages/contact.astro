@@ -138,6 +138,12 @@ const TOPICS = [
 
           <p class="form-status" role="status" aria-live="polite" data-contact-status />
         </form>
+
+        <div class="contact-sent" data-contact-sent hidden>
+          <h2 tabindex="-1" data-contact-sent-title>Message sent</h2>
+          <p class="muted">Thank you. We will reply by email.</p>
+          <button type="button" class="again-btn" data-contact-again>Send another message</button>
+        </div>
       </div>
 
       <aside class="info-card">
@@ -184,6 +190,8 @@ const TOPICS = [
 </MarketingLayout>
 
 <script>
+  import { NETWORK_ERROR, submitOutcome } from "../marketing/lib/contact-form.mjs";
+
   interface TurnstileRenderOptions {
     sitekey: string;
     action: string;
@@ -217,8 +225,11 @@ const TOPICS = [
   const statusEl = document.querySelector<HTMLElement>("[data-contact-status]");
   const widgetContainer = document.getElementById("turnstile-widget");
   const copyBtn = document.querySelector<HTMLButtonElement>("[data-copy-email]");
+  const sentPanel = document.querySelector<HTMLElement>("[data-contact-sent]");
+  const sentTitle = document.querySelector<HTMLElement>("[data-contact-sent-title]");
+  const againBtn = document.querySelector<HTMLButtonElement>("[data-contact-again]");
 
-  function setStatus(text: string, state: "idle" | "error" | "success" = "idle") {
+  function setStatus(text: string, state: "idle" | "error" = "idle") {
     if (!statusEl) return;
     statusEl.textContent = text;
     if (state === "idle") {
@@ -278,6 +289,24 @@ const TOPICS = [
     });
   }
 
+  // A Turnstile token is single-use: after a failed send the widget is reset for the retry. After
+  // a sent message the form is replaced by the thank-you panel and the widget is reset only when
+  // the visitor asks to send another message.
+  function resetTurnstile() {
+    if (widgetId === undefined) return;
+    turnstileToken = "";
+    (window as WindowWithTurnstile).turnstile?.reset(widgetId);
+  }
+
+  againBtn?.addEventListener("click", () => {
+    if (!form || !sentPanel) return;
+    sentPanel.hidden = true;
+    form.hidden = false;
+    setStatus("");
+    resetTurnstile();
+    topicSelect?.focus();
+  });
+
   if (siteKey !== "" && widgetContainer) {
     const win = window as WindowWithTurnstile;
     if (win.turnstile?.render) {
@@ -301,7 +330,7 @@ const TOPICS = [
 
   form?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!topicSelect || !nameInput || !emailInput || !companyInput || !messageInput || !submitBtn) {
+    if (!topicSelect || !nameInput || !emailInput || !companyInput || !messageInput || !submitBtn || !sentPanel) {
       return;
     }
 
@@ -361,26 +390,23 @@ const TOPICS = [
           "cf-turnstile-response": turnstileToken,
         }),
       });
-      const data = (await res.json().catch(() => null)) as { ok?: boolean; error?: string } | null;
-
-      if (res.ok && data?.ok) {
-        setStatus("Message sent. We will reply by email.", "success");
+      const data: unknown = await res.json().catch(() => null);
+      const outcome = submitOutcome(res.ok, data);
+      if (outcome.sent) {
         form.reset();
+        setStatus("");
+        form.hidden = true;
+        sentPanel.hidden = false;
+        sentTitle?.focus();
       } else {
-        const err = typeof data?.error === "string" ? data.error : "Could not send your message.";
-        const fallback = err.includes("hello@cetra.sh")
-          ? err
-          : `${err} You can also email hello@cetra.sh directly.`;
-        setStatus(fallback, "error");
+        setStatus(outcome.message, "error");
+        resetTurnstile();
       }
     } catch {
-      setStatus("Network error while sending. You can also email hello@cetra.sh directly.", "error");
+      setStatus(NETWORK_ERROR, "error");
+      resetTurnstile();
     } finally {
       submitBtn.disabled = false;
-      if (widgetId !== undefined) {
-        turnstileToken = "";
-        (window as WindowWithTurnstile).turnstile?.reset(widgetId);
-      }
     }
   });
 </script>
@@ -484,8 +510,39 @@ const TOPICS = [
   .form-status[data-state="error"] {
     color: #fda4af;
   }
-  .form-status[data-state="success"] {
+  #contact-form[hidden],
+  .contact-sent[hidden] {
+    display: none;
+  }
+  .contact-sent {
+    display: grid;
+    gap: var(--space-3);
+    justify-items: start;
+  }
+  .contact-sent h2 {
+    font-size: var(--text-lg);
     color: var(--accent);
+  }
+  .contact-sent h2:focus {
+    outline: none;
+  }
+  .again-btn {
+    background: transparent;
+    color: var(--fg);
+    font-family: var(--font-body);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    border: 1px solid var(--line-strong);
+    border-radius: var(--radius);
+    padding: 0.6rem 1rem;
+    cursor: pointer;
+  }
+  .again-btn:hover {
+    border-color: var(--accent);
+  }
+  .again-btn:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 3px;
   }
   .info-card h2 {
     font-size: var(--text-lg);
