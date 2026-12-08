@@ -40,6 +40,7 @@ pub(crate) mod online_rules;
 pub(crate) mod orgs;
 pub(crate) mod otlp;
 pub(crate) mod playground;
+pub(crate) mod product_feedback;
 pub(crate) mod project_activity;
 pub(crate) mod projects;
 pub(crate) mod prompts;

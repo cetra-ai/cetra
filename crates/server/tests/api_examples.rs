@@ -609,6 +609,7 @@ fn request_examples_match_their_types_and_the_openapi_document() {
     let requests = [
         ("create_key_scores", "requests/score-batch.json"),
         ("post_analytics_events", "requests/analytics-events.json"),
+        ("post_product_feedback", "requests/product-feedback.json"),
         ("post_feedback", "requests/feedback.json"),
         ("post_llm_connection", "requests/llm-connection-create.json"),
         ("run_sql", "requests/sql-query.json"),

@@ -3,6 +3,8 @@
 export const SITE_URL = "https://cetra.sh";
 export const GITHUB_REPO = "cetra-ai/cetra";
 export const GITHUB_URL = `https://github.com/${GITHUB_REPO}`;
+export const X_HANDLE = "@cetra_sh";
+export const X_URL = "https://x.com/cetra_sh";
 export const LICENSE_URL = `${GITHUB_URL}/blob/main/LICENSE`;
 export const DOCS_URL = "/docs/";
 export const STATUS_URL = "https://status.cetra.sh";
@@ -155,6 +157,7 @@ export const FOOTER: FooterColumn[] = [
     title: "Company",
     links: [
       { label: "Contact", href: "/contact/", route: "/contact/" },
+      { label: "X (Twitter)", href: X_URL },
       { label: "Status", href: STATUS_URL },
       { label: "Licence", href: LICENSE_URL },
       { label: "Privacy", href: CLOUD.privacy },

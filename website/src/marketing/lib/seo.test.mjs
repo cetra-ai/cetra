@@ -31,7 +31,7 @@ test("organizationSchema, websiteSchema, and softwareApplicationSchema emit expe
     name: "cetra",
     url: "https://cetra.sh",
     logo: "https://cetra.sh/favicon.svg",
-    sameAs: ["https://github.com/cetra-ai/cetra"],
+    sameAs: ["https://github.com/cetra-ai/cetra", "https://x.com/cetra_sh"],
   });
 
   assert.deepEqual(websiteSchema(), {

@@ -16,5 +16,6 @@
   "email_verification_required": false,
   "org_create_allowed": true,
   "sso_discovery": false,
-  "analytics": false
+  "analytics": false,
+  "feedback_enabled": false
 }

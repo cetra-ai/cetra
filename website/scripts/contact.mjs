@@ -6,6 +6,7 @@ export const CONTACT_TOPICS = /** @type {const} */ ([
   "self-hosted-licence",
   "cloud-enterprise",
   "security-review",
+  "feedback",
   "general",
 ]);
 export const MAX_BODY_BYTES = 16_384;

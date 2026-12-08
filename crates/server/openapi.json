@@ -9471,6 +9471,86 @@
         }
       }
     },
+    "/api/v1/product-feedback": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Send in-app product feedback",
+        "description": "Session only. Delivers in-app product feedback to the configured `feedback_email` with the signed-in user's address as `Reply-To`. Rate-limited to 5 submissions per 15 minutes per user. Answers 404 when `feedback_email` is unset.",
+        "operationId": "post_product_feedback",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProductFeedbackRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Feedback accepted for delivery."
+          },
+          "400": {
+            "description": "The request is malformed or a filter is invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "No credentials, or the credentials are invalid.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The credentials do not allow this operation, or the organization's plan does not include it (code plan_required).",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The resource does not exist.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too many requests.",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "session": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{project}": {
       "get": {
         "tags": [
@@ -31102,7 +31182,8 @@
           "email_verification_required",
           "org_create_allowed",
           "sso_discovery",
-          "analytics"
+          "analytics",
+          "feedback_enabled"
         ],
         "properties": {
           "analytics": {
@@ -31112,6 +31193,10 @@
           "email_verification_required": {
             "type": "boolean",
             "description": "New accounts must verify their email before signing in."
+          },
+          "feedback_enabled": {
+            "type": "boolean",
+            "description": "In-app product feedback is on: `POST /api/v1/product-feedback` delivers notes to\n`feedback_email`. False on self-hosted installs by default (zero phone-home)."
           },
           "org_create_allowed": {
             "type": "boolean",
@@ -39489,6 +39574,41 @@
           "rate_limited",
           "internal"
         ]
+      },
+      "ProductFeedbackCategory": {
+        "type": "string",
+        "description": "Category of an in-app product feedback message.",
+        "enum": [
+          "bug",
+          "idea",
+          "other"
+        ]
+      },
+      "ProductFeedbackRequest": {
+        "type": "object",
+        "description": "Request body of `POST /api/v1/product-feedback`.",
+        "required": [
+          "category",
+          "message"
+        ],
+        "properties": {
+          "category": {
+            "$ref": "#/components/schemas/ProductFeedbackCategory",
+            "description": "Kind of feedback (`bug`, `idea`, or `other`)."
+          },
+          "message": {
+            "type": "string",
+            "description": "Feedback text (trimmed, 1 to 4000 characters)."
+          },
+          "org": {
+            "type": "string",
+            "description": "Optional current org slug, used to look up the org's plan when the caller belongs to it."
+          },
+          "page": {
+            "type": "string",
+            "description": "Optional current route pathname (no query string or fragment, at most 200 characters)."
+          }
+        }
       },
       "Project": {
         "type": "object",

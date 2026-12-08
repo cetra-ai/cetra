@@ -1168,6 +1168,7 @@ const OPERATIONS: &[(&str, &str, &str)] = &[
         "put_prompt_settings",
     ),
     ("post", "/api/v1/analytics/events", "post_analytics_events"),
+    ("post", "/api/v1/product-feedback", "post_product_feedback"),
 ];
 
 const QUERY_OR_BODY: &[&str] = &[
@@ -1465,6 +1466,7 @@ fn document_lint() {
                 | "post_device_approve"
                 | "post_device_deny"
                 | "post_analytics_events"
+                | "post_product_feedback"
         ) {
             let security = operation_security.unwrap_or_else(|| panic!("{id}"));
             assert_eq!(security.len(), 1, "{id}");
@@ -1499,7 +1501,7 @@ fn document_lint() {
             expected_errors.extend(["400", "429"]);
         } else if *id == "post_device_token" {
             expected_errors.extend(["400"]);
-        } else if *id == "post_device_approve" {
+        } else if *id == "post_device_approve" || *id == "post_product_feedback" {
             expected_errors.extend(["400", "401", "403", "404", "429"]);
         } else if *id == "post_analytics_events" {
             // Always 204 once signed in: no 400 whatever the body held, and a caller past the

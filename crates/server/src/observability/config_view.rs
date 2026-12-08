@@ -343,6 +343,7 @@ mod tests {
         "license_key",
         "smtp_url",
         "email_from",
+        "feedback_email",
         "auth.github.client_secret",
         "auth.google.client_secret",
         "auth.oidc[].client_secret",
@@ -413,7 +414,8 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, key)| {
-                let value = if matches!(*key, "init.admin_email" | "email_from") {
+                let value = if matches!(*key, "init.admin_email" | "email_from" | "feedback_email")
+                {
                     Value::String(format!("planted{i}@leak.example"))
                 } else {
                     Value::String(format!("PLANTED-{i}-sekret"))

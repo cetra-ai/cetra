@@ -65,6 +65,7 @@ const cfBeacon = cfAnalyticsToken !== "" ? JSON.stringify({ token: cfAnalyticsTo
 {transformedHead.map(({ tag: Tag, attrs, content }) => (
   <Tag {...attrs} set:html={content} />
 ))}
+<meta name="twitter:site" content="@cetra_sh" />
 {!hasOgImage && (
   <>
     <meta property="og:image" content="https://cetra.sh/og/docs.png" />

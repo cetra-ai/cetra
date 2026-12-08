@@ -94,6 +94,8 @@ auto_provision = { org = "acme", role = "member" }
 # STARTTLS (587), implicit TLS (smtps://...:465), or local relay (smtp://127.0.0.1:25?tls=none)
 CETRA_SMTP_URL="smtp://user:pass@smtp.example.com:587"
 CETRA_EMAIL_FROM="cetra <noreply@example.com>"
+# Optional: enable the in-app Feedback form and route notes to this inbox
+# CETRA_FEEDBACK_EMAIL="feedback@example.com"
 ```
 
 Percent-encode special characters in SMTP credentials and test delivery from **Admin → Settings**.

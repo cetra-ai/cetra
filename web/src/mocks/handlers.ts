@@ -70,10 +70,17 @@ const analyticsEvents = http.post(
   () => new HttpResponse(null, { status: 204 }),
 );
 
+/** In-app product feedback submissions in mock/demo mode. */
+const productFeedback = http.post(
+  "/api/v1/product-feedback",
+  () => new HttpResponse(null, { status: 204 }),
+);
+
 export const handlers: HttpHandler[] = [
   widgetQueryFixture,
   facetsFixture,
   analyticsEvents,
+  productFeedback,
   ...sortBySpecificity(operations).map((operation) =>
     http.get(operation.mswPath, ({ request, params }) => {
       const entry = selectEntry(operation, pathParamsOf(params), queryOf(request.url));

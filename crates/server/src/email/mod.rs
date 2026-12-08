@@ -71,6 +71,14 @@ const TEMPLATES: &[(&str, &str)] = &[
         "audit_stream_failing.html",
         include_str!("templates/audit_stream_failing.html"),
     ),
+    (
+        "product_feedback.txt",
+        include_str!("templates/product_feedback.txt"),
+    ),
+    (
+        "product_feedback.html",
+        include_str!("templates/product_feedback.html"),
+    ),
 ];
 
 /// One transactional message. The `url` is the link the later phase built.
@@ -150,6 +158,25 @@ pub(crate) enum Email {
         /// `<public_url>/<org slug>/settings/audit-log`, or `<public_url>/admin/audit-log`.
         url: String,
     },
+    /// In-app product feedback sent to the configured `feedback_email`.
+    ProductFeedback {
+        /// Human-readable category label (`Bug`, `Idea`, or `Other`).
+        category: &'static str,
+        /// Trimmed feedback message.
+        message: String,
+        /// Authenticated user's email address (also set as `Reply-To`).
+        sender_email: String,
+        /// Authenticated user's display name, when set.
+        sender_name: Option<String>,
+        /// Current org slug, when the user belongs to it.
+        org: Option<String>,
+        /// Current org's plan name, when available.
+        plan: Option<String>,
+        /// Sanitized current UI route pathname, when supplied.
+        page: Option<String>,
+        /// Server version string.
+        version: &'static str,
+    },
 }
 
 /// One line of an issue notification email.
@@ -183,6 +210,8 @@ pub(crate) struct Rendered {
 pub(crate) struct SentMail {
     /// Envelope recipient.
     pub(crate) to: String,
+    /// Optional `Reply-To` address.
+    pub(crate) reply_to: Option<String>,
     /// Subject line.
     pub(crate) subject: String,
     /// Plain-text part.
@@ -462,6 +491,29 @@ impl Mailer {
                     issues_url => issues_url,
                 },
             ),
+            Email::ProductFeedback {
+                category,
+                message,
+                sender_email,
+                sender_name,
+                org,
+                plan,
+                page,
+                version,
+            } => (
+                "product_feedback.txt",
+                "product_feedback.html",
+                context! {
+                    category => *category,
+                    message => message,
+                    sender_email => sender_email,
+                    sender_name => sender_name,
+                    org => org,
+                    plan => plan,
+                    page => page,
+                    version => *version,
+                },
+            ),
         };
         Ok(Rendered {
             subject,
@@ -570,7 +622,8 @@ impl Mailer {
         let rendered = self
             .render(email)
             .map_err(|error| Failure::new("-", error))?;
-        let message = match build_message(&self.from, to, &rendered) {
+        let reply_to = reply_to_of(email);
+        let message = match build_message(&self.from, to, reply_to, &rendered) {
             Ok(message) => message,
             Err(error) => return Err(Failure::new("-", error)),
         };
@@ -587,6 +640,7 @@ impl Mailer {
             }
             inbox.sent.push(SentMail {
                 to: to.to_owned(),
+                reply_to: reply_to.map(str::to_owned),
                 subject: rendered.subject.clone(),
                 text: rendered.text.clone(),
                 html: rendered.html.clone(),
@@ -699,6 +753,14 @@ fn subject(email: &Email) -> String {
             "[{PRODUCT}] {total} new or regressed {}: {source_name}",
             issues_noun(*total)
         ),
+        Email::ProductFeedback { category, .. } => format!("[{PRODUCT} feedback] {category}"),
+    }
+}
+
+fn reply_to_of(email: &Email) -> Option<&str> {
+    match email {
+        Email::ProductFeedback { sender_email, .. } => Some(sender_email.as_str()),
+        _ => None,
     }
 }
 
@@ -712,6 +774,7 @@ fn template_name(email: &Email) -> &'static str {
         Email::Issues { .. } => "issue_notification",
         Email::UsageNotice { .. } => "usage_notice",
         Email::AuditStreamFailing { .. } => "audit_stream_failing",
+        Email::ProductFeedback { .. } => "product_feedback",
     }
 }
 
@@ -724,12 +787,23 @@ fn role_name(role: OrgRole) -> &'static str {
     }
 }
 
-fn build_message(from: &Mailbox, to: &str, rendered: &Rendered) -> Result<Message, MailError> {
-    Message::builder()
+fn build_message(
+    from: &Mailbox,
+    to: &str,
+    reply_to: Option<&str>,
+    rendered: &Rendered,
+) -> Result<Message, MailError> {
+    let mut builder = Message::builder()
         .from(from.clone())
         .to(mailbox(to)?)
         .subject(rendered.subject.clone())
-        .message_id(None)
+        .message_id(None);
+    if let Some(addr) = reply_to
+        && let Ok(parsed) = mailbox(addr)
+    {
+        builder = builder.reply_to(parsed);
+    }
+    builder
         .multipart(MultiPart::alternative_plain_html(
             rendered.text.clone(),
             rendered.html.clone(),

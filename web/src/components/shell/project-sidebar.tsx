@@ -14,6 +14,7 @@ import { NAV_SECTIONS, projectNav } from "@/components/shell/nav";
 import { useProject } from "@/components/shell/project-context";
 import { type RecentItem, useRecentItems } from "@/components/shell/recent-items";
 import { SidebarAccount } from "@/components/shell/sidebar-account";
+import { SidebarFeedback } from "@/components/shell/sidebar-feedback";
 import { SidebarTheme } from "@/components/shell/sidebar-theme";
 import { TopBarStart } from "@/components/shell/top-bar-slot";
 import { type NavBadge, type NavBadgeHref, useNavBadges } from "@/components/shell/use-nav-badges";
@@ -293,6 +294,7 @@ export function ProjectSidebar({ children }: { children: ReactNode }) {
           <SidebarFooter className="border-t border-sidebar-border pt-2">
             <SidebarMenu>
               <SidebarTheme />
+              <SidebarFeedback />
               <SidebarMenuItem>
                 <SidebarMenuButton asChild tooltip="Settings">
                   <Link to="/$org/$project/settings/general" params={{ org, project }}>

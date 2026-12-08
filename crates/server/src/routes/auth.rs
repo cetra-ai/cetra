@@ -131,6 +131,9 @@ async fn config(State(state): State<AppState>) -> Result<error::Json<AuthConfig>
         org_create_url: state.config.orgs.create_url.clone(),
         sso_discovery: state.org_sso.discovery_enabled(),
         analytics: state.analytics.posthog_enabled(),
+        feedback_enabled: state.config.feedback_email.is_some()
+            && state.mailer.is_some()
+            && !state.config.restore_mode,
     }))
 }
 

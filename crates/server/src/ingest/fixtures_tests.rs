@@ -507,6 +507,7 @@ fn serve_config(data_dir: &Path) -> ServerConfig {
         auth: AuthSettings::default(),
         smtp_url: None,
         email_from: None,
+        feedback_email: None,
         init: InitConfig::default(),
         log: LogConfig::default(),
         self_monitoring: SelfMonitoringConfig::default(),
