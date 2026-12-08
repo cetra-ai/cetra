@@ -21,11 +21,17 @@ const MONDAY_HOURS = 84;
 const RETRY_SHARE = 0.18;
 const CONTEXT_WINDOW_SHARE = 0.09;
 /**
- * The cost each whole hour since the step is solved to (USD), by the hour's index since the step:
- * 41 + ((index × 7) mod 9), so the hours cost 41 to 49 and do not repeat a flat value.
+ * The traces at which the hours since the step cost 41 to 49 USD (`hourTargetUsd`). A dataset with more
+ * traces has more runs an hour, so its targets scale by `traces / TARGET_TRACES` and the step keeps its shape.
  */
-function hourTargetUsd(hour: number): number {
-  return 41 + ((hour * 7) % 9);
+export const TARGET_TRACES = 1_400;
+/**
+ * The cost each whole hour since the step is solved to (USD), by the hour's index since the step:
+ * (41 + ((index × 7) mod 9)) × `traces / TARGET_TRACES`, so the hours cost 41 to 49 USD at `TARGET_TRACES`
+ * traces and do not repeat a flat value.
+ */
+export function hourTargetUsd(hour: number, traces: number): number {
+  return (41 + ((hour * 7) % 9)) * (traces / TARGET_TRACES);
 }
 
 /** The eligible runs starting in `[from, to)`, with their index and start (ms). */
@@ -108,7 +114,7 @@ function codingMarks(
     const hour = hourOf(run);
     const factor = Math.max(
       1,
-      (hourTargetUsd(hour) - (unmarked.get(hour) ?? 0)) / (marked.get(hour) ?? 1),
+      (hourTargetUsd(hour, traces.length) - (unmarked.get(hour) ?? 0)) / (marked.get(hour) ?? 1),
     );
     add(run.index, {
       tags: ["api-retry"],

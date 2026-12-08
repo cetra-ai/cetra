@@ -20,6 +20,7 @@ with an `### Upgrade notes` section (https://cetra.sh/docs/self-hosting/upgrade/
 ### Fixed
 
 - The Demo org's sessions now appear in recent time ranges, such as the last 24 hours.
+- The Demo org's coding agent shows its cost step again: since the step, retried runs make about 70% of the cost and cost per run is about 2.7 times the day before.
 
 ## [0.1.0-rc.5] - 2026-12-07
 

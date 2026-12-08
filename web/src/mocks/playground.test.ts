@@ -14,6 +14,7 @@ import {
 } from "@/mocks/generated/story-voice";
 import { server } from "@/mocks/node";
 import { playgroundHandlers } from "@/mocks/playground";
+import { STORY_TRACE_COUNTS } from "@/mocks/projects";
 
 const RUNS = `${location.origin}/api/v1/projects/acme%2Fsupport-bot/playground/runs`;
 const NOW = Date.parse("2026-06-01T00:00:00.000Z");
@@ -242,15 +243,20 @@ it("keeps the older versions' answers, and answers extract-invoice v6 the same f
 });
 
 it("opens the trace of each new version: the first context-window run, the booking turn, the first Nordic Freight re-extraction", async () => {
-  const coding = createDataset({ seed: 1, now: NOW, traces: 1460, profile: CODING_STORY_PROFILE });
+  const coding = createDataset({
+    seed: 1,
+    now: NOW,
+    traces: STORY_TRACE_COUNTS.coding,
+    profile: CODING_STORY_PROFILE,
+  });
   const codingIndex = coding.traces.findIndex(
     (trace, index) =>
       isEligibleTrace(CODING_STORY_PROFILE, trace, index) && trace.tags.includes("context-window"),
   );
-  expect(codingIndex).toBe(29);
+  expect(codingIndex).toBe(27);
   const patch = await run({ source: { prompt: { name: "write-patch", version: 4 } } });
   expect(patch[0]?.data.trace_id).toBe(coding.traces[codingIndex]?.trace_id);
-  expect(patch[0]?.data.trace_id).toBe("a000000000000000000000000000001d");
+  expect(patch[0]?.data.trace_id).toBe("a000000000000000000000000000001b");
 
   const voice = createDataset({ seed: 1, now: NOW, traces: 2000, profile: VOICE_STORY_PROFILE });
   const bookingIndex = voiceAudioTurn(voice);
