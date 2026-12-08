@@ -16,7 +16,9 @@ const ORIGIN = "https://cetra.example";
 it("builds the OTel endpoint from the origin", () => {
   const snippet = otelSnippet(ORIGIN);
   expect(snippet).toContain(`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT=${ORIGIN}/v1/traces`);
-  expect(snippet).toContain('OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20sk-cetra-…"');
+  expect(snippet).toContain(
+    'OTEL_EXPORTER_OTLP_TRACES_HEADERS="Authorization=Bearer%20sk-cetra-…"',
+  );
   expect(snippet).toContain("OTEL_EXPORTER_OTLP_TRACES_PROTOCOL=http/protobuf");
 });
 
