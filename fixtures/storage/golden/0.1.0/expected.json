@@ -1,0 +1,757 @@
+{
+  "format_version": 1,
+  "workspace_version": "0.1.0",
+  "generator": 1,
+  "windows": {
+    "from": 1769904000000000000,
+    "to": 1770854400000000000
+  },
+  "write_probe": {
+    "project": "018f6b4e-7c1a-7c1a-8c1a-0000000000a1",
+    "day": "2026-02-11",
+    "start_time": 1770771600000000000
+  },
+  "projects": {
+    "018f6b4e-7c1a-7c1a-8c1a-0000000000a1": {
+      "traces": [
+        {
+          "cost_total": 0.25,
+          "end_time": "2026-02-11T00:05:00.003Z",
+          "error_count": 0,
+          "name": "chat",
+          "session_id": "s-1",
+          "span_count": 2,
+          "start_time": "2026-02-11T00:05:00Z",
+          "total_tokens": 4,
+          "trace_id": "000b000b000b000b000b000b000b000b",
+          "user_id": "u-1"
+        },
+        {
+          "cost_total": 0.5,
+          "end_time": "2026-02-11T00:03:20.003Z",
+          "error_count": 1,
+          "name": "chat",
+          "session_id": "s-1",
+          "span_count": 3,
+          "start_time": "2026-02-11T00:03:20Z",
+          "total_tokens": 12,
+          "trace_id": "00060006000600060006000600060006",
+          "user_id": "u-1"
+        },
+        {
+          "cost_total": 0.25,
+          "end_time": "2026-02-10T00:01:40.003Z",
+          "error_count": 0,
+          "name": "chat",
+          "session_id": "s-1",
+          "span_count": 3,
+          "start_time": "2026-02-10T00:01:40Z",
+          "total_tokens": 15,
+          "trace_id": "00020002000200020002000200020002",
+          "user_id": "u-1"
+        }
+      ],
+      "trace_details": {
+        "00020002000200020002000200020002": {
+          "truncated": false,
+          "spans": [
+            {
+              "end_time": "2026-02-10T00:01:40.003Z",
+              "name": "chat",
+              "span_id": "0101010101010101",
+              "span_kind": "chain",
+              "start_time": "2026-02-10T00:01:40Z",
+              "status": "ok",
+              "tags": [
+                "golden"
+              ]
+            },
+            {
+              "end_time": "2026-02-10T00:01:40.002Z",
+              "model": "model-a",
+              "name": "llm",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0202020202020202",
+              "span_kind": "llm",
+              "start_time": "2026-02-10T00:01:40.001Z",
+              "status": "ok",
+              "tags": [],
+              "total_tokens": 15
+            },
+            {
+              "end_time": "2026-02-10T00:01:40.003Z",
+              "name": "lookup",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0303030303030303",
+              "span_kind": "tool",
+              "start_time": "2026-02-10T00:01:40.002Z",
+              "status": "ok",
+              "tags": []
+            }
+          ],
+          "span_payloads": [
+            {
+              "attributes": {},
+              "environment": "golden",
+              "span_id": "0101010101010101"
+            },
+            {
+              "attributes": {
+                "cetra.golden": "1"
+              },
+              "input": "question one",
+              "operation": "chat",
+              "output": "answer one",
+              "provider": "golden-provider",
+              "span_id": "0202020202020202"
+            },
+            {
+              "attributes": {},
+              "span_id": "0303030303030303"
+            }
+          ]
+        },
+        "00060006000600060006000600060006": {
+          "truncated": false,
+          "spans": [
+            {
+              "end_time": "2026-02-11T00:03:20.003Z",
+              "name": "chat",
+              "span_id": "0101010101010101",
+              "span_kind": "chain",
+              "start_time": "2026-02-11T00:03:20Z",
+              "status": "ok",
+              "tags": [
+                "golden"
+              ]
+            },
+            {
+              "end_time": "2026-02-11T00:03:20.002Z",
+              "model": "model-a",
+              "name": "llm",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0202020202020202",
+              "span_kind": "llm",
+              "start_time": "2026-02-11T00:03:20.001Z",
+              "status": "error",
+              "status_message": "rate limited",
+              "tags": [],
+              "total_tokens": 12
+            },
+            {
+              "end_time": "2026-02-11T00:03:20.003Z",
+              "name": "lookup",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0303030303030303",
+              "span_kind": "tool",
+              "start_time": "2026-02-11T00:03:20.002Z",
+              "status": "ok",
+              "tags": []
+            }
+          ],
+          "span_payloads": [
+            {
+              "attributes": {},
+              "environment": "golden",
+              "span_id": "0101010101010101"
+            },
+            {
+              "attributes": {},
+              "operation": "chat",
+              "provider": "golden-provider",
+              "span_id": "0202020202020202"
+            },
+            {
+              "attributes": {},
+              "span_id": "0303030303030303"
+            }
+          ]
+        },
+        "000b000b000b000b000b000b000b000b": {
+          "truncated": false,
+          "spans": [
+            {
+              "end_time": "2026-02-11T00:05:00.003Z",
+              "name": "chat",
+              "span_id": "0101010101010101",
+              "span_kind": "chain",
+              "start_time": "2026-02-11T00:05:00Z",
+              "status": "ok",
+              "tags": [
+                "golden"
+              ]
+            },
+            {
+              "end_time": "2026-02-11T00:05:00.002Z",
+              "model": "model-a",
+              "name": "llm",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0202020202020202",
+              "span_kind": "llm",
+              "start_time": "2026-02-11T00:05:00.001Z",
+              "status": "ok",
+              "tags": [],
+              "total_tokens": 4
+            }
+          ],
+          "span_payloads": [
+            {
+              "attributes": {},
+              "environment": "golden",
+              "span_id": "0101010101010101"
+            },
+            {
+              "attributes": {},
+              "operation": "chat",
+              "provider": "golden-provider",
+              "span_id": "0202020202020202"
+            }
+          ]
+        }
+      },
+      "spans": [
+        {
+          "name": "chat",
+          "session_id": "s-1",
+          "span_id": "0101010101010101",
+          "span_kind": "chain",
+          "start_time": "2026-02-10T00:01:40Z",
+          "status": "ok",
+          "trace_id": "00020002000200020002000200020002",
+          "user_id": "u-1"
+        },
+        {
+          "cost_total": 0.25,
+          "name": "llm",
+          "session_id": "s-1",
+          "span_id": "0202020202020202",
+          "span_kind": "llm",
+          "start_time": "2026-02-10T00:01:40.001Z",
+          "status": "ok",
+          "total_tokens": 15,
+          "trace_id": "00020002000200020002000200020002",
+          "user_id": "u-1"
+        },
+        {
+          "name": "lookup",
+          "session_id": "s-1",
+          "span_id": "0303030303030303",
+          "span_kind": "tool",
+          "start_time": "2026-02-10T00:01:40.002Z",
+          "status": "ok",
+          "trace_id": "00020002000200020002000200020002",
+          "user_id": "u-1"
+        },
+        {
+          "name": "chat",
+          "session_id": "s-1",
+          "span_id": "0101010101010101",
+          "span_kind": "chain",
+          "start_time": "2026-02-11T00:03:20Z",
+          "status": "ok",
+          "trace_id": "00060006000600060006000600060006",
+          "user_id": "u-1"
+        },
+        {
+          "cost_total": 0.5,
+          "name": "llm",
+          "session_id": "s-1",
+          "span_id": "0202020202020202",
+          "span_kind": "llm",
+          "start_time": "2026-02-11T00:03:20.001Z",
+          "status": "error",
+          "total_tokens": 12,
+          "trace_id": "00060006000600060006000600060006",
+          "user_id": "u-1"
+        },
+        {
+          "name": "lookup",
+          "session_id": "s-1",
+          "span_id": "0303030303030303",
+          "span_kind": "tool",
+          "start_time": "2026-02-11T00:03:20.002Z",
+          "status": "ok",
+          "trace_id": "00060006000600060006000600060006",
+          "user_id": "u-1"
+        },
+        {
+          "name": "chat",
+          "session_id": "s-1",
+          "span_id": "0101010101010101",
+          "span_kind": "chain",
+          "start_time": "2026-02-11T00:05:00Z",
+          "status": "ok",
+          "trace_id": "000b000b000b000b000b000b000b000b",
+          "user_id": "u-1"
+        },
+        {
+          "cost_total": 0.25,
+          "name": "llm",
+          "session_id": "s-1",
+          "span_id": "0202020202020202",
+          "span_kind": "llm",
+          "start_time": "2026-02-11T00:05:00.001Z",
+          "status": "ok",
+          "total_tokens": 4,
+          "trace_id": "000b000b000b000b000b000b000b000b",
+          "user_id": "u-1"
+        }
+      ],
+      "scores": [
+        {
+          "created_at": "2026-02-10T00:08:40Z",
+          "name": "label",
+          "reason": "matches the reference",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e3",
+          "target": "trace",
+          "trace_id": "00020002000200020002000200020002",
+          "value_num": 1.0,
+          "value_str": "good"
+        },
+        {
+          "created_at": "2026-02-10T00:10:00Z",
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e1",
+          "target": "trace",
+          "trace_id": "00020002000200020002000200020002",
+          "value_num": 0.75
+        },
+        {
+          "created_at": "2026-02-11T00:06:40Z",
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e6",
+          "target": "trace",
+          "trace_id": "000b000b000b000b000b000b000b000b",
+          "value_num": 0.9
+        },
+        {
+          "created_at": "2026-02-11T00:06:50Z",
+          "name": "label",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e7",
+          "target": "trace",
+          "trace_id": "000b000b000b000b000b000b000b000b",
+          "value_str": "bad"
+        }
+      ],
+      "latest_scores": [
+        {
+          "name": "label",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e3",
+          "target_key": "00020002000200020002000200020002",
+          "value_num": 1.0
+        },
+        {
+          "name": "label",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e7",
+          "target_key": "000b000b000b000b000b000b000b000b"
+        },
+        {
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e1",
+          "target_key": "00020002000200020002000200020002",
+          "value_num": 0.75
+        },
+        {
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e6",
+          "target_key": "000b000b000b000b000b000b000b000b",
+          "value_num": 0.9
+        }
+      ],
+      "sessions": [
+        {
+          "cost_total": 1.0,
+          "error_count": 1,
+          "session_id": "s-1",
+          "total_tokens": 31,
+          "trace_count": 3
+        }
+      ],
+      "users": [
+        {
+          "trace_count": 3,
+          "user_id": "u-1"
+        }
+      ],
+      "kpis": [
+        {
+          "name": "Traces",
+          "value": 3.0,
+          "previous": null
+        },
+        {
+          "name": "ErrorRate",
+          "value": 0.3333333333333333,
+          "previous": null
+        },
+        {
+          "name": "LatencyP95",
+          "value": 3000000.0,
+          "previous": null
+        },
+        {
+          "name": "CostTotal",
+          "value": 1.0,
+          "previous": null
+        },
+        {
+          "name": "TotalTokens",
+          "value": 31.0,
+          "previous": null
+        }
+      ]
+    },
+    "018f6b4e-7c1a-7c1a-8c1a-0000000000a2": {
+      "traces": [
+        {
+          "cost_total": 0.25,
+          "end_time": "2026-02-10T00:03:20.003Z",
+          "error_count": 0,
+          "name": "chat",
+          "session_id": "s-3",
+          "span_count": 3,
+          "start_time": "2026-02-10T00:03:20Z",
+          "total_tokens": 6,
+          "trace_id": "00080008000800080008000800080008",
+          "user_id": "u-3"
+        },
+        {
+          "cost_total": 0.25,
+          "end_time": "2026-02-10T00:01:40.003Z",
+          "error_count": 0,
+          "name": "chat",
+          "session_id": "s-3",
+          "span_count": 3,
+          "start_time": "2026-02-10T00:01:40Z",
+          "total_tokens": 10,
+          "trace_id": "00070007000700070007000700070007",
+          "user_id": "u-3"
+        }
+      ],
+      "trace_details": {
+        "00070007000700070007000700070007": {
+          "truncated": false,
+          "spans": [
+            {
+              "end_time": "2026-02-10T00:01:40.003Z",
+              "name": "chat",
+              "span_id": "0101010101010101",
+              "span_kind": "chain",
+              "start_time": "2026-02-10T00:01:40Z",
+              "status": "ok",
+              "tags": [
+                "golden"
+              ]
+            },
+            {
+              "end_time": "2026-02-10T00:01:40.002Z",
+              "model": "model-a",
+              "name": "llm",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0202020202020202",
+              "span_kind": "llm",
+              "start_time": "2026-02-10T00:01:40.001Z",
+              "status": "ok",
+              "tags": [],
+              "total_tokens": 10
+            },
+            {
+              "end_time": "2026-02-10T00:01:40.003Z",
+              "name": "lookup",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0303030303030303",
+              "span_kind": "tool",
+              "start_time": "2026-02-10T00:01:40.002Z",
+              "status": "ok",
+              "tags": []
+            }
+          ],
+          "span_payloads": [
+            {
+              "attributes": {},
+              "environment": "golden",
+              "span_id": "0101010101010101"
+            },
+            {
+              "attributes": {},
+              "operation": "chat",
+              "provider": "golden-provider",
+              "span_id": "0202020202020202"
+            },
+            {
+              "attributes": {},
+              "span_id": "0303030303030303"
+            }
+          ]
+        },
+        "00080008000800080008000800080008": {
+          "truncated": false,
+          "spans": [
+            {
+              "end_time": "2026-02-10T00:03:20.003Z",
+              "name": "chat",
+              "span_id": "0101010101010101",
+              "span_kind": "chain",
+              "start_time": "2026-02-10T00:03:20Z",
+              "status": "ok",
+              "tags": [
+                "golden"
+              ]
+            },
+            {
+              "end_time": "2026-02-10T00:03:20.002Z",
+              "model": "model-a",
+              "name": "llm",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0202020202020202",
+              "span_kind": "llm",
+              "start_time": "2026-02-10T00:03:20.001Z",
+              "status": "ok",
+              "tags": [],
+              "total_tokens": 6
+            },
+            {
+              "end_time": "2026-02-10T00:03:20.003Z",
+              "name": "lookup",
+              "parent_span_id": "0101010101010101",
+              "span_id": "0303030303030303",
+              "span_kind": "tool",
+              "start_time": "2026-02-10T00:03:20.002Z",
+              "status": "ok",
+              "tags": []
+            }
+          ],
+          "span_payloads": [
+            {
+              "attributes": {},
+              "environment": "golden",
+              "span_id": "0101010101010101"
+            },
+            {
+              "attributes": {},
+              "operation": "chat",
+              "provider": "golden-provider",
+              "span_id": "0202020202020202"
+            },
+            {
+              "attributes": {},
+              "span_id": "0303030303030303"
+            }
+          ]
+        }
+      },
+      "spans": [
+        {
+          "name": "chat",
+          "session_id": "s-3",
+          "span_id": "0101010101010101",
+          "span_kind": "chain",
+          "start_time": "2026-02-10T00:01:40Z",
+          "status": "ok",
+          "trace_id": "00070007000700070007000700070007",
+          "user_id": "u-3"
+        },
+        {
+          "cost_total": 0.25,
+          "name": "llm",
+          "session_id": "s-3",
+          "span_id": "0202020202020202",
+          "span_kind": "llm",
+          "start_time": "2026-02-10T00:01:40.001Z",
+          "status": "ok",
+          "total_tokens": 10,
+          "trace_id": "00070007000700070007000700070007",
+          "user_id": "u-3"
+        },
+        {
+          "name": "lookup",
+          "session_id": "s-3",
+          "span_id": "0303030303030303",
+          "span_kind": "tool",
+          "start_time": "2026-02-10T00:01:40.002Z",
+          "status": "ok",
+          "trace_id": "00070007000700070007000700070007",
+          "user_id": "u-3"
+        },
+        {
+          "name": "chat",
+          "session_id": "s-3",
+          "span_id": "0101010101010101",
+          "span_kind": "chain",
+          "start_time": "2026-02-10T00:03:20Z",
+          "status": "ok",
+          "trace_id": "00080008000800080008000800080008",
+          "user_id": "u-3"
+        },
+        {
+          "cost_total": 0.25,
+          "name": "llm",
+          "session_id": "s-3",
+          "span_id": "0202020202020202",
+          "span_kind": "llm",
+          "start_time": "2026-02-10T00:03:20.001Z",
+          "status": "ok",
+          "total_tokens": 6,
+          "trace_id": "00080008000800080008000800080008",
+          "user_id": "u-3"
+        },
+        {
+          "name": "lookup",
+          "session_id": "s-3",
+          "span_id": "0303030303030303",
+          "span_kind": "tool",
+          "start_time": "2026-02-10T00:03:20.002Z",
+          "status": "ok",
+          "trace_id": "00080008000800080008000800080008",
+          "user_id": "u-3"
+        }
+      ],
+      "scores": [
+        {
+          "created_at": "2026-02-10T00:08:20Z",
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e5",
+          "target": "trace",
+          "trace_id": "00070007000700070007000700070007",
+          "value_num": 0.25
+        }
+      ],
+      "latest_scores": [
+        {
+          "name": "quality",
+          "score_id": "018f6b4e-7c1a-7c1a-8c1a-0000000000e5",
+          "target_key": "00070007000700070007000700070007",
+          "value_num": 0.25
+        }
+      ],
+      "sessions": [
+        {
+          "cost_total": 0.5,
+          "error_count": 0,
+          "session_id": "s-3",
+          "total_tokens": 16,
+          "trace_count": 2
+        }
+      ],
+      "users": [
+        {
+          "trace_count": 2,
+          "user_id": "u-3"
+        }
+      ],
+      "kpis": [
+        {
+          "name": "Traces",
+          "value": 2.0,
+          "previous": null
+        },
+        {
+          "name": "ErrorRate",
+          "value": 0.0,
+          "previous": null
+        },
+        {
+          "name": "LatencyP95",
+          "value": 3000000.0,
+          "previous": null
+        },
+        {
+          "name": "CostTotal",
+          "value": 0.5,
+          "previous": null
+        },
+        {
+          "name": "TotalTokens",
+          "value": 16.0,
+          "previous": null
+        }
+      ]
+    }
+  },
+  "dropped": {
+    "018f6b4e-7c1a-7c1a-8c1a-0000000000a3": {
+      "trace_list": []
+    }
+  },
+  "deletions": {
+    "018f6b4e-7c1a-7c1a-8c1a-0000000000d1": "applied",
+    "018f6b4e-7c1a-7c1a-8c1a-0000000000d2": "pending"
+  },
+  "media": {
+    "project": "018f6b4e-7c1a-7c1a-8c1a-0000000000a1",
+    "sha256": "19952f3268260cf7ccdb24faf3f10754aa207533602a51afb448258873cddc47",
+    "bytes_len": 15
+  },
+  "cache": {
+    "name": "golden-cache.cetra",
+    "location": "tables/spans/golden-cache.cetra",
+    "size": 4096
+  },
+  "catalog": {
+    "data_files": [
+      [
+        "scores",
+        1,
+        "active",
+        2
+      ],
+      [
+        "spans",
+        0,
+        "active",
+        1
+      ],
+      [
+        "spans",
+        1,
+        "active",
+        2
+      ],
+      [
+        "spans",
+        1,
+        "obsolete",
+        3
+      ],
+      [
+        "traces",
+        0,
+        "active",
+        1
+      ],
+      [
+        "traces",
+        1,
+        "active",
+        2
+      ],
+      [
+        "traces",
+        1,
+        "obsolete",
+        3
+      ]
+    ],
+    "retention_watermarks": [
+      [
+        "018f6b4e-7c1a-7c1a-8c1a-0000000000a2",
+        "2026-02-10"
+      ]
+    ],
+    "projects": [
+      [
+        "018f6b4e-7c1a-7c1a-8c1a-0000000000a3",
+        "dropped"
+      ]
+    ],
+    "media": [
+      [
+        "018f6b4e-7c1a-7c1a-8c1a-0000000000a1",
+        "19952f3268260cf7ccdb24faf3f10754aa207533602a51afb448258873cddc47",
+        "image/png",
+        15
+      ]
+    ],
+    "applied_migrations": 8
+  }
+}
