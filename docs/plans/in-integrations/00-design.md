@@ -194,7 +194,7 @@ Counts are how many of the seven competitors list the integration. "Route" is wh
 | Vercel AI Gateway | 4 | AI SDK or OpenAI client; its trace drain (OTLP/HTTP, Pro and Enterprise, no content) is setup only | D-IN-2, D-IN-13; the drain's `vercel.ai_gateway.cost.total` is not read |
 | Kong AI Gateway | 3 | `opentelemetry` plugin (GenAI semconv) | page setup only: the captures need Docker, which the capture machine lacks (D-IN-25) |
 | Helicone | 3 | OpenAI client (no OTLP export) | D-IN-2, D-IN-13 |
-| Cloudflare AI Gateway | 1 | OpenAI client; its OTLP export is setup only, with its gaps listed | `gen_ai.model.provider`, `gen_ai.prompt_json` and `gen_ai.completion_json` not read: no recorded export exists |
+| Cloudflare AI Gateway | 1 | OpenAI client; its OTLP export is setup only, with its gaps listed | `gen_ai.model.provider`, `gen_ai.prompt_json` and `gen_ai.completion_json` not read: no recorded export exists (read since D-IN-34, from Latitude's recorded shapes) |
 | Bifrost | 1 | `otel` plugin, `trace_type: genai_extension`; captured (M5) | root span a chain, flattened tool calls, `bifrost.cost.*` (D-IN-25, D-IN-16) |
 | Envoy AI Gateway | 1 | OpenInference by default, GenAI opt-in; captured (M5, `aigw` with Envoy) | none: its keys are already read; the model column shows the response model (rule E1 not applied) |
 | OrcaRouter, Anannas AI, Pydantic AI Gateway | 1 each | no page and no host row: OrcaRouter and Anannas AI get one appendix line each (D-IN-25), Pydantic AI Gateway is merged into the Pydantic AI page | — |

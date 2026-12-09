@@ -18,7 +18,6 @@ use crate::payload::parse_tool_arguments;
 ///
 /// [`ConvertError::NotAnArray`] when `value` is not an array.
 /// [`ConvertError::NotAMessage`] when an element has no string `role`.
-#[allow(dead_code)] // A later convention phase calls this.
 pub(crate) fn anthropic_messages(
     value: &Json,
     system: Option<&Json>,

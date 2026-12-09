@@ -14,10 +14,9 @@ mod openinference;
 mod openllmetry;
 mod vercel;
 
-// Later convention phases call the converters.
-#[allow(unused_imports)]
 pub(crate) use anthropic::anthropic_messages;
 pub(crate) use converse::{converse_message, converse_text};
+// Later convention phases call the converters.
 #[allow(unused_imports)]
 pub(crate) use gemini::{gemini_contents, gemini_system_instruction};
 pub(crate) use openai::{ConvertError, openai_messages};

@@ -1,0 +1,84 @@
+{
+  "spans": [
+    {
+      "project_id": "01900000-0000-7000-8000-000000000001",
+      "trace_id": "b4c2208f7b3f4c9f976d4faa4f3a2427",
+      "span_id": "7d7662e21d063fd9",
+      "name": "cf.aig.request",
+      "span_kind": "llm",
+      "start_time": "2025-12-31T23:59:51.000000000Z",
+      "end_time": "2025-12-31T23:59:52.400000000Z",
+      "status": "unset",
+      "service_name": "ai-gateway",
+      "provider": "anthropic",
+      "request_model": "anthropic/claude-sonnet-5",
+      "operation": "chat",
+      "input_tokens": 15,
+      "output_tokens": 128,
+      "total_tokens": 143,
+      "cost_total": 0.00131,
+      "cost_source": "reported",
+      "input": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"What is a gateway?\"}]}]",
+      "input_format": "messages",
+      "output": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"A gateway sits between an app and its model providers.\"}],\"finish_reason\":\"max_tokens\"}]",
+      "output_format": "messages",
+      "input_preview": "What is a gateway?",
+      "output_preview": "A gateway sits between an app and its model providers.",
+      "attributes": {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "anthropic",
+        "gen_ai.request.model": "anthropic/claude-sonnet-5",
+        "gen_ai.usage.cost": "0.00131",
+        "gen_ai.usage.input_tokens": "15",
+        "gen_ai.usage.output_tokens": "128"
+      },
+      "scope_name": "ai",
+      "conventions": [
+        "genai"
+      ],
+      "ingest_time": "2026-01-01T00:00:00.000000000Z",
+      "schema_version": 2
+    },
+    {
+      "project_id": "01900000-0000-7000-8000-000000000001",
+      "trace_id": "b4c2208f7b3f4c9f976d4faa4f3a2427",
+      "span_id": "110763ce674f4de0",
+      "name": "cf.aig.request",
+      "span_kind": "llm",
+      "start_time": "2025-12-31T23:59:53.000000000Z",
+      "end_time": "2025-12-31T23:59:54.400000000Z",
+      "status": "unset",
+      "service_name": "ai-gateway",
+      "provider": "cloudflare",
+      "request_model": "@cf/openai/gpt-oss-120b",
+      "operation": "chat",
+      "input_tokens": 73,
+      "output_tokens": 41,
+      "total_tokens": 114,
+      "cost_total": 0.0000563,
+      "cost_source": "reported",
+      "input": "[{\"role\":\"user\",\"parts\":[{\"type\":\"text\",\"content\":\"Say hi in one sentence.\"}]}]",
+      "input_format": "messages",
+      "output": "[{\"role\":\"assistant\",\"parts\":[{\"type\":\"text\",\"content\":\"Hello there.\"}],\"finish_reason\":\"stop\"}]",
+      "output_format": "messages",
+      "input_preview": "Say hi in one sentence.",
+      "output_preview": "Hello there.",
+      "attributes": {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "internal-workers-ai",
+        "gen_ai.request.model": "@cf/openai/gpt-oss-120b",
+        "gen_ai.usage.cost": "0.0000563",
+        "gen_ai.usage.input_tokens": "73",
+        "gen_ai.usage.output_tokens": "41"
+      },
+      "scope_name": "ai",
+      "conventions": [
+        "genai"
+      ],
+      "ingest_time": "2026-01-01T00:00:00.000000000Z",
+      "schema_version": 2
+    }
+  ],
+  "media": [],
+  "rejected_spans": 0
+}
