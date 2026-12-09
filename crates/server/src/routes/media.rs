@@ -66,7 +66,7 @@ async fn get_media(
         .get(RANGE)
         .and_then(|value| value.to_str().ok())
         .map_or(RangeAnswer::Whole, |header| parse_range(header, size));
-    let mut response_headers = media_headers(&blob.mime_type);
+    let mut response_headers = media_headers(&blob.mime_type, &path.sha256);
     match range {
         RangeAnswer::Whole => Ok((StatusCode::OK, response_headers, blob.bytes).into_response()),
         RangeAnswer::Part {
@@ -185,33 +185,69 @@ fn part_of(bytes: &Bytes, start: u64, end_inclusive: u64) -> Result<Bytes, ApiEr
     }
 }
 
-/// `inline` for the types a browser shows without running anything from them (D-RL-4):
-/// images other than SVG, audio, video and PDF. Any other declared type downloads.
-fn disposition(mime_type: &str) -> &'static str {
-    let essence = mime_type
+/// The MIME type without parameters, lowercased.
+fn essence(mime_type: &str) -> String {
+    mime_type
         .split(';')
         .next()
         .unwrap_or_default()
         .trim()
-        .to_ascii_lowercase();
+        .to_ascii_lowercase()
+}
+
+/// `inline` for the types a browser shows without running anything from them (D-RL-4):
+/// images other than SVG, audio, video and PDF. Any other declared type downloads as
+/// `attachment; filename="<sha256>.<extension>"`, so the saved file keeps a usable name.
+/// `sha256` is the path's validated 64 lowercase hex digits.
+fn disposition(mime_type: &str, sha256: &str) -> HeaderValue {
+    let essence = essence(mime_type);
     let inline = (essence.starts_with("image/") && essence != "image/svg+xml")
         || essence.starts_with("audio/")
         || essence.starts_with("video/")
         || essence == "application/pdf";
-    if inline { "inline" } else { "attachment" }
+    if inline {
+        return HeaderValue::from_static("inline");
+    }
+    let value = format!("attachment; filename=\"{sha256}.{}\"", extension(&essence));
+    // Hex digits and a fixed ASCII extension: always a valid header value.
+    HeaderValue::from_str(&value).unwrap_or_else(|_| HeaderValue::from_static("attachment"))
+}
+
+/// The file extension of a downloaded media type: the usual one for common types, `txt` for
+/// other text, `bin` for anything else.
+fn extension(essence: &str) -> &'static str {
+    match essence {
+        "image/svg+xml" => "svg",
+        "text/html" => "html",
+        "text/csv" => "csv",
+        "text/markdown" => "md",
+        "text/css" => "css",
+        "text/javascript" | "application/javascript" => "js",
+        "text/xml" | "application/xml" => "xml",
+        "text/yaml" | "application/yaml" | "application/x-yaml" => "yaml",
+        "application/json" => "json",
+        "application/x-ndjson" | "application/jsonl" => "jsonl",
+        "application/zip" => "zip",
+        "application/gzip" => "gz",
+        "application/msword" => "doc",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document" => "docx",
+        "application/vnd.ms-excel" => "xls",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" => "xlsx",
+        "application/vnd.ms-powerpoint" => "ppt",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation" => "pptx",
+        other if other.starts_with("text/") => "txt",
+        _ => "bin",
+    }
 }
 
 /// The headers of every media answer.
-fn media_headers(mime_type: &str) -> HeaderMap {
+fn media_headers(mime_type: &str, sha256: &str) -> HeaderMap {
     let content_type = HeaderValue::from_str(mime_type)
         .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
     let mut headers = HeaderMap::new();
     headers.insert(CONTENT_TYPE, content_type);
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    headers.insert(
-        CONTENT_DISPOSITION,
-        HeaderValue::from_static(disposition(mime_type)),
-    );
+    headers.insert(CONTENT_DISPOSITION, disposition(mime_type, sha256));
     headers.insert(CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
     headers.insert(
         CACHE_CONTROL,
@@ -290,11 +326,40 @@ mod tests {
             "audio/mpeg",
             "video/mp4",
         ] {
-            assert_eq!(disposition(mime_type), "inline", "{mime_type}");
+            assert_eq!(disposition(mime_type, SHA), "inline", "{mime_type}");
         }
-        for mime_type in ["image/svg+xml", "text/html", "application/octet-stream"] {
-            assert_eq!(disposition(mime_type), "attachment", "{mime_type}");
+        for (mime_type, extension) in [
+            ("image/svg+xml", "svg"),
+            ("text/html", "html"),
+            ("text/plain; charset=utf-8", "txt"),
+            ("text/x-python", "txt"),
+            ("Application/JSON", "json"),
+            (
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "docx",
+            ),
+            ("application/octet-stream", "bin"),
+            ("application/x-unknown", "bin"),
+        ] {
+            assert_eq!(
+                disposition(mime_type, SHA),
+                format!("attachment; filename=\"{SHA}.{extension}\"").as_str(),
+                "{mime_type}"
+            );
         }
+    }
+
+    #[test]
+    fn an_attachment_answer_names_the_file() {
+        let headers = media_headers("application/json", SHA);
+        assert_eq!(
+            headers.get(CONTENT_DISPOSITION).map(HeaderValue::as_bytes),
+            Some(format!("attachment; filename=\"{SHA}.json\"").as_bytes())
+        );
+        assert_eq!(
+            headers.get(CONTENT_TYPE).map(HeaderValue::as_bytes),
+            Some(&b"application/json"[..])
+        );
     }
 
     #[test]

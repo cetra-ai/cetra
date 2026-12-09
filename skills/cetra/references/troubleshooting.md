@@ -45,6 +45,11 @@ Diagnose missing traces, missing costs, HTTP error codes, health checks, and slo
   ```bash
   cetra debug-bundle --config /etc/cetra/cetra.toml
   ```
+  The Docker image and the Helm chart run with a read-only root file system, so write the bundle to standard output (`--output -`) and save it on your machine:
+  ```bash
+  docker compose exec -T cetra cetra debug-bundle --output - > cetra-debug.json
+  kubectl exec statefulset/cetra -- cetra debug-bundle --output - > cetra-debug.json
+  ```
 
 ## Getting support
 

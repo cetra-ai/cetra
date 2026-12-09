@@ -2,6 +2,8 @@
 
 Status: plan, 2026-12-08. Decisions answered by the user on 2026-12-08 (below).
 
+**Amended 2026-12-09 (user, after the code review):** the OTLP body bound of D-RL-1 is no longer a 30 s total deadline answered `400`. An OTLP body, HTTP or gRPC, fails after 30 s without a byte or 5 minutes in all, answered `408` with `Connection: close` (gRPC `DEADLINE_EXCEEDED`), and gRPC's 30 s `Server::timeout` is removed. D-RL-1 in `docs/mvp-decisions.md` and spec 02 are the source of truth; P3's text below is the original plan.
+
 ## Summary
 
 A six-part review before the first stable release, 0.1.0, found the product sound (end-to-end smoke test passed, security review 0 critical and 0 high) and listed must-fix items and about 50 minors across docs, security hardening, repository hygiene and the release process. This plan triages every finding, then fixes what is worth fixing in seven phases: decisions, specs and release docs (P1); release pipeline and packaging (P2); HTTP read timeouts (P3); SQL view memory (P4); smaller server hardening (P5); website and README docs (P6); repository hygiene and community files (P7). It also records the user's decision to freeze the storage format at 0.1.0. It is one PR; tagging and publishing stay with the user.
@@ -43,11 +45,11 @@ Out of scope (the user's, or later work):
 | D-CF-10 (new, P1) | The wire written by 0.1.0 is `v1`, final (user, 2026-12-08) |
 | D-N-6 | Stable tags publish a non-draft release; amended by D-N-40 |
 | D-N-40 (new, P1) | Every release starts as a draft; a stable one is published by hand once PyPI and npm are green; `verify` needs a green CI run; Compose files are downloaded from the tag (user, 2026-12-08) |
-| D-RL-1 (new) | 620 s header read timeout on every HTTP listener (idle keep-alive included); 30 s OTLP/HTTP body deadline; HTTP/1.1 only |
+| D-RL-1 (new) | 620 s header read timeout on every HTTP listener (idle keep-alive included); OTLP body timeouts (amended 2026-12-09: 30 s idle, 5 min total, 408); HTTP/1.1 only |
 | D-RL-2 (new) | SQL view rows are charged to the query memory pool |
 | D-RL-3 (new) | API answers carry `Cache-Control: no-store` (unless set) and `nosniff` |
 | D-RL-4 (new) | Media is `inline` only for image (not SVG), audio, video and PDF |
-| D-RL-5 (new) | At most 100 invitations per org per 24 h |
+| D-RL-5 (new) | Invitations per org: a burst of 100, refilled over 24 h |
 | D-RL-6 (new) | Contributions: inbound = outbound per directory, with a DCO sign-off (user, 2026-12-08) |
 | D-RL-7 (new) | The 72 h soak does not gate 0.1.0 (user, 2026-12-08) |
 | D-RL-8 (new) | Warn once when `X-Forwarded-For` arrives and `trusted_proxies` is empty |

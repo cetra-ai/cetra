@@ -92,7 +92,7 @@ docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 
   ghcr.io/cetra-ai/cetra:latest
 ```
 
-Next: instrument any app with [140+ integrations](https://cetra.sh/integrations/) (Python, TypeScript, OTel, LangChain, Vercel AI SDK), trace [10 coding agents](https://cetra.sh/coding-agents/), or deploy on [Kubernetes & S3](https://cetra.sh/docs/self-hosting/deploy/).
+Next: instrument any app with [130+ integrations](https://cetra.sh/integrations/) (Python, TypeScript, OTel, LangChain, Vercel AI SDK), trace [10 coding agents](https://cetra.sh/coding-agents/), or deploy on [Kubernetes & S3](https://cetra.sh/docs/self-hosting/deploy/).
 
 <sub>Release builds send one anonymous daily heartbeat (`CETRA_TELEMETRY=off` to disable; details in [Telemetry](https://cetra.sh/docs/self-hosting/security-and-telemetry/#telemetry-and-crash-reports)).</sub>
 

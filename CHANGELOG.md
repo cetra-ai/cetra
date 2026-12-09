@@ -24,14 +24,14 @@ First stable release. cetra is an LLM observability and evaluation platform that
 - The traces page's "Send your first trace" screen shows a spinner beside "Waiting for the first trace…", like the setup screen, so it is clear the page is listening.
 - Browser feedback (`@cetra-ai/sdk/browser` `feedback()`) no longer requires `baseUrl` when called with a Cloud `pk-cetra-<cell>-…` public key.
 - `npx @cetra-ai/cli init` and the web UI SDK setup snippets omit `CETRA_BASE_URL` on Cloud cells while keeping it for self-hosted instances and raw OpenTelemetry exporters.
-- An OTLP/HTTP request body must arrive within 30 seconds; a stalled one is answered `400` and frees its share of the ingest budget. Every HTTP listener closes a connection that sends no complete request headers within 620 seconds, idle keep-alive time included. The main and OTLP/HTTP ports serve HTTP/1.1 only: cleartext HTTP/2 is no longer accepted there (gRPC keeps its own port) (D-RL-1).
+- An OTLP request body (HTTP or gRPC) that sends no bytes for 30 seconds, or is still arriving after 5 minutes, is answered `408` (gRPC `DEADLINE_EXCEEDED`), which exporters retry, and frees its share of the ingest budget; a slow but moving upload is read to the end. The gRPC listener's 30-second whole-request timeout is gone. Every HTTP listener closes a connection that sends no complete request headers within 620 seconds, idle keep-alive time included. The main and OTLP/HTTP ports serve HTTP/1.1 only: cleartext HTTP/2 is no longer accepted there (gRPC keeps its own port) (D-RL-1).
 - The `dataset_items` and `experiment_items` SQL views count against the query's memory budget (`storage.query.max_memory`); a view that does not fit answers `422 query_too_large` (D-RL-2).
 - API answers carry `Cache-Control: no-store` (unless the route sets its own) and `X-Content-Type-Options: nosniff` (D-RL-3).
-- Media files that are not an image (SVG included), audio, video or PDF download as attachments instead of opening in the browser (D-RL-4).
+- Media files that are not an image (SVG included), audio, video or PDF download as attachments named `<sha256>.<extension>` instead of opening in the browser (D-RL-4).
 - An org can create 100 invitations at once, and the allowance refills over 24 hours (D-RL-5).
 - `cetra serve` logs a warning when requests carry `X-Forwarded-For` while `trusted_proxies` is empty (D-RL-8).
 - GitHub releases are created as drafts and published once the SDK packages are out (D-N-40).
-- The Compose service runs with a read-only root file system, no Linux capabilities and `no-new-privileges`.
+- The Compose service runs with a read-only root file system (SQLite's temporary files go to an anonymous volume at `/tmp`), no Linux capabilities and `no-new-privileges`.
 - The Docker image carries OCI labels (source, version, revision, licences).
 - `install.sh` retries failed downloads and times out a stuck connection.
 
