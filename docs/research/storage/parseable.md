@@ -1,6 +1,6 @@
 # Parseable storage layer — research notes for cetra spec 03
 
-Repo: `/home/sebastien/travaux/parseable`, HEAD `503fa56` (v3.2.1), last commit **2026-09-18**. Same dependency family as ours: DataFusion 55, arrow/parquet 59.2, object_store 0.13.2 (`Cargo.toml` lines 12-30). All paths below are relative to `src/`.
+Repo: `~/travaux/parseable`, HEAD `503fa56` (v3.2.1), last commit **2026-09-18**. Same dependency family as ours: DataFusion 55, arrow/parquet 59.2, object_store 0.13.2 (`Cargo.toml` lines 12-30). All paths below are relative to `src/`.
 
 Shape in one paragraph: per-stream (= dataset/table), per-node **staging directory** of Arrow IPC stream files (`.arrows`), one file per (schema-hash, minute, custom partition values, host). Once a minute a "local sync" closes the previous minute's writers and converts each minute group into one Parquet file in staging. Every 30 s an "object store sync" uploads staged Parquet files, appends their stats to a per-day, per-node **JSON manifest** (zstd) on the object store, then updates the stream's **snapshot** (the list of manifests) in `stream.json`, then deletes the local file. Queries union an in-memory buffer + staged Parquet (only if the query touches the last 5 min) + optional hot-tier local copies + object-store Parquet chosen via manifest stats. There is **no WAL with checksums, no fsync, no compaction, and no row-level delete**.
 

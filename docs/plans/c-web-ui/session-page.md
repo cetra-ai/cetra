@@ -6,7 +6,7 @@ Implementers: the `glm-5-3` agent (Haiku when GLM has no credit), one phase at a
 
 ## Prerequisites
 
-- Worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/session-page`, branch `claude/session-page`, cut from `origin/main` at `cc7a755`.
+- Worktree `.claude/worktrees/session-page`, branch `claude/session-page`, cut from `origin/main` at `cc7a755`.
 
 ## Read first
 

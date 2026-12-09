@@ -3,7 +3,7 @@
 **Summary.** This milestone adds what a self-hosted cetra sends to us by default: an anonymous daily heartbeat. It brings the `[telemetry]` table (`heartbeat`, `endpoint`), the switchboard that decides at startup what may go to us (`CETRA_TELEMETRY`, `DO_NOT_TRACK`, restore mode, CI and debug builds, then the config; fail closed), the shared build and host facts (with the process uptime), the buckets, the instance id in `instance_settings`, the heartbeat payload and the queries that fill it, its schedule and HTTP client, and the startup notice that the stdout filter always lets through. It sets `CETRA_TELEMETRY=off` in every script that starts a server for a test, and documents everything: a Telemetry page, the configuration reference, the marketing and docs claims that become false, the README, the CHANGELOG with an upgrade note, specs 04 and 12, D-W-18, and the requests to track Q. Crash reports (M5), the debug-bundle preview (M3) and product-analytics counts (M6) build on these types later.
 
 **Prerequisites.**
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`. M1 (self-monitoring, `docs/plans/tl-telemetry/01-m1-self-monitoring-logs.md`) runs in parallel in the same checkout. Its phases named here, by their IDs in that plan:
+- Work in `.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`. M1 (self-monitoring, `docs/plans/tl-telemetry/01-m1-self-monitoring-logs.md`) runs in parallel in the same checkout. Its phases named here, by their IDs in that plan:
   - **TL1.2** (the `[self_monitoring]` configuration) is committed before **TL4.3** starts. TL1.2 adds `self_monitoring: SelfMonitoringConfig::default()` to the three `ServerConfig { … }` literals (`test_support/mod.rs` twice, `ingest/fixtures_tests.rs` once), makes `load_from` `pub(crate)`, and adds `pub(crate) fn parse_otlp_endpoint`. TL4.3 adds only the `telemetry` field to those literals.
   - **TL1.3** (creates `crates/server/src/observability/mod.rs` and `pub mod observability;` in `lib.rs`) is committed before **TL4.1** starts. M4 never edits `lib.rs`.
   - **TL1.5** (`crates/server/src/observability/subscriber.rs`: `capped_filter`, `log_filter` (stdout), `export_filter`, `build`) is committed before **TL4.7** starts.
@@ -1609,7 +1609,7 @@ In `serve.rs` tests:
 - `docs/spec/04-metadata-db.md`
 - `docs/spec/12-operations.md`
 - `docs/mvp-decisions.md` (the D-W-18 row only)
-- `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/tl-requests-for-q.md` (new; outside the repo, not committed)
+- `<session-notes>/tl-requests-for-q.md` (new; outside the repo, not committed)
 
 **Steps.**
 1. `README.md`, § "Run it from source": after the paragraph that ends "Its data goes to `./cetra-data`.", add a paragraph:

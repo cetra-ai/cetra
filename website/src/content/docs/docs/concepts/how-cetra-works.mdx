@@ -10,7 +10,7 @@ cetra runs as **one binary on one data directory**. OTLP ingestion, WAL, columna
 
 <Diagram
   svg={architecture}
-  alt="Architecture of cetra: applications send OTLP spans to the single cetra binary, which normalizes them, commits to the WAL and live memtable before returning 200 OK, flushes native Statam columnar files to local disk or S3 indexed by catalog.db, serves trace queries through the vectorized cetra-query engine, and stores application metadata separately in SQLite meta.db read by the server layer for UI, REST API, SQL, evaluators, alerts, and MCP."
+  alt="Architecture of cetra: applications send OTLP spans to the single cetra binary, which normalizes them, commits to the WAL and live memtable before returning 200 OK, flushes native cetra-format columnar files (.cetra) to local disk or S3 indexed by catalog.db, serves trace queries through the vectorized cetra-query engine, and stores application metadata separately in SQLite meta.db read by the server layer for UI, REST API, SQL, evaluators, alerts, and MCP."
   caption="End-to-end span lifecycle inside a single cetra binary."
 />
 

@@ -87,7 +87,7 @@ Read from its published package (`T/lmnr-plugin/`), not copied.
 - Export: `{ id: "laminar", setup: setupV2, server: serverV1 }` (`dist/index.mjs`, the last block). The same dual shape as the prototype.
 - **v2 path** (`setupV2`): `ctx.session.hook("prompt" | "context" | "compaction")`, `ctx.event.subscribe(...)`, one `opencode turn` span per execution, `ai.llm <provider>:<model>` spans per `session.step.*`, a tool span per `session.tool.called`, usage from `session.step.ended.data.tokens`. Its usage code adds cache read and write to `input` (`usageAttributes`), so `TokenUsageInfo.input` excludes cache in v2. Sent through the Laminar SDK (gRPC/HTTP), not OTLP.
 - **v1 path** (`serverV1`): its `config` hook **turns on `experimental.openTelemetry`** and builds spans from OpenCode's built-in AI-SDK telemetry plus a Laminar span processor, keyed by session id. Its `event` hook flushes on `session.idle`.
-- Its frontend parser (`/home/sebastien/github/lmnr/frontend/lib/spans/types/opencode.ts`, lines 1-70) expects the v2 `LLM.Message` shape: `role` plus `content` parts of type `text`, `reasoning`, `tool-call` (`id`, `name`, `input`), `tool-result`, `media`. The prototype sends the v2 `context` messages as-is, and the normalizer parsed them (`X/v2-final` input).
+- Its frontend parser (`~/github/lmnr/frontend/lib/spans/types/opencode.ts`, lines 1-70) expects the v2 `LLM.Message` shape: `role` plus `content` parts of type `text`, `reasoning`, `tool-call` (`id`, `name`, `input`), `tool-result`, `media`. The prototype sends the v2 `context` messages as-is, and the normalizer parsed them (`X/v2-final` input).
 - Laminar reads `LMNR_PROJECT_API_KEY` from the environment or from `.env` files (**docs**: README). It does nothing without a key.
 
 ## 6. Prototype and runs
@@ -173,6 +173,6 @@ Downloads and reads outside the sandbox, all from the allowed sources:
 - npm registry (`registry.npmjs.org`): metadata (`npm view`) for `opencode-ai`, `@opencode-ai/plugin`, `@opencode-ai/sdk`, `@opencode/cli`, `@opencode-ai/cli`, `@lmnr-ai/opencode-plugin`, `opencode`; tarballs (`npm pack`) for `opencode-ai@1.19.6`, `@opencode-ai/plugin@1.19.6`, `@opencode-ai/sdk@1.19.6`, `@lmnr-ai/opencode-plugin@0.2.0`. Hashes in § 1.
 - `opencode.ai` (reads only, through WebFetch and the Browser pane): `https://opencode.ai/docs/plugins/`, `https://opencode.ai/install` (redirect reported, not followed), `https://opencode.ai/v2/install`, `https://opencode.ai/v2/docs/plugins`, plus the Browser pane's `https://opencode.ai/docs` and `/v2/docs/plugins`.
 - **Not fetched:** the raw GitHub file that `opencode.ai/install` redirects to (`raw.githubusercontent.com/anomalyco/opencode/refs/heads/v1/install`). It is not an allowed download source for this spike; its content is open (§ 8 item 10 and § 3).
-- Local reads: `E/m7c/src/opencode-src` (the v2.3.0 tree, prior spike), `/home/sebastien/github/lmnr/frontend/lib/spans/types/opencode.ts`.
+- Local reads: `E/m7c/src/opencode-src` (the v2.3.0 tree, prior spike), `~/github/lmnr/frontend/lib/spans/types/opencode.ts`.
 
 Nothing was committed, pushed or published.

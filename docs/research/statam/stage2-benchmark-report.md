@@ -3,7 +3,7 @@
 - **Date:** 2026-11-26
 - **Branch / Worktree:** `statam` (`.claude/worktrees/statam`, branched from `qe-query-engine` `8b35811`)
 - **Pass:** Optimization **Pass 6b** (Passes 1–6b, 5 `inherit` cold code reviews completed, all blockers/majors/minors resolved)
-- **Benchmark Host (`precision-5770-vm`):** Linux `x86_64`, 12th Gen Intel Core i7-12800H (20 logical CPUs, AVX2), 54 GiB RAM, `--release` (`O3` + thinLTO), quiet host
+- **Benchmark Host (`x86-dev-vm`):** Linux `x86_64`, 12th Gen Intel Core i7-12800H (20 logical CPUs, AVX2), 54 GiB RAM, `--release` (`O3` + thinLTO), quiet host
 - **Formats Benchmarked (7 total):**
   1. `pq_default` — Apache Parquet `59.3` default writer (`ZSTD(3)`)
   2. `pq_tuned` — Apache Parquet `59.3` tuned writer (`ZSTD(3)`, smaller pages/RGs)
@@ -24,7 +24,7 @@
 
 ## 1. Executive Summary — Stage 2 Scorecard (Pass 6b)
 
-| Gate | Requirement | Status | Observed Result (`precision-5770-vm`, real SWE-agent + oasst2) |
+| Gate | Requirement | Status | Observed Result (`x86-dev-vm`, real SWE-agent + oasst2) |
 |---:|---|---|---|
 | **1. Size** | Strictly smaller than ALL 3 Parquet baselines on `W1`–`W3`; `<= +5%` on `W4` | **PASS** | `W1_agents`: **-27.4%** (`101.1×`); `W2_chat_4files`: **-11.2%** (#1 of all 7 formats); `W3_spans`: **-6.5%**; `W3_scores`: **-10.7%**; `W4_adversarial`: **+1.0%**; `W4_1row`: **-77% to -80%** (`3.9/4.4 KiB` vs `19.3–20.5 KiB`) |
 | **2. Write Speed** | `L0Fast` strictly faster than `pq_cetra` on all workloads; `L1Compact` competitive at honest `Zstd(3)` | **PASS** | `L0Fast` (1 thread): `W1` **1.69×**, `W2` **2.68×**, `W3_spans` **1.19×**, `W3_scores` **1.41×**, `W4` **1.40×**, `W4_1row` **9.3×**. `L1Compact` (1 thread): `W1` **1.48×** faster than `pq_cetra`, `W3_spans` **0.88×**, `W3_scores` **0.85×**, `W2` **0.68×** |
@@ -169,7 +169,7 @@
 
 ---
 
-## 7. Pass 7 (Option C) — Bounded Multi-Threaded Writer (`write_threads`, `precision-5770-vm`)
+## 7. Pass 7 (Option C) — Bounded Multi-Threaded Writer (`write_threads`, `x86-dev-vm`)
 
 Added opt-in `WriteOptions::write_threads` and `PackWriteOptions::write_threads` (default `1`, zero new dependencies via `std::thread::scope`, bounded `<= 32 MiB` queued raw frames, automatic single-threaded inline fast path for tiny flushes `< 1,024` rows). Produces **100% bit-for-bit identical `.statam` and `.stpk` files** across thread counts (`97` unit tests + `2` fuzz-replay tests passing).
 
@@ -209,7 +209,7 @@ Added zero-wire-change sparse `PayloadRefs` decoding (`decode_payload_refs_selec
 
 ---
 
-## 9. External Industry Benchmarks (Parquet & Vortex Suites, `precision-5770-vm`)
+## 9. External Industry Benchmarks (Parquet & Vortex Suites, `x86-dev-vm`)
 
 Benchmarked via `docs/research/statam/bench/src/bin/{external_bench,peak_mem_bench}.rs` across **100% row-count parity** on all enabled formats (`pq_default`, `pq_tuned`, `vortex 0.95.0`, `strata` PR #158, `statam_l0`, `statam_l1`).
 
@@ -253,9 +253,9 @@ Benchmarked via `docs/research/statam/bench/src/bin/{external_bench,peak_mem_ben
 
 ---
 
-## 10. Pass 9 + 9b — `perf`-Guided Optimization (`precision-5770-vm`, `b307fa1`..`b6211b9`)
+## 10. Pass 9 + 9b — `perf`-Guided Optimization (`x86-dev-vm`, `b307fa1`..`b6211b9`)
 
-Profiled with `perf record` on `precision-5770-vm` (`kernel.perf_event_paranoid=1`). Five targeted zero-wire-change optimizations eliminated the top CPU hotspots:
+Profiled with `perf record` on `x86-dev-vm` (`kernel.perf_event_paranoid=1`). Five targeted zero-wire-change optimizations eliminated the top CPU hotspots:
 1. **Single-Pass 8-Byte Word-Store FSST Decode + `u64`-Masked Longest Match (`codec/fsst.rs`):** Stack-allocated `FsstDecodeTable`, direct 8-byte unaligned write loop, in-place prefix-sum offsets, and `u64`-masked encoder matching (`perf` FSST decode share `15.89% → 7.01%`).
 2. **Flat-Bitset `.stpk` Search + `FastPairHasher` (`payload/search.rs`):** Replaced `BTreeMap`/`Vec::sort_unstable` with flat `Vec<u64>` bitsets (`needed_bits`/`matched_bits`) and a deterministic `FastPairHasher` (`perf` `quicksort::<u32>` `7.44% → 0.00%`, `BTreeMap::insert` `2.46% → 0.00%`, `SipHasher` `2.71% → 0.42%`).
 3. **Zone-Map Tautology Elimination (`codec/zonemap.rs`, `reader.rs`):** `zone_map_always_matches` skips Phase-1 evaluation on mini-blocks whose `[min, max]` guarantees 100% match (e.g., `URL <> ''` when `min > ""` and `null_count == 0`).
@@ -275,7 +275,7 @@ Profiled with `perf record` on `precision-5770-vm` (`kernel.perf_event_paranoid=
 
 ---
 
-## 11. Expanded External Benchmarks — Lance V2.2 (8th Format), JSONBench, WildChat-1M & Hermes (`precision-5770-vm`)
+## 11. Expanded External Benchmarks — Lance V2.2 (8th Format), JSONBench, WildChat-1M & Hermes (`x86-dev-vm`)
 
 Added **Lance V2.2** (`lance-file 14.0.3`, Arrow 58 IPC bridge, `SimulatedS3ObjectStore14`) as an 8th format across all 6 external suites, plus three real-world public corpora with **100% row-count parity** across all 7 tested formats (`pq_default`, `pq_tuned`, `vortex 0.95.0`, `lance 14.0.3`, `strata` PR #158, `statam_l0`, `statam_l1`):
 - **Suite D (`jsonbench_100k`):** Real ClickHouse JSONBench Bluesky Jetstream (`bluesky_0001.json.gz`, 100,000 events × 10 cols, 92.1 MiB raw; `attrs: MapUtf8` shredded map + `raw_json` `.stpk` payload + `text` narrow trigram).
@@ -329,7 +329,7 @@ Added **Lance V2.2** (`lance-file 14.0.3`, Arrow 58 IPC bridge, `SimulatedS3Obje
 
 ---
 
-## 12. Pass 10 — `perf`-Driven Elimination of Remaining Competitor Gaps (`precision-5770-vm`)
+## 12. Pass 10 — `perf`-Driven Elimination of Remaining Competitor Gaps (`x86-dev-vm`)
 
 Following a dedicated `perf` + `STATAM_DUMP_STATS` pass across all 8 lagging queries, implemented five targeted improvements (audited by Cold Review #9, `125` unit tests + `2` `fuzz_replay` tests passing, `0` clippy warnings):
 1. **Zero-`from_utf8` Raw Phase-1 `LIKE`/`ILIKE` (`reader.rs`, `codec/fsst.rs`):** Scans `Rle` (once per unique run!), `Fsst` (`FsstBlockView::decode_row_into`), `Plain`, `Const`, and `Dict` (`dict_sub_bitmap`) directly on raw bytes without constructing full `Utf8Data` blocks (`CB_Q23_like` `41.6%` `from_utf8` eliminated).
@@ -338,7 +338,7 @@ Following a dedicated `perf` + `STATAM_DUMP_STATS` pass across all 8 lagging que
 4. **Boundary-Aware Dead `EdgeTable` Pruning + Optional `emit_hash_table` (`payload/pack.rs`, `writer.rs`, `gdpr.rs`):** Omits `EdgeTable` completely (`edge_table_len = 0`) on single-chunk packs (`jsonbench_100k`: `4,486 KiB → 0 KiB`), zeros non-boundary chunk edges on mixed packs (`wildchat_15k`: `1,336 KiB → 670 KiB`), and adds `PackWriteOptions::emit_hash_table` (default `true`; safe in `gdpr_rewrite_day`).
 5. **`8,192`-Row Mini-Blocks + `512 KiB` `.stpk` Frames + Proportional Trigram Budget (`writer.rs`, `payload/pack.rs`):** Finer skipping & parallelism (`4×` more mini-blocks, `2×` finer `.stpk` frames) with `min(stored_len / 6, raw.len() / 32)` trigram cap.
 
-### 12.1 Before vs. After Pass 10 — Latency Breakthroughs (`statam_l1`, `precision-5770-vm`)
+### 12.1 Before vs. After Pass 10 — Latency Breakthroughs (`statam_l1`, `x86-dev-vm`)
 
 | Workload / Query | Pre-Pass 10 (`1R` / `8R`) | Pass 10 (`1R` / `8R`) | Speedup | Competitive Result |
 |---|---:|---:|---:|---|
@@ -367,12 +367,12 @@ Following a dedicated `perf` + `STATAM_DUMP_STATS` pass across all 8 lagging que
 - **Minor S3 / Write Shifts:** `W3_scores point_lookup_narrow` S3 shifted from `2 GETs / 91 ms` to `3 GETs / 127 ms` due to a `1 MiB` ReadCache boundary crossing (still #1 fastest S3 vs Strata `132 ms`, Vortex `173 ms`, Parquet `180–208 ms`); `clickbench_100k` write (`8W`) moved from `174 → 203 ms` (`1,365` vs `420` mini-blocks across 105 cols; still faster than Parquet `273 ms` & Strata `892 ms`).
 
 ### 12.3 Post-Pass-10 ASan libFuzzer & Spec Sign-Off
-- **ASan libFuzzer (`statam_file`, expanded with `decode_payload_refs_flat`, `read_edge_table_flat`, `take_rows`, and Unicode `ILIKE`):** **1,907,110 runs across 4 workers in 181s on `precision-5770-vm` — 0 crashes, 0 panics, 0 ASan errors, 0 OOMs** (total >2.36M ASan fuzz executions across Stage 2 with 0 issues).
+- **ASan libFuzzer (`statam_file`, expanded with `decode_payload_refs_flat`, `read_edge_table_flat`, `take_rows`, and Unicode `ILIKE`):** **1,907,110 runs across 4 workers in 181s on `x86-dev-vm` — 0 crashes, 0 panics, 0 ASan errors, 0 OOMs** (total >2.36M ASan fuzz executions across Stage 2 with 0 issues).
 - **Spec Sync:** `docs/research/statam/spec-v0.md` updated to v0.2 to match all Pass 7–10 defaults and wire details (`8,192`-row mini-blocks, `512 KiB` `.stpk` frames, proportional trigram cap, `TS02` edge blooms, boundary-pruned `EdgeTable` with `edge_table_len == 0` guard, optional `emit_hash_table`, `write_threads`/`read_threads`, `take_rows`).
 
 ---
 
-## 13. Full 8-Format Completion — Lance V2.2 on Cetra `W1`–`W4` (`precision-5770-vm`)
+## 13. Full 8-Format Completion — Lance V2.2 on Cetra `W1`–`W4` (`x86-dev-vm`)
 
 Wired **Lance V2.2 (`lance-file 14.0.3`)** into `statam-bench7` (`W1`–`W4`) using native zero-IPC Arrow 58 reads and two-phase random-access `take` for point lookups & `top_k_list` so Lance gets its fastest fair execution, verified at **100% row-count parity** across all 38 queries against `statam_l1 (8W/8R)` *(note: VM had concurrent load during this run, so stored sizes, S3 GETs/bytes, and parity are exact/deterministic while local wall-clock ms are preliminary pending a quiet-VM rerun)*:
 
@@ -421,7 +421,7 @@ Following a `perf` profile of `RA_take_100` (`~50%` Zstd decompression including
 3. **O(1) FastLanes-1024 element extraction (`unpack_u64_at`, `unpack_u32_at`, `unpack_u64_indices`, `unpack_u32_indices`)** and **tile-skipping `delta_decode_i64_indices`**.
 4. **O(k) sparse numeric `decode_mini_block_selected`** plus **compact `k`-row `decode_mini_block_take` (`Selection::All`)** in `take_rows`.
 
-### 14.1 Pass 11 Delta on `precision-5770-vm` (`x86_64` AVX2)
+### 14.1 Pass 11 Delta on `x86-dev-vm` (`x86_64` AVX2)
 - **`RA_take_100` (`statam_l1`):** `21.76 → 13.64 ms (1R)` (`1.60×` faster), **`3.54 → 2.37 ms (8R)`** (**beats Lance V2.2 `2.58 ms`**, completing a **30/30 external query sweep vs Lance at `8R`**!).
 - **`RA_take_1000` (`statam_l1`):** `21.91 → 14.74 ms (1R)`, **`3.66 → 2.39 ms (8R)`** (**`5.15×` faster than Lance `12.32 ms`**).
 - **`random_access_250k` size:** `9,549 → 9,791 KiB` (`+2.5%`, **still #1 smallest of all 7 formats**, `1.98×` smaller than Lance `19,382 KiB`, S3 unchanged at 3 GETs / `170.6 ms`).
@@ -473,7 +473,7 @@ Implemented bit-exact little-endian ARM64 NEON kernels (`#[cfg(all(target_arch =
 
 ---
 
-## 16. Extended Lance / Vortex / F3 Suites (G–L) & Pass 12 Format Upgrades (`precision-5770-vm`)
+## 16. Extended Lance / Vortex / F3 Suites (G–L) & Pass 12 Format Upgrades (`x86-dev-vm`)
 
 Added six external workloads (`docs/research/statam/bench/src/bin/lance_suites_bench.rs`) covering the remaining benchmark domains published by Lance V2.2 (Blob V2, Wide-Schema, DataLoader), Vortex, and F3:
 - **Suite G (`blobs_2k`):** 2,000 rows × 6 cols, `361.9 MiB` binary blobs (50% incompressible PNG/JPEG, 50% compressible PDF/audio).
@@ -490,7 +490,7 @@ Added six external workloads (`docs/research/statam/bench/src/bin/lance_suites_b
 
 ### 16.2 Strict 1-Core Head-to-Head (`taskset -c 0`, All 7 Formats on 1 CPU Core) + Statam `8T`
 
-To eliminate Tokio/Rayon thread-pool asymmetry across formats, all 7 formats were pinned to a single logical CPU (`taskset -c 0`, `STATAM_BENCH_THREADS=1`, `RAYON_NUM_THREADS=1`) on `precision-5770-vm` (`x86_64` AVX2). Statam `8T` is shown alongside for multi-core scaling.
+To eliminate Tokio/Rayon thread-pool asymmetry across formats, all 7 formats were pinned to a single logical CPU (`taskset -c 0`, `STATAM_BENCH_THREADS=1`, `RAYON_NUM_THREADS=1`) on `x86-dev-vm` (`x86_64` AVX2). Statam `8T` is shown alongside for multi-core scaling.
 
 | Workload | Format | Stored (KiB) | Ratio | 1-Core Write (MiB/s) |
 |---|---|---:|---:|---:|
@@ -541,8 +541,8 @@ To eliminate Tokio/Rayon thread-pool asymmetry across formats, all 7 formats wer
 
 ### 16.4 Pass 12 Verification & Security
 - **Cold Code Review (`inherit`):** Found 1 Blocker (`p2_l0_needed` in `reader/mod.rs` when `L0Fast` combines `IsNull`/`IsNotNull` with projection), 0 Majors, 4 Minors — all fixed with dedicated regression tests.
-- **Local & Apple M4 (`aarch64` NEON) Checks:** `cargo fmt -p cetra-statam -- --check`, `cargo clippy --offline --locked -p cetra-statam --all-targets -- -D warnings` (0 warnings), `cargo test --offline --locked -p cetra-statam` (**183 unit + 2 `fuzz_replay` tests passing** on both local `x86_64` and Apple M4 `macbook-m4-vm` `--release` in `0.69 s`), `just check-ee`, `just deny-policy` (bans/licenses/sources ok).
-- **ASan libFuzzer (`precision-5770-vm`, 90s × 4 workers, 22-seed corpus incl. `seed-21-fsst-subchunked-l1` & `seed-22-binary-blobs-stpk`):** `~285k` total runs (`71,144` runs/worker), **`20,764` cov edges**, **`61,304` features**, **`605 MiB` peak RSS**, **0 crashes, 0 OOMs, 0 ASan errors**.
+- **Local & Apple M4 (`aarch64` NEON) Checks:** `cargo fmt -p cetra-statam -- --check`, `cargo clippy --offline --locked -p cetra-statam --all-targets -- -D warnings` (0 warnings), `cargo test --offline --locked -p cetra-statam` (**183 unit + 2 `fuzz_replay` tests passing** on both local `x86_64` and Apple M4 `arm64-dev-vm` `--release` in `0.69 s`), `just check-ee`, `just deny-policy` (bans/licenses/sources ok).
+- **ASan libFuzzer (`x86-dev-vm`, 90s × 4 workers, 22-seed corpus incl. `seed-21-fsst-subchunked-l1` & `seed-22-binary-blobs-stpk`):** `~285k` total runs (`71,144` runs/worker), **`20,764` cov edges**, **`61,304` features**, **`605 MiB` peak RSS**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 ---
 
@@ -555,7 +555,7 @@ To validate simulated S3 numbers against real network latency, TLS, HTTP/1.1–H
 - Artifacts are uploaded idempotently via SHA-256 content-addressed keys (`8 MiB` multipart > `16 MiB`) into bucket `statam-bench`. Parquet uses true async `AsyncFileReader` (`get_byte_ranges`), Vortex uses direct async `read_range_async`, Lance uses direct async `get_opts`/`get_ranges` with `CachedFileSize::new(file_len)` and `SchedulerConfig::max_bandwidth`.
 
 ### 17.2 Pass 13 Optimizations (Zero Wire-Format Changes)
-Live Garage S3 profiling and `perf` sampling on `precision-5770-vm` surfaced two high-impact bottlenecks — sequential S3 round-trip chains across Row Groups / lazy indexes / `.stpk` packs, and full-block decoding on sparse `ALP` / 95%-NULL `take_rows` columns:
+Live Garage S3 profiling and `perf` sampling on `x86-dev-vm` surfaced two high-impact bottlenecks — sequential S3 round-trip chains across Row Groups / lazy indexes / `.stpk` packs, and full-block decoding on sparse `ALP` / 95%-NULL `take_rows` columns:
 1. **Pass 13A — Real-S3 RTT Collapse & Single-Flight Pack Caches (`format.rs`, `payload/{pack,search}.rs`, `reader/{meta,mod,eval,payload}.rs`):**
    - `DEFAULT_TAIL_HINT = 192 KiB` (covers wide-schema Hot Tails like `wide_1000`'s `~170 KiB` in 1 GET while staying inside the final 1 MiB ReadCache block for typical files) and `PACK_DEFAULT_TAIL_HINT = 256 KiB`, with bounded `Bytes::copy_from_slice` inline slicing of in-tail `lazy_dir` entries (`inline_lazy`, capped to `<= tail.len()` and first-per-key) and pack `inline_trigram` / `inline_edge_table`.
    - Unified lazy-index + Phase-1 block fetch wave (`ensure_lazy_indexes_loaded`, `fetch_blocks_and_lazy`).
@@ -600,22 +600,22 @@ Selected live Garage S3 highlights (`ms (GETs)`):
 | `tpch · TP_take_100` | ReadCache | 345.8 (2g) | 289.1 (10g) | 687.5 (22g) | 1,459.8 (5g) | **480.3 (2g)** (`3.0×` vs pre-P13) |
 | `dataloader · DL_epoch_s3_cached` | ReadCache | 2,449.3 (2g) | 1,313.1 (4g) | 693.4 (7g) | 359.0 (2g) | **368.2 (2g)** (Direct `12.8s` vs Lance `71.7s` / `26,317g`) |
 
-### 17.4 Pass 13 Local CPU & Verification (`precision-5770-vm` & `macbook-m4-vm`)
-- **Local CPU (`precision-5770-vm`, zero size regressions across all 17 workloads, `clickbench_100k = 8,411.2 KiB` Gate 1 PASS):**
+### 17.4 Pass 13 Local CPU & Verification (`x86-dev-vm` & `arm64-dev-vm`)
+- **Local CPU (`x86-dev-vm`, zero size regressions across all 17 workloads, `clickbench_100k = 8,411.2 KiB` Gate 1 PASS):**
   - `WD_point_all_1000`: `28.5 → 18.40 ms` (1T, `1.55×`) / **`2.83 ms` (8T)**
   - `WD_take_20_1000`: `105 → 62.66 ms` (1T, `1.68×`) / **`8.99 ms` (8T)**
   - `BL_take_10` (8T): `3.22 → 2.02 ms` (`1.60×`); `BL_take_50` (8T): `3.64 → 2.59 ms`
   - `TP_take_100`: `8.15 → 5.40 ms` (1T, `1.51×`) / **`1.70 ms` (8T)**
   - `DL_epoch_local`: `641 → 586.6 ms` (1T) / **`115.8 ms` (8T)**
 - **Cold Code Reviews (3 rounds):** Initial cold review caught 3 Blockers (`B1`–`B3`), 3 Majors (`M1`–`M3`), 4 Minors (`m1`–`m4`); follow-up review caught 1 Blocker (`N1` `inline_lazy` copy-bomb OOM) and 1 Minor (`N2` CDC-dedup `take_rows` wave split); final cold sign-off **APPROVED** (0 Blockers, 0 Majors, 0 Minors, strict lock DAG verified).
-- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **203 unit + 2 `fuzz_replay` tests passing** on local `x86_64`, `precision-5770-vm` (`1.66 s` release), and Apple M4 `macbook-m4-vm` (`aarch64` NEON, `1.73 s` release).
+- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **203 unit + 2 `fuzz_replay` tests passing** on local `x86_64`, `x86-dev-vm` (`1.66 s` release), and Apple M4 `arm64-dev-vm` (`aarch64` NEON, `1.73 s` release).
 - **ASan libFuzzer (`statam_file`, 90s × 4 workers):** `~208k` total runs (`52,028` runs/worker), **`20,736` cov edges**, **`59,613` features**, **`600 MiB` peak RSS**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 ---
 
 ## 18. Pass 14: Fast Unicode `ILIKE`, Zero-Redundant-`from_utf8` String Access, & Cold `.stpk` Dict+Frame Coalescing
 
-Driven by `perf` profiling on `precision-5770-vm` (`WildChat`, `Nested`, `RandomAccess`, `DataLoader`) and live Garage S3 RTT traces, Pass 14 ships three strictly zero-wire-format-change, zero-size-regression optimizations across `crates/statam/src/`:
+Driven by `perf` profiling on `x86-dev-vm` (`WildChat`, `Nested`, `RandomAccess`, `DataLoader`) and live Garage S3 RTT traces, Pass 14 ships three strictly zero-wire-format-change, zero-size-regression optimizations across `crates/statam/src/`:
 
 1. **Pass 14A — Fast Unicode `ILIKE` (`simd/trigram.rs`, `payload/search.rs`, `reader/eval.rs`):**
    - Added AVX2/NEON/scalar `ascii_lowercase_append` in `simd/trigram.rs` and SWAR `ascii_prefix_len` + `unicode_lowercase_context_free_into_bytes` in `payload/search.rs`, folding contiguous ASCII runs via SIMD without invoking `char::to_lowercase` / Unicode lookup tables while preserving 100% bit-exact parity (`'ς' -> 'σ'`, `'İ'`, `'K'`, `'ſ'`, multi-char expansions, lossy invalid-UTF-8 fallback).
@@ -626,10 +626,10 @@ Driven by `perf` profiling on `precision-5770-vm` (`WildChat`, `Nested`, `Random
 3. **Pass 14C — Coalesce Cold `.stpk` Zstd Dict + Data Frames in 1 `read_ranges` Wave (`payload/pack.rs`):**
    - Unified `scan_chunks_in_frames`, `scan_chunks_in_frames_parallel`, `scan_frames_parallel`, and `read_chunks` onto `fetch_frames_and_dict`: when a `.stpk` Zstd dict is neither cached nor inline in the tail, its byte range is appended to the frame `read_ranges` batch and installed under single-flight `dict_init`, saving 1 full S3 RTT (~55 ms) on cold `.stpk` reads.
 
-### 18.1 Pass 14 Results (`precision-5770-vm` & Live Garage S3)
+### 18.1 Pass 14 Results (`x86-dev-vm` & Live Garage S3)
 - **File Sizes:** **Bit-identical (`+0.00%`) across all 17 workloads** (`clickbench_100k = 8,411.2 KiB`, Gate 1 PASS).
-- **Write Speedups (`precision-5770-vm`):** `W1_agents` `399.8 → 286.8 ms` (**`1.39×`**), `W4_adversarial` `79.9 → 64.7 ms` (**`1.23×`**), `wildchat_15k` `523.5 → 433.0 ms` (**`1.21×`**), `nested_100k` `118.0 → 100.9 ms` 1T (**`1.17×`**) / `86.9 → 71.9 ms` 8T (**`1.21×`**), `row_filter_100k` `35.4 → 29.6 ms` (**`1.20×`**), `W2_chat_4files` `280.3 → 238.8 ms` (**`1.17×`**), `tpch_lineitem_500k` `565.3 → 506.8 ms` 1T (**`1.12×`**) / `389.6 → 354.7 ms` 8T (**`1.10×`**), `W3_spans` `237.5 → 214.5 ms` (**`1.11×`**), `dataloader_100k` `169.4 → 153.2 ms` (**`1.11×`**), `random_access_250k` `413.4 → 374.6 ms` (**`1.10×`**).
-- **Read Speedups (`precision-5770-vm`):**
+- **Write Speedups (`x86-dev-vm`):** `W1_agents` `399.8 → 286.8 ms` (**`1.39×`**), `W4_adversarial` `79.9 → 64.7 ms` (**`1.23×`**), `wildchat_15k` `523.5 → 433.0 ms` (**`1.21×`**), `nested_100k` `118.0 → 100.9 ms` 1T (**`1.17×`**) / `86.9 → 71.9 ms` 8T (**`1.21×`**), `row_filter_100k` `35.4 → 29.6 ms` (**`1.20×`**), `W2_chat_4files` `280.3 → 238.8 ms` (**`1.17×`**), `tpch_lineitem_500k` `565.3 → 506.8 ms` 1T (**`1.12×`**) / `389.6 → 354.7 ms` 8T (**`1.10×`**), `W3_spans` `237.5 → 214.5 ms` (**`1.11×`**), `dataloader_100k` `169.4 → 153.2 ms` (**`1.11×`**), `random_access_250k` `413.4 → 374.6 ms` (**`1.10×`**).
+- **Read Speedups (`x86-dev-vm`):**
   - `NS_scan_full`: `38.10 → 29.45 ms` 1T (**`1.29×`**) / `6.39 → 5.26 ms` 8T (**`1.21×`**)
   - `NS_filter_map` (8T): `0.603 → 0.494 ms` (**`1.22×`**); `NS_take_100`: `8.40 → 7.68 ms` 1T / `1.26 → 1.17 ms` 8T
   - `WC_Q4_unicode_ilike` (1T): `108.37 → 84.40 ms` (**`1.28×`** — now `1.39×` faster than Parquet `117 ms`, `1.43×` faster than Vortex `121 ms`, `2.31×` faster than Lance `195 ms` on 1 core)
@@ -640,7 +640,7 @@ Driven by `perf` profiling on `precision-5770-vm` (`WildChat`, `Nested`, `Random
 
 ### 18.2 Pass 14 Verification & Security
 - **Cold Code Review (2 rounds):** Caught 1 Major (uncapped upfront `with_capacity` in `unshred_map` / `decode_single_map_key` ignoring `row_nulls`) and 1 Minor (`utf8_len_at` `row + 1` overflow on `usize::MAX`) — both fixed and **APPROVED** (0 Blockers, 0 Majors, 0 Minors).
-- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **209 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `macbook-m4-vm` (`aarch64` NEON, `1.18 s` release, verifying unaligned NEON `ascii_lowercase_append`).
+- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **209 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `arm64-dev-vm` (`aarch64` NEON, `1.18 s` release, verifying unaligned NEON `ascii_lowercase_append`).
 - **ASan libFuzzer (`statam_file`, 90s × 4 workers):** **`352,786` total runs** (`~969` exec/s/worker — `1.7×` faster fuzz throughput), **`21,224` cov edges**, **`61,069` features**, **`606 MiB` peak RSS**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 ---
@@ -658,12 +658,12 @@ Driven by `perf` profiling on `precision-5770-vm` (`WildChat`, `Nested`, `Random
 
 ### 19.1 Pass 15 Results & Verification
 - **File Sizes:** **Bit-identical (`+0.00%`) across all 17 workloads** (`clickbench_100k = 8,411.2 KiB`, Gate 1 PASS).
-- **Local CPU (`precision-5770-vm`):**
+- **Local CPU (`x86-dev-vm`):**
   - **`WC_Q4_unicode_ilike` (`151.7 MiB` multilingual UTF-8):** `108.37 ms` (Pass 13) → `84.40 ms` (Pass 14) → **`23.48 ms` (1C, `4.62×` faster, `6.3 GiB/s` on 1 core!)** / **`13.23 ms` (8R, `3.72×` faster than `49.18 ms`, `11.2 GiB/s`!)** — beating Parquet (`117 ms`) by **`5.0×`**, Vortex (`121 ms`) by **`5.2×`**, and Lance (`195 ms`) by **`8.3×`** on 1 core!
   - **`wildchat_15k` write (8W):** `258.8 → 198.9 ms` (`744.9 MiB/s`, `1.30×` faster vs Pass 12).
   - **`NS_scan_full` (1C):** `38.10 ms` (Pass 13) → `29.45 ms` (Pass 14) → **`28.28 ms` (`1.35×` overall)**; `NS_filter_map`: `2.23 ms (1C) / 0.493 ms (8T)`; `CB_Q24` (1C): `20.16 → 19.86 ms`.
 - **Cold Code Review:** **APPROVED** on first pass (0 Blockers, 0 Majors).
-- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **212 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `macbook-m4-vm` (`aarch64` NEON, `1.16 s` release).
+- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **212 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `arm64-dev-vm` (`aarch64` NEON, `1.16 s` release).
 - **ASan libFuzzer (`statam_file`, 90s × 4 workers):** **`327,593` total runs**, **`21,239` cov edges**, **`61,215` features**, **`641 MiB` peak RSS**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 ---
@@ -684,7 +684,7 @@ Driven by post-Pass-15 `perf` profiles on `wide-1000` (`11.38% unpack_u64`, `4.0
 
 ### 20.1 Pass 16 Results & Verification
 - **File Sizes:** **Bit-identical (`+0.00%`) across all 17 workloads** (`clickbench_100k = 8,411.2 KiB`, `wide_1000_25k = 8,584.5 KiB`, `tpch_lineitem_500k = 11,245.9 KiB`, Gate 1 PASS).
-- **Local CPU Read Speedups (`precision-5770-vm`, `statam_l1`, zero regressions):**
+- **Local CPU Read Speedups (`x86-dev-vm`, `statam_l1`, zero regressions):**
   - **`BL_take_10`:** `4.28 → 1.36 ms` 1C (**`3.15×`**) / `3.20 → 0.908 ms` 8T (**`3.52×`**)
   - **`BL_take_50` (1C):** `17.13 → 5.97 ms` (**`2.87×`**)
   - **`WD_take_20_1000`:** `62.33 → 26.96 ms` 1C (**`2.31×`** — **#1 on 1 core**, `2.25×` faster than Parquet `60.8 ms`, `2.44×` faster than Vortex `65.9 ms`, `2.51×` faster than Lance `67.7 ms`!) / `9.11 → 6.42 ms` 8T (**`1.42×`**)
@@ -692,12 +692,12 @@ Driven by post-Pass-15 `perf` profiles on `wide-1000` (`11.38% unpack_u64`, `4.0
   - **`CB_Q10` (1C):** `0.657 → 0.431 ms` (**`1.52×`**); **`CB_Q24` (1C):** `19.86 → 13.41 ms` (**`1.48×`**); **`CB_wide_point` (1C):** `1.736 → 1.531 ms` (**`1.13×`**); **`RF_pt_0_001pct` (1C):** `0.084 → 0.072 ms` (**`1.17×`**)
   - **`TP_Q1_scan`:** `14.60 → 13.08 ms` 1C (**`1.12×`** — **#1 on 1 core**, beating Vortex `15.9 ms`, Parquet `20.9 ms`, Lance `29.9 ms`!) / `3.39 → 2.91 ms` 8T (**`1.17×`**); **`TP_take_100`:** `5.37 → 5.08 ms` 1C (**#1 on 1 core**, beating Lance `7.33 ms`!) / `1.72 → 1.58 ms` 8T (**`1.09×`**)
   - **`NS_scan_full` (8T):** `5.32 → 4.42 ms` (**`1.20×`**); **`NS_take_100` (8T):** `1.64 → 1.44 ms` (**`1.14×`**); **`DL_epoch_local` (8T):** `119.9 → 108.7 ms` (**`1.10×`**)
-- **Write Speedups (`precision-5770-vm`, `statam_l1`):**
+- **Write Speedups (`x86-dev-vm`, `statam_l1`):**
   - **`clickbench_100k` (1C):** `843.5 → 602.9 ms` (**`1.40×`**, `114.8 → 160.6 MiB/s`)
   - **`wide_1000_25k`:** `712.9 → 522.0 ms` 1C (**`1.37×`**) / `271.2 → 213.7 ms` 8W (**`1.27×`**, `831.2 MiB/s`)
   - **`tpch_lineitem_500k` (8W):** `349.8 → 308.9 ms` (**`1.13×`**); **`jsonbench_100k` (1C):** `833.7 → 788.6 ms` (**`1.06×`**)
 - **Cold Code Review:** **APPROVED** on first pass (0 Blockers, 0 Majors).
-- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **219 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `macbook-m4-vm` (`aarch64` NEON, `1.11 s` release).
+- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **219 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `arm64-dev-vm` (`aarch64` NEON, `1.11 s` release).
 - **ASan libFuzzer (`statam_file`, 90s × 4 workers):** **`367,751` total runs**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 ---
@@ -719,19 +719,19 @@ Driven by post-Pass-16 `perf` profiles across `clickbench`, `jsonbench`, `random
 
 ### 21.1 Pass 17 Results & Verification
 - **File Sizes:** **Bit-identical (`+0.00%`) across all 17 workloads** (Gate 1 PASS).
-- **Write Speedups (`precision-5770-vm`, `statam_l1`, zero regressions):**
+- **Write Speedups (`x86-dev-vm`, `statam_l1`, zero regressions):**
   - **`tpch_lineitem_500k`:** `463.6 → 402.5 ms` 1C (**`1.15×`**) / `308.9 → 289.4 ms` 8W (**`1.07×`**)
   - **`fineweb_40k`:** `2305.7 → 2017.7 ms` 1C (**`1.14×`**) / `832.7 → 716.4 ms` 8W (**`1.16×`**)
   - **`dataloader_100k`:** `148.7 → 134.8 ms` 1C (**`1.10×`**) / `70.5 → 67.5 ms` 8W (**`1.04×`**)
   - **`random_access_250k` (1C):** `362.2 → 333.0 ms` (**`1.09×`**); **`blobs_2k`:** `674.2 → 621.1 ms` 1C (**`1.09×`**) / `562.2 → 543.4 ms` 8W (**`1.03×`**)
   - **`jsonbench_100k` (1C):** `788.6 → 731.7 ms` (**`1.08×`**); **`nested_100k` (1C):** `100.6 → 94.3 ms` (**`1.07×`**); **`W4_adversarial` (1C):** `116.7 → 110.5 ms` (**`1.06×`**); **`clickbench_100k` (1C):** `602.9 → 577.0 ms` (**`1.04×`**, **`1.46×`** cumulative since Pass 15; `statam_l0` `310.2 → 219.2 ms` = **`1.42×`**); **`hermes_fc` (1C):** `95.7 → 92.2 ms` (**`1.04×`**).
-- **Read Speedups (`precision-5770-vm`, `statam_l1`):**
+- **Read Speedups (`x86-dev-vm`, `statam_l1`):**
   - **`NS_scan_full` (1C):** `28.32 → 26.12 ms` (**`1.08×`**; **`1.46×`** cumulative since Pass 13's `38.10 ms`)
   - **`BL_take_10` (1C):** `1.359 → 1.194 ms` (**`1.14×`**); **`BL_take_50` (1C):** `5.966 → 5.857 ms`
   - **`CB_Q24` (1C):** `13.41 → 13.32 ms`; **`CB_Q10`:** `0.431 → 0.428 ms` (`statam_l0` `0.438 → 0.193 ms`); **`CB_wide_point`:** `1.531 → 1.517 ms` (`statam_l0` `1.356 → 1.149 ms`)
   - **`JB_Q2_did_pt` (1C):** `7.33 → 7.06 ms` (**`1.04×`**); **`RF_pt_0_001pct`:** `0.072 → 0.068 ms` (**`1.06×`**); **`RF_unsel_90pct`/`99pct`:** `2.61 → 2.46 ms` / `2.80 → 2.65 ms` (**`1.06×`**)
 - **Cold Code Review:** **APPROVED** on first pass (0 Blockers, 0 Majors).
-- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **223 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `macbook-m4-vm` (`aarch64` NEON, `1.10 s` release).
+- **Tests, Security & Cross-Arch:** `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` (0 warnings), `just check-ee`, `just deny-policy` (bans/licenses/sources ok); **223 unit + 2 `fuzz_replay` tests passing** on local `x86_64` and Apple Silicon M4 `arm64-dev-vm` (`aarch64` NEON, `1.10 s` release).
 - **ASan libFuzzer (`statam_file`, 90s × 4 workers):** **`337,786` total runs**, **0 crashes, 0 OOMs, 0 ASan errors**.
 
 **Stage 3 Status:** `crates/storage`, `crates/core`, `crates/column`, and `crates/query` remain **completely untouched** per the Stage 2/Stage 3 gate. Awaiting explicit user go-ahead for Stage 3 (`cetra-storage` integration).

@@ -19,7 +19,7 @@ Pipecat's `setup_tracing` reads the OTLP endpoint and protocol from the environm
 
 ```bash
 export OTEL_EXPORTER_OTLP_ENDPOINT=<CETRA_URL>
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
 ```
 
 Replace `<CETRA_URL>` with your cetra URL (e.g. `https://eu1.cetra.sh` on Cloud or `http://localhost:8080` self-hosted) and `<SK_CETRA_KEY>` with your `sk-cetra-…` API key. See [Send OpenTelemetry](/docs/get-started/instrument/).

@@ -14,7 +14,7 @@ The capture tool learns to run pinned binaries.
 
 Implementer: the GLM 5.3 agent, one agent per phase. Conventions as in M4:
 - Node on `PATH`;
-- `CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target`;
+- `CARGO_TARGET_DIR=target`;
 - `git commit -m … -- <paths>`;
 - `touch tools/capture/src/main.rs` before the first capture;
 - never `--run-ignored`.

@@ -1,6 +1,6 @@
 # VictoriaLogs storage engine — research notes for cetra spec 03
 
-Repo: `/home/sebastien/travaux/VictoriaLogs` (Go). HEAD `8befc88`, cloned 2026-09-21. The `tip` section of `docs/victorialogs/CHANGELOG.md` sits above v1.52.0 (released 2026-07-16). I could not run `git log` because this session's sandbox blocks git commands outside its own worktree, so the exact commit date is unknown: it is on or before 2026-09-21. The lessons in §13 come from the CHANGELOG instead of the git log.
+Repo: `~/travaux/VictoriaLogs` (Go). HEAD `8befc88`, cloned 2026-09-21. The `tip` section of `docs/victorialogs/CHANGELOG.md` sits above v1.52.0 (released 2026-07-16). I could not run `git log` because this session's sandbox blocks git commands outside its own worktree, so the exact commit date is unknown: it is on or before 2026-09-21. The lessons in §13 come from the CHANGELOG instead of the git log.
 
 All paths below are relative to the repo root. Storage code lives in `lib/logstorage/` (`storage.go`, `partition.go`, `datadb.go`, `part*.go`, `inmemory_part.go`, `block_*.go`, `indexdb.go`, `delete_task.go`). Filesystem helpers are vendored from VictoriaMetrics under `vendor/github.com/VictoriaMetrics/VictoriaMetrics/lib/{fs,filestream,mergeset,memory}`.
 

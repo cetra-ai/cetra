@@ -1,6 +1,6 @@
 # GreptimeDB storage engine (mito2) — research notes for cetra spec 03
 
-Repo: `/home/sebastien/travaux/greptimedb`. Local checkout HEAD `edbcb8224` (2026-09-21, "fail startup on duplicate region engine configs"). Upstream `main` is ahead (to 2026-11-10); some lessons below come from upstream commits after the local checkout, marked "(upstream)".
+Repo: `~/travaux/greptimedb`. Local checkout HEAD `edbcb8224` (2026-09-21, "fail startup on duplicate region engine configs"). Upstream `main` is ahead (to 2026-11-10); some lessons below come from upstream commits after the local checkout, marked "(upstream)".
 
 Method note: `git log` was blocked in this session (worktree isolation forbids git against other repos), so commit history was searched with `gh search commits --repo GreptimeTeam/greptimedb` + `gh api .../commits/<sha>`. Code citations are from the local checkout. Paths are relative to `src/`.
 

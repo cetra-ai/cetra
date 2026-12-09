@@ -16,7 +16,7 @@ export const MIN_STARS_SHOWN = 50;
 
 /**
  * The cloud. Sources: the control plane's routes `/signup` and `/login` on `app.cetra.sh`
- * (llmobs-control `web/src/routes/`), the status page `status.cetra.sh` (llmobs-control docs).
+ * (cetra-control `web/src/routes/`), the status page `status.cetra.sh` (cetra-control docs).
  */
 export const CLOUD = {
   signup: "https://app.cetra.sh/signup",
@@ -24,7 +24,7 @@ export const CLOUD = {
   /** The legal pages; `cetra.sh/privacy` and `cetra.sh/terms` redirect there (`public/_redirects`). */
   privacy: "https://app.cetra.sh/privacy",
   terms: "https://app.cetra.sh/terms",
-  /** The regions the cloud offers today (design §9.4; us1 from D-Q-121 in llmobs-control). */
+  /** The regions the cloud offers today (design §9.4; us1 from D-Q-121 in cetra-control). */
   regions: ["EU (eu1)", "US (us1)"],
 } as const;
 
@@ -53,7 +53,7 @@ export const INSTALL_COMMANDS = [
   {
     label: "Docker",
     command:
-      "docker run -p 8080:8080 -p 4318:4318 -v cetra-data:/data -e CETRA_PUBLIC_URL=http://localhost:8080 ghcr.io/cetra-ai/cetra:latest",
+      "docker run -p 127.0.0.1:8080:8080 -p 127.0.0.1:4318:4318 -v cetra-data:/data -e CETRA_PUBLIC_URL=http://localhost:8080 ghcr.io/cetra-ai/cetra:latest",
   },
 ] as const;
 

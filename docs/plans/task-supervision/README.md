@@ -93,7 +93,7 @@ The phases run in this order, one at a time. S2 uses S1's `spawn_restarting`. S2
 | S3 | `crates/server/src/serve.rs`, `crates/server/src/http/health.rs`, `crates/server/src/telemetry.rs`, `crates/cli/src/main.rs`, `docs/spec/12-operations.md`, `website/src/content/docs/docs/self-hosting/monitoring.md`, `CHANGELOG.md`, `docs/mvp-decisions.md` (only the D-N-35 row) |
 
 **Rules for every phase:**
-- Builds and tests run on `ssh macbook-m4-vm`, in the session's own checkout of this branch.
+- Builds and tests run on `ssh arm64-dev-vm`, in the session's own checkout of this branch.
 - Run only the touched tests and clippy for the touched crates. The full `just check` runs once, by the coordinator, after S3.
 - Never use `--all-features` on the whole workspace while other agents run.
 
@@ -299,7 +299,7 @@ where
     - The appended rows are read back after a reopen.
   - `compaction_restarts_after_a_panic`: `panic_at(HookPoint::CompactionPass)`, a short `compaction.interval`, and enough L0 files for a job, set up as the existing compaction hook tests do. Assert `stats().task_restarts[0] == 1`, and that a later pass compacts (the L0 count drops).
 
-**Done when** (on macbook-m4-vm):
+**Done when** (on arm64-dev-vm):
 - `cargo clippy -p cetra-storage --all-targets -- -D warnings`
 - `cargo check -p cetra-server --all-targets`
 - `cargo nextest run -p cetra-storage --lib supervise`
@@ -405,7 +405,7 @@ where
 - `count_restart_counts_on_the_state`: build a `TestApp` as the existing `telemetry.rs` tests do, call `count_restart(&state, "retention")()` once, and check the render shows the counter at 1.
 - The existing usage-flush, eval-shutdown and alert-loop tests pass unchanged. Name any that needed a change in the report.
 
-**Done when** (on macbook-m4-vm):
+**Done when** (on arm64-dev-vm):
 - `cargo clippy -p cetra-server --all-targets -- -D warnings`
 - `cargo nextest run -p cetra-server telemetry::`
 - `cargo nextest run -p cetra-server serve::`
@@ -528,7 +528,7 @@ The sticky names in `http/health.rs` become, in this order: `"spans WAL"`, `"sco
 - `storage_failed_lists_the_flush_checks`: in `telemetry.rs`'s tests, the render contains `cetra_storage_failed{check="spans_flush"} 0` and `cetra_storage_failed{check="scores_flush"} 0`.
 - `the_configuration_reference_matches_the_loader` and the docs tests still pass. No config key changes.
 
-**Done when** (on macbook-m4-vm):
+**Done when** (on arm64-dev-vm):
 - `cargo clippy -p cetra-server -p cetra-cli --all-targets -- -D warnings`
 - `cargo nextest run -p cetra-server serve::`
 - `cargo nextest run -p cetra-server health`
@@ -542,7 +542,7 @@ The docs content is checked by the coordinator's final `just check`.
 
 ## After S3 (coordinator)
 
-- Run `just check` once on macbook-m4-vm.
+- Run `just check` once on arm64-dev-vm.
 - Run a Sonnet code review of S1–S3.
 - Open one PR.
 - Send cetra-control (track Q) the metric name `cetra_task_restarts_total{task}` and the exit behaviour, for its `CellRestarted` and task-restart alerts.

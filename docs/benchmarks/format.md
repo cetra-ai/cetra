@@ -4,7 +4,7 @@
 
 - **Date:** 2026-12-05
 - **Branch / Commit:** `perf/s3-format-opt` @ `2c03cb5` (49 linear commits on top of PR #349 `eb8cbdc`, covering Phase 1 `M1`–`M4b` + Phase 2 `M5`–`M7`)
-- **Benchmark Host (`big-server-vm`):** Linux `x86_64`, Intel Core i7-8700 (6C/12T), 94 GiB RAM, `--release` (`STATAM_BENCH_SCALE=full`, `frame16` default pack posting mode)
+- **Benchmark Host (`bench-vm`):** Linux `x86_64`, Intel Core i7-8700 (6C/12T), 94 GiB RAM, `--release` (`STATAM_BENCH_SCALE=full`, `frame16` default pack posting mode)
 - **Object Store:** Live **Cloudflare R2** (`STATAM_REAL_S3=direct` and `STATAM_REAL_S3=readcache`, `1 MiB` ReadCache)
 - **Competitors Tested (Same-Window Head-to-Head, 0 Parity Mismatches Across All Queries):**
   1. `pq_default` — Apache Parquet `59.3` default writer (`ZSTD(3)`)
@@ -227,4 +227,4 @@ PR `#349` showed **0 regressions** vs `main`. The audit uncovered two isolated r
 | **1M Server `long_phrase_75b`** | `145.6 ms` | `143.5 ms` | `268.5 ms` *(1.84×)* | **`148.7 ms`** | `+2.1%` |
 | **1M Server 4-user concurrency** | `110.5 rps` | `113.0 rps` | `112.4 rps` | **`111.5 rps`** | **`+1.0%`** |
 
-Post-fix `macbook-m4-vm` gate: `cargo fmt --all -- --check`, `cargo clippy -p cetra-format -p cetra-storage --all-targets --all-features -- -D warnings`, `just check-format-wasm`, `just check-format-boundary`, `just check-format-msrv` (`1.88.0`), `cargo nextest run -p cetra-format --all-features`, `cargo nextest run -p cetra-storage --all-features --lib` (894/894), and `cargo nextest run -p cetra-storage --test it` (42/42) all **PASS**.
+Post-fix `arm64-dev-vm` gate: `cargo fmt --all -- --check`, `cargo clippy -p cetra-format -p cetra-storage --all-targets --all-features -- -D warnings`, `just check-format-wasm`, `just check-format-boundary`, `just check-format-msrv` (`1.88.0`), `cargo nextest run -p cetra-format --all-features`, `cargo nextest run -p cetra-storage --all-features --lib` (894/894), and `cargo nextest run -p cetra-storage --test it` (42/42) all **PASS**.

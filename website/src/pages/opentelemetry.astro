@@ -98,7 +98,7 @@ const OTLP_TABS = [
     code: [
       "# Point any OpenTelemetry SDK or Collector at cetra with 2 env vars",
       "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8080",
-      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"',
     ].join("\n"),
   },
   {
@@ -109,7 +109,7 @@ const OTLP_TABS = [
       "# Standard OTLP/gRPC collector port",
       "export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4317",
       "export OTEL_EXPORTER_OTLP_PROTOCOL=grpc",
-      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer sk-cetra-…"',
+      'export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20sk-cetra-…"',
     ].join("\n"),
   },
   {

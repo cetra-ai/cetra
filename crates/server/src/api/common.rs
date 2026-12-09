@@ -186,6 +186,8 @@ pub enum ProblemCode {
     NotFound,
     /// The path exists, and this method is not allowed.
     MethodNotAllowed,
+    /// The request body did not arrive in time (D-RL-1). Retry.
+    RequestTimeout,
     /// The request body exceeds the limit.
     PayloadTooLarge,
     /// The request content type is not accepted.
@@ -229,6 +231,7 @@ impl ProblemCode {
             | Self::PlanRequired => 403,
             Self::NotFound => 404,
             Self::MethodNotAllowed => 405,
+            Self::RequestTimeout => 408,
             Self::PayloadTooLarge => 413,
             Self::UnsupportedMediaType => 415,
             Self::RangeNotSatisfiable => 416,
@@ -263,6 +266,7 @@ impl ProblemCode {
             | Self::PlanRequired => "Forbidden",
             Self::NotFound => "Not Found",
             Self::MethodNotAllowed => "Method Not Allowed",
+            Self::RequestTimeout => "Request Timeout",
             Self::PayloadTooLarge => "Payload Too Large",
             Self::UnsupportedMediaType => "Unsupported Media Type",
             Self::RangeNotSatisfiable => "Range Not Satisfiable",
@@ -555,6 +559,11 @@ mod tests {
         );
         assert_eq!(ProblemCode::MethodNotAllowed.status(), 405);
         assert_eq!(ProblemCode::Conflict.status(), 409);
+        assert_eq!(ProblemCode::RequestTimeout.status(), 408);
+        assert_eq!(
+            Problem::new(ProblemCode::RequestTimeout, None).title,
+            "Request Timeout"
+        );
         assert_eq!(ProblemCode::PayloadTooLarge.status(), 413);
         assert_eq!(ProblemCode::UnsupportedMediaType.status(), 415);
         assert_eq!(

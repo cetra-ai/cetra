@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prepares release <version> (D-N-5): sets the workspace version, Cargo.lock, the chart's version
 # and appVersion, the compose image, `info.version` of crates/server/openapi.json, the SDK
-# versions (D-N-37; PEP 440 form for Python, and its uv.lock) and the cetra-cli version (D-AO-2), and
+# versions (D-N-37; PEP 440 form for Python, and its uv.lock), the cetra-cli version (D-AO-2), the
+# Compose guide's `VERSION=` line (stable versions only, D-N-40), and
 # turns CHANGELOG.md's Unreleased section into `## [<version>] - <today, UTC>` under a new empty
 # Unreleased section. Commit the result, merge it to main, then tag that commit `v<version>`.
 #
@@ -67,6 +68,13 @@ for dir in tools/capture/harness tools/capture/py tools/capture/envs/*/; do
   (cd "$dir" && uv lock)
 done
 tools/packaging/versions-check.sh
+# The Compose guide downloads deploy/compose/ at the newest stable tag (D-N-40).
+if [[ "$new" != *-* ]]; then
+  guide=website/src/content/docs/docs/self-hosting/deploy.mdx
+  sed -i.bak "s/^VERSION=[0-9][0-9.]*\$/VERSION=$new/" "$guide"
+  rm -f "$guide.bak"
+  grep -q "^VERSION=$new\$" "$guide" || { echo "release-prep: $guide has no VERSION= line" >&2; exit 1; }
+fi
 # A stable release writes its golden data directory (spec 03 § 12, D-R-30) and its golden server
 # backup (spec 04 § Format versions, D-R-38) with this build; a pre-release gets neither.
 if [[ "$new" != *-* ]]; then

@@ -2,7 +2,7 @@
 
 The org home `/$org` is a plain table of projects (Name, Slug, Your role, Retention). This plan turns it into an activity view: one card per project with the last 24 hours (traces, error rate, LLM cost, an hourly traces sparkline with errors stacked on top, and the last ingest time), a Cards/Table switch remembered in the browser, one search box for both views, and an org usage strip above the projects (units this month against the plan, month totals, daily units, a link to Plan). The data comes from a new endpoint, `GET /api/v1/orgs/{org}/projects/activity?ids=`, that answers up to 50 projects in one request by running the existing widget query (spec 05 § Dashboard queries) once per project, four at a time. Every current behaviour of the page stays: New project (admins and owners, `DisabledReason` for others), Settings, the empty state, Load more, the pending skeletons, not-found, errors and the project link to `/$org/$project/traces`.
 
-**Prerequisites:** branch `claude/org-home` (at `4551730`, the merge of #231, when this plan was written). Phases branch from the tip of `claude/org-home` when the phases start. Worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/org-home`.
+**Prerequisites:** branch `claude/org-home` (at `4551730`, the merge of #231, when this plan was written). Phases branch from the tip of `claude/org-home` when the phases start. Worktree `.claude/worktrees/org-home`.
 
 **Read first (every phase):**
 - `AGENTS.md` (§ Rules, § Tests, § Commits and reports);
@@ -17,7 +17,7 @@ The org home `/$org` is a plain table of projects (Name, Slug, Your role, Retent
 - **Never guess.** If a step is unclear, contradicts the code, or fails in a way the phase does not explain, STOP. Make no further edits. Your final message starts with `QUESTION:` followed by the question and what you found (file, line, error text). You will be resumed with an answer.
 - Work only in the worktree your brief names. Every path in this plan is relative to it. Do not create branches or worktrees. Do not stash, reset, checkout or switch branches. Commit once, at the end, with the phase's subject.
 - Edit only the files your phase lists under **Edit**. If you need a change elsewhere, STOP and ask.
-- Cargo: `export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target`.
+- Cargo: `export CARGO_TARGET_DIR=target`.
 - Node: before any `node`, `pnpm` or `just` recipe that runs JS: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`. If `node_modules/` is missing in the worktree, run `just js-install` once.
 - **Checks (the user's rule):** while several agents run, nobody runs full suites. A phase runs only the formatters (`cargo fmt -p cetra-server`; `node_modules/.bin/biome check --write <its files>` from the worktree root; a "schema version does not match" line is informational) and its own tests: web `cd web && ./node_modules/.bin/vitest run <paths> --maxWorkers=8` (delete `web/.vitest/` if a run creates it); Rust: compile and test once, right before the commit, with the commands in **Done when**. No `tsc`, no clippy, no `just check`: the coordinator runs `just check` once at the end.
 - AGENTS.md rules: no `unwrap`/`expect` outside tests unless a comment states the invariant; no placeholders; no compatibility shims (when a signature changes, update every caller); errors through `ApiError`/`thiserror`; no payload content, prompts, filters or attribute values in logs or error messages (log ids and fixed reasons); tests for every behaviour.

@@ -629,6 +629,9 @@ impl From<IngestError> for ApiError {
             },
             IngestError::Body(BodyError::Corrupt) => bad_request("invalid compressed body"),
             IngestError::Body(BodyError::Read) => bad_request("could not read the request body"),
+            IngestError::Body(BodyError::Timeout) => ApiError::RequestTimeout {
+                detail: "the request body did not arrive in time",
+            },
             IngestError::Decode(error) => bad_request(&error.to_string()),
             IngestError::Media(MediaError::Invalid { .. }) => {
                 bad_request("invalid media in the request")
@@ -1674,6 +1677,13 @@ mod tests {
                 400,
                 "bad_request",
                 Some("could not read the request body"),
+                None,
+            ),
+            (
+                IngestError::Body(BodyError::Timeout),
+                408,
+                "request_timeout",
+                Some("the request body did not arrive in time"),
                 None,
             ),
             (

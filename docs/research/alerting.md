@@ -1,6 +1,6 @@
 # Alerting in competitors
 
-Notes for track K (`docs/plans/k-alerts/`), written 2026-11-14 from the source trees in `/home/sebastien/github/`. They compare designs only; no code is copied.
+Notes for track K (`docs/plans/k-alerts/`), written 2026-11-14 from the source trees in `~/github/`. They compare designs only; no code is copied.
 
 | | Helicone | Opik | LangWatch | Laminar | Phoenix |
 |---|---|---|---|---|---|

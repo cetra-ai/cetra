@@ -6,7 +6,7 @@ Embed the Cloud cell label (`<cell>`) in Cloud-minted API keys and personal acce
 
 - Base commit: `origin/main` (`9139e43`, clean worktree `.claude/worktrees/cell-encoded-api-keys` on branch `feat/cell-encoded-api-keys`).
 - All product and architecture decisions below are approved by the user (`D199` when recorded in Phase 6).
-- **Local stability constraint:** Cap Rust parallelism (`nice -n 10 cargo ... -j 4`) locally with `-j 4` placed before `--` on `cargo clippy`; offload full `website` build / Playwright checks (`pnpm --dir website check`) to `ubuntu@macbook-m4-vm` when heavy locally.
+- **Local stability constraint:** Cap Rust parallelism (`nice -n 10 cargo ... -j 4`) locally with `-j 4` placed before `--` on `cargo clippy`; offload full `website` build / Playwright checks (`pnpm --dir website check`) to `ubuntu@arm64-dev-vm` when heavy locally.
 
 ## Read first
 
@@ -682,7 +682,7 @@ When `cloud === true`, the code comments say `# reads CETRA_API_KEY` / `// reads
 **Done when:**
 - `pnpm --dir website exec biome check . && pnpm --dir website test:scripts && pnpm --dir website check:content` passes.
 - `pnpm --dir website gen:openapi && pnpm --dir website gen:changelog && pnpm --dir website exec astro check` passes.
-- `pnpm --dir website check` passes (run on `ubuntu@macbook-m4-vm` when offloading heavy JS/Playwright builds; verifies `astro build`, `starlight-links-validator`, and marketing checks).
+- `pnpm --dir website check` passes (run on `ubuntu@arm64-dev-vm` when offloading heavy JS/Playwright builds; verifies `astro build`, `starlight-links-validator`, and marketing checks).
 - `pnpm --dir node-cli check` passes (rebuilds `node-cli/dist/skills/cetra/` so `skill.test.ts` compares updated `skills/cetra/`).
 - `cd sdks/python && uv run pytest tests/test_examples.py` passes.
 - `pnpm --dir sdks/typescript test` passes.

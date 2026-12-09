@@ -1457,7 +1457,7 @@ export interface paths {
         };
         /**
          * Read the plans the org can buy
-         * @description On a cloud cell, cetra-control's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.
+         * @description On a cloud cell, the control plane's plans, add-ons and credit prices, with the org's checkout links. 404 on a server without a control plane; 503 while the plan list cannot be read. Any org member.
          */
         get: operations["get_org_offers"];
         put?: never;
@@ -6250,13 +6250,13 @@ export interface components {
         };
         /** @description The usage credits on sale. */
         CreditsOffer: {
-            /** @description The amount picker on cetra-control. Omitted when `can_buy` is false. */
+            /** @description The amount picker on the control plane. Omitted when `can_buy` is false. */
             buy_url?: string;
             /** Format: int64 */
             max_dollars: number;
             /** Format: int64 */
             min_dollars: number;
-            /** @description cetra-control's texts of `tiers`, one per tier. */
+            /** @description The control plane's texts of `tiers`, one per tier. */
             rows: components["schemas"]["CreditTierRow"][];
             /** @description The usage price's tiers above the included units, in order; the last has no `up_to`. */
             tiers: components["schemas"]["CreditTier"][];
@@ -8983,7 +8983,7 @@ export interface components {
             updated_at: string;
         };
         /**
-         * @description A plan's limits. An omitted limit is unlimited. The nine limits cetra-control publishes:
+         * @description A plan's limits. An omitted limit is unlimited. The nine limits the control plane publishes:
          *     not `audit_retention_days` (the cards do not show it).
          */
         OfferLimits: {
@@ -9274,20 +9274,20 @@ export interface components {
              */
             units: number;
         };
-        /** @description `GET /api/v1/orgs/{org}/offers`: cetra-control's plans, for the Plan page. */
+        /** @description `GET /api/v1/orgs/{org}/offers`: the control plane's plans, for the Plan page. */
         OrgOffers: {
             add_ons: components["schemas"]["AddOnOffer"][];
-            /** @description The org's billing page on cetra-control: card, invoices, credit balance. */
+            /** @description The org's billing page on the control plane: card, invoices, credit balance. */
             billing_url: string;
             /** @description Whether the caller may buy (an org owner). The checkout links are omitted otherwise. */
             can_buy: boolean;
-            /** @description cetra-control's comparison rows, one cell per plan in `plans` order. */
+            /** @description The control plane's comparison rows, one cell per plan in `plans` order. */
             comparison: components["schemas"]["ComparisonRow"][];
-            /** @description Omitted while cetra-control sells no credits. */
+            /** @description Omitted while the control plane sells no credits. */
             credits?: components["schemas"]["CreditsOffer"];
             /** @description Free first, then the plans on sale, in display order. */
             plans: components["schemas"]["PlanOffer"][];
-            /** @description The plan cetra-control marks Recommended. Omitted for none. */
+            /** @description The plan the control plane marks Recommended. Omitted for none. */
             recommended_plan?: string;
         };
         /** @description One page of results. `next_cursor` is null when there is no next page. */
@@ -9560,7 +9560,7 @@ export interface components {
             name: string;
             /** @description False for Free. */
             paid: boolean;
-            /** @description cetra-control's feature lines. */
+            /** @description The control plane's feature lines. */
             points: string[];
             /**
              * Format: int64
@@ -9728,7 +9728,7 @@ export interface components {
          *     Later endpoints add codes.
          * @enum {string}
          */
-        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "slug_unavailable" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
+        ProblemCode: "bad_request" | "invalid_filter" | "query_failed" | "query_timeout" | "query_too_large" | "too_many_traces" | "too_many_items" | "busy" | "restore_mode" | "slug_unavailable" | "unauthorized" | "forbidden" | "sso_required" | "email_not_verified" | "plan_limit" | "plan_required" | "scim_managed" | "owner_not_allowed" | "not_found" | "method_not_allowed" | "request_timeout" | "payload_too_large" | "unsupported_media_type" | "range_not_satisfiable" | "conflict" | "authorization_pending" | "slow_down" | "access_denied" | "expired_token" | "quota_exceeded" | "rate_limited" | "internal";
         /**
          * @description Category of an in-app product feedback message.
          * @enum {string}

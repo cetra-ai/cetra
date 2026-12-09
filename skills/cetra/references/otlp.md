@@ -24,7 +24,7 @@ Pass a project API key with the `ingest` scope as a bearer token. The key identi
 ```bash
 # cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<API_KEY>"
 ```
 
 ## Limits
@@ -36,8 +36,13 @@ export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <API_KEY>"
 | Spans per request (`ingest.max_spans_per_request`) | 50,000 | `413` / gRPC `INVALID_ARGUMENT` |
 | Single attribute value (`ingest.max_attribute_bytes`) | 8 MiB | Truncated and recorded in `truncated` |
 | Total in-flight request bytes (`ingest.max_inflight_bytes`) | 256 MiB | `503` with `Retry-After: 1` |
+| OTLP request body, no bytes received (HTTP and gRPC) | 30 s | `408` / gRPC `DEADLINE_EXCEEDED` |
+| OTLP request body, received in full (HTTP and gRPC) | 5 min | `408` / gRPC `DEADLINE_EXCEEDED` |
+| HTTP request headers (idle keep-alive included) | 620 s | Connection closed |
 
-Configure these limits in [Configure](https://cetra.sh/docs/self-hosting/configure/).
+The OTLP/HTTP ports speak HTTP/1.1; use gRPC on 4317 for HTTP/2.
+
+The limits named by a setting (`ingest.*`) can be changed in [Configure](https://cetra.sh/docs/self-hosting/configure/); the timeouts are fixed.
 
 ## Responses
 
@@ -48,11 +53,12 @@ Configure these limits in [Configure](https://cetra.sh/docs/self-hosting/configu
 | `401` | Missing or invalid API key. |
 | `402` | Organization monthly units cap reached. Do not retry; `Retry-After` gives seconds until reset. |
 | `403` | Credential lacks the `ingest` scope. |
+| `408` | The request body stopped arriving. Retry. |
 | `413` | Request exceeds a limit above. |
 | `415` | Unsupported `Content-Type` or `Content-Encoding`. |
 | `503` | Server overloaded, out of disk space, or shutting down. Retry after `Retry-After`. |
 
-HTTP error responses use `application/problem+json` (see [REST API errors](https://cetra.sh/docs/reference/api/overview/#errors)). gRPC maps errors to `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` (units cap), and `UNAVAILABLE` (overload). When the units cap is reached, cetra SDKs pause exports until the reset time.
+HTTP error responses use `application/problem+json` (see [REST API errors](https://cetra.sh/docs/reference/api/overview/#errors)). gRPC maps errors to `UNAUTHENTICATED`, `PERMISSION_DENIED`, `INVALID_ARGUMENT`, `RESOURCE_EXHAUSTED` (units cap), `DEADLINE_EXCEEDED` (body stopped arriving), and `UNAVAILABLE` (overload). When the units cap is reached, cetra SDKs pause exports until the reset time.
 
 ## Partial success
 

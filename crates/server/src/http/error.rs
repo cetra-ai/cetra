@@ -36,6 +36,13 @@ pub(crate) enum ApiError {
         /// Static text shown as the problem `detail`.
         detail: &'static str,
     },
+    /// The request body did not arrive in time (408, D-RL-1). Answered with `Connection: close`,
+    /// since the rest of the body may still be on its way.
+    #[error("request timeout")]
+    RequestTimeout {
+        /// Static text shown as the problem `detail`.
+        detail: &'static str,
+    },
     /// The content type or encoding is not accepted.
     #[error("unsupported media type")]
     UnsupportedMediaType {
@@ -201,6 +208,9 @@ impl ApiError {
         match self {
             Self::PayloadTooLarge { detail } => {
                 Problem::new(ProblemCode::PayloadTooLarge, Some((*detail).to_owned()))
+            }
+            Self::RequestTimeout { detail } => {
+                Problem::new(ProblemCode::RequestTimeout, Some((*detail).to_owned()))
             }
             Self::UnsupportedMediaType { detail } => Problem::new(
                 ProblemCode::UnsupportedMediaType,
@@ -369,6 +379,12 @@ impl ApiError {
                 ..
             } => {
                 headers.insert(axum::http::header::RETRY_AFTER, header_u64(1));
+            }
+            Self::RequestTimeout { .. } => {
+                headers.insert(
+                    axum::http::header::CONNECTION,
+                    HeaderValue::from_static("close"),
+                );
             }
             Self::RangeNotSatisfiable { size } => {
                 // `bytes */<size>` is ASCII, so the value is always valid.

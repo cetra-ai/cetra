@@ -11,7 +11,7 @@
 
 Nothing goes to us. Spans are M2's work.
 
-**Prerequisites.** The design `docs/plans/tl-telemetry/README.md` is approved (2026-11-23), with D-TL-1 to D-TL-15 in `docs/mvp-decisions.md` § Track TL. Work happens in the worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/cross-track-review-6a41ad` on branch `claude/telemetry-9e2a24`. Track TL M4, planned in `04-m4-heartbeat.md`, runs in parallel in the same checkout; the coordinator schedules the phases of both (§ Phase graph lists the files each phase touches).
+**Prerequisites.** The design `docs/plans/tl-telemetry/README.md` is approved (2026-11-23), with D-TL-1 to D-TL-15 in `docs/mvp-decisions.md` § Track TL. Work happens in the worktree `.claude/worktrees/cross-track-review-6a41ad` on branch `claude/telemetry-9e2a24`. Track TL M4, planned in `04-m4-heartbeat.md`, runs in parallel in the same checkout; the coordinator schedules the phases of both (§ Phase graph lists the files each phase touches).
 
 **Read first.**
 - `AGENTS.md`, all of it. These sections matter most here:

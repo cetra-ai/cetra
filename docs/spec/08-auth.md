@@ -19,6 +19,8 @@ The default is `invite_only` (stricter than Langfuse's open default) because a s
 
 An invite token admits its own email only (D147). It does not prove the mailbox: the inviter can read the token, so an account made or verified with one is recorded as verified `via` `invite` (D-P-66). Signup under `open` with an email already registered answers 409 `conflict` (D145).
 
+An org creates at most 100 invitations in a burst, refilled over 24 hours (a token bucket of 100 in memory; over it, 429 `rate_limited` with `Retry-After`, D-RL-5).
+
 ## Passwords
 
 - **Hashing:** argon2id, m = 19 456 KiB, t = 2, p = 1, stored as a PHC string. Hashing runs in `spawn_blocking` behind a semaphore of `max(2, cores / 2)` permits (D143). Parameters can be raised; hashes are upgraded on the next successful login.
@@ -255,4 +257,4 @@ The catalog of actions, and the reads and exports of the log, are in `docs/plans
 
 ## Client IP
 
-`trusted_proxies` is a list of CIDRs, empty by default (`CETRA_TRUSTED_PROXIES`, D142). The client IP is the socket peer, unless the peer is in the list: then it is the rightmost address of `X-Forwarded-For` that is not itself in the list. Rate limits, lockout keys and `web_sessions.ip` use that address.
+`trusted_proxies` is a list of CIDRs, empty by default (`CETRA_TRUSTED_PROXIES`, D142). The client IP is the socket peer, unless the peer is in the list: then it is the rightmost address of `X-Forwarded-For` that is not itself in the list. Rate limits, lockout keys and `web_sessions.ip` use that address. When the list is empty and a request whose route resolves the client address carries `X-Forwarded-For`, the server logs one warning per process that the header is ignored and the per-IP limits see the proxy's address (D-RL-8).

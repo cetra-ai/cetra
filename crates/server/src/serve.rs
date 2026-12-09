@@ -57,20 +57,20 @@ const GRPC_MAX_STREAMS: u32 = 100;
 /// Requests in flight per gRPC connection (G-1), across all its streams.
 const GRPC_CONCURRENCY_PER_CONNECTION: usize = 32;
 
-/// The time one gRPC request may take, from its headers to its response, body included (G-1,
-/// D-G-29). A stream that stalls is cut here, and its reservation goes with the dropped request.
-const GRPC_REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The OTLP/gRPC router: the admission layer behind the stream and concurrency limits, with
-/// [`GRPC_REQUEST_TIMEOUT`] (or, in tests, a shorter one) on every request.
-fn grpc_router(state: AppState, timeout: Duration) -> tonic::transport::server::Router {
+/// The OTLP/gRPC router: the admission layer behind the stream and concurrency limits. Each
+/// admitted body is read under `body_timeouts` (`OTLP_BODY_TIMEOUTS`, or in tests shorter
+/// ones): a stream that stalls is cut, and its reservation goes with the dropped request
+/// (G-1, D-G-29, D-RL-1).
+fn grpc_router(
+    state: AppState,
+    body_timeouts: crate::ingest::body::BodyTimeouts,
+) -> tonic::transport::server::Router {
     tonic::transport::Server::builder()
-        .timeout(timeout)
         .max_concurrent_streams(Some(GRPC_MAX_STREAMS))
         .concurrency_limit_per_connection(GRPC_CONCURRENCY_PER_CONNECTION)
-        .add_service(grpc::service(state.clone()))
-        .add_service(grpc::logs_service(state.clone()))
-        .add_service(grpc::metrics_service(state))
+        .add_service(grpc::service(state.clone(), body_timeouts))
+        .add_service(grpc::logs_service(state.clone(), body_timeouts))
+        .add_service(grpc::metrics_service(state, body_timeouts))
 }
 
 /// The Prometheus listener's router: `GET /metrics` and nothing else (N M3, D-N-28). Any other
@@ -691,27 +691,34 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
     let admin_socket = admin_socket::spawn(state.clone(), &data_dir);
     tracing::info!(%local_addr, "listening");
     let (shutdown_tx, shutdown_rx) = oneshot::channel();
-    let app = router(state.clone(), ui).into_make_service_with_connect_info::<SocketAddr>();
+    let app = router(state.clone(), ui);
     let serve = tokio::spawn(async move {
-        axum::serve(listener, app)
-            .with_graceful_shutdown(async move {
+        crate::listen::serve_http(
+            listener,
+            app,
+            crate::listen::HEADER_READ_TIMEOUT,
+            async move {
                 let _ = shutdown_rx.await;
-            })
-            .await
+            },
+        )
+        .await
     });
     let (otlp_local_addr, otlp_serve, otlp_shutdown_tx) = match otlp {
         None => (None, None, None),
         Some((listener, addr)) => {
             tracing::info!(otlp_http_local_addr = %addr, "listening");
             let (tx, rx) = oneshot::channel();
-            let app =
-                otlp_router(state.clone()).into_make_service_with_connect_info::<SocketAddr>();
+            let app = otlp_router(state.clone());
             let serve = tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
+                crate::listen::serve_http(
+                    listener,
+                    app,
+                    crate::listen::HEADER_READ_TIMEOUT,
+                    async move {
                         let _ = rx.await;
-                    })
-                    .await
+                    },
+                )
+                .await
             });
             (Some(addr), Some(serve), Some(tx))
         }
@@ -721,7 +728,7 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
         Some((listener, addr)) => {
             tracing::info!(grpc_local_addr = %addr, "listening");
             let (tx, rx) = oneshot::channel();
-            let router = grpc_router(state.clone(), GRPC_REQUEST_TIMEOUT);
+            let router = grpc_router(state.clone(), crate::ingest::body::OTLP_BODY_TIMEOUTS);
             let serve = tokio::spawn(async move {
                 router
                     .serve_with_incoming_shutdown(TcpIncoming::from(listener), async move {
@@ -740,11 +747,15 @@ async fn bind_inner(config: ServerConfig, ui: Option<axum::Router>) -> Result<Ru
             let (tx, rx) = oneshot::channel();
             let app = metrics_router(state.clone());
             let serve = tokio::spawn(async move {
-                axum::serve(listener, app)
-                    .with_graceful_shutdown(async move {
+                crate::listen::serve_http(
+                    listener,
+                    app,
+                    crate::listen::HEADER_READ_TIMEOUT,
+                    async move {
                         let _ = rx.await;
-                    })
-                    .await
+                    },
+                )
+                .await
             });
             (Some(addr), Some(serve), Some(tx))
         }
@@ -2279,8 +2290,9 @@ mod tests {
         running.shutdown().await.unwrap();
     }
 
-    /// A gRPC export whose headers arrive and whose body never does (G-1, D-G-29): the admitted
-    /// reservation is held while it stalls, and the request timeout cuts it and gives it back.
+    /// A gRPC export whose headers arrive and whose body never does (G-1, D-G-29, D-RL-1): the
+    /// admitted reservation is held while it stalls, and the body's idle timeout cuts it with a
+    /// retryable `DEADLINE_EXCEEDED` and gives the reservation back.
     #[tokio::test]
     async fn a_stalled_grpc_export_is_cut_and_releases_its_reservation() {
         let dir = tempfile::tempdir().unwrap();
@@ -2295,19 +2307,24 @@ mod tests {
         .await
         .unwrap();
         let state = running.state.clone().expect("the server is running");
-        // A second listener with a short timeout: the default one is 30 s.
+        // A second listener with a short idle timeout: the default one is 30 s.
         let listener = TcpListener::bind(SocketAddr::from(([127, 0, 0, 1], 0)))
             .await
             .unwrap();
         let addr = listener.local_addr().unwrap();
         let (stop_tx, stop_rx) = oneshot::channel::<()>();
-        let serve =
-            tokio::spawn(
-                grpc_router(state.clone(), Duration::from_millis(300))
-                    .serve_with_incoming_shutdown(TcpIncoming::from(listener), async move {
-                        let _ = stop_rx.await;
-                    }),
-            );
+        let serve = tokio::spawn(
+            grpc_router(
+                state.clone(),
+                crate::ingest::body::BodyTimeouts {
+                    idle: Duration::from_millis(300),
+                    total: Duration::from_secs(60),
+                },
+            )
+            .serve_with_incoming_shutdown(TcpIncoming::from(listener), async move {
+                let _ = stop_rx.await;
+            }),
+        );
 
         // The channel, with the body swapped for one that never yields: headers go out, then
         // nothing, so the server waits in the body read while holding its reservation.
@@ -2348,7 +2365,9 @@ mod tests {
             .await
             .expect("the stalled export is cut")
             .unwrap();
-        assert!(outcome.is_err(), "a cut export is not accepted");
+        let status = outcome.expect_err("a cut export is not accepted");
+        assert_eq!(status.code(), tonic::Code::DeadlineExceeded);
+        assert_eq!(status.message(), "the request body did not arrive in time");
         let mut freed = false;
         for _ in 0..500 {
             if state.ingest.reserve_exact(budget.as_u64()).is_ok() {

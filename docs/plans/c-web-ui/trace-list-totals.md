@@ -49,7 +49,7 @@ No new dependency.
 
 ## Conventions for every phase
 
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ecstatic-gauss-a3941d` on branch `claude/trace-list-totals`.
+- Work in `.claude/worktrees/ecstatic-gauss-a3941d` on branch `claude/trace-list-totals`.
 - **Do not build, test, lint or run `just` in a phase** (the user's machine load rule). The coordinator compiles, regenerates and runs the checks once at the end. "Done when" below is therefore: the files are edited as written, and the commit is made.
 - Follow the plan exactly. If a step is unclear, contradicts the code, or cannot be done as written, stop and report the question instead of improvising.
 - Edit only the files the phase's **Edit** list names.

@@ -246,9 +246,10 @@ impl TestApp {
         Self::open(tweak, Some(routes), None, false, None, None, None).await
     }
 
-    /// Serves this app's router on `127.0.0.1` at an ephemeral port, in a background task that
-    /// ends with the test's runtime. Returns the address. For tests that need a real socket
-    /// (how hyper ends a failed body).
+    /// Serves this app's router on `127.0.0.1` at an ephemeral port through the production
+    /// accept loop (`listen::serve_http`), in a background task that ends with the test's
+    /// runtime. Returns the address. For tests that need a real socket (how hyper ends a
+    /// failed body).
     pub(crate) async fn serve_loopback(&self) -> SocketAddr {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
@@ -256,9 +257,11 @@ impl TestApp {
         let addr = listener.local_addr().expect("loopback address");
         let router = self.router.clone();
         tokio::spawn(async move {
-            let _ = axum::serve(
+            let _ = crate::listen::serve_http(
                 listener,
-                router.into_make_service_with_connect_info::<SocketAddr>(),
+                router,
+                crate::listen::HEADER_READ_TIMEOUT,
+                std::future::pending(),
             )
             .await;
         });

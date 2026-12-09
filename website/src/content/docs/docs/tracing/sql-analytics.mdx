@@ -24,6 +24,8 @@ Every query is automatically scoped to the active project. Six views are availab
 | `experiment_items` | Experiment runs × dataset items | `created_at` | Prompt/model regression comparisons |
 | `dataset_items` | Versioned dataset items | none | Dataset coverage and source trace links |
 
+These views count against the query's memory limit (`storage.query.max_memory` when self-hosted); a view too large for it answers `query_too_large`. Sorting, grouping or windowing a view counts its rows a second time, so such a query over a large view fits in about half the limit.
+
 <Aside>
   Unlike list views and dashboards, **SQL applies no default exclusions**: `cetra-eval`, `cetra-playground`, `cetra-assistant`, and experiment traces are included unless filtered in `WHERE`. On `scores`, add `WHERE NOT deleted` for live scores only.
 </Aside>

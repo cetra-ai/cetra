@@ -64,7 +64,7 @@ Python venv for Pixeltable: `/usr/bin/python3` (CPython 3.12.3), `uv` 0.13.6 wit
 - Metadata: `m7/tools/pypimeta.mjs` and `npmmeta.mjs` (registry JSON), cutoff above.
 - Static scan: each wheel or tarball extracted to `m9/b/static/`, grep for `opentelemetry|OTLP|openinference|OTEL_|langfuse|laminar` (`static_scan.py`, run with `/usr/bin/python3 -I`).
 - Runs: `m7/tools/netrun.sh <workdir> <timeout> -- <cmd>` (loopback-only namespace, fake OpenAI/Anthropic provider and OTLP sink on loopback). Fake key `sk-fake-m9`. Normalized with cetra's normalizer through `m7/tools/h.py` (`norm-target/release/norm`).
-- Competitor checkouts (read only): `/home/sebastien/github/{mlflow,helicone,opik,langfuse,phoenix}`.
+- Competitor checkouts (read only): `~/github/{mlflow,helicone,opik,langfuse,phoenix}`.
 
 ## Per item
 
@@ -196,7 +196,7 @@ Nothing from Pixeltable was sent to the sink: its spans were lost with the conne
 ## Network
 
 - Every run went through `m7/tools/netrun.sh` (loopback-only namespace). The strace logs of the TanStack runs show 4 `connect()` calls each, all to 127.0.0.1 (the sink and fake provider).
-- Real-home touches: the nvm node binary (`/home/sebastien/.local/share/nvm/v26.13.0`), which is allowed. The first Pixeltable attempt used a venv on uv's CPython under the real home (`/home/sebastien/.local/share/uv/python/...`): read-only interpreter access, recorded in `runs/pixeltable-info/real-home.txt`. The venv was rebuilt on `/usr/bin/python3` (3.12.3) for the reported attempts.
+- Real-home touches: the nvm node binary (`~/.local/share/nvm/v26.13.0`), which is allowed. The first Pixeltable attempt used a venv on uv's CPython under the real home (`~/.local/share/uv/python/...`): read-only interpreter access, recorded in `runs/pixeltable-info/real-home.txt`. The venv was rebuilt on `/usr/bin/python3` (3.12.3) for the reported attempts.
 - Installs: npm into `m9/b/tanstack/` and `m9/b/npm-cache/`; PyPI into `m9/b/venv/` and `m9/b/uv-cache/`; downloads via the PyPI and npm registries only. Nothing installed system-wide; no sudo.
 - Non-loopback sinks: none observed. Downloads: see the tables.
 - Temporary runtime dir for the Pixeltable attempts: `/dev/shm/m9b-rt` (tmpfs, outside the evidence dir) and `/dev/shm/m9b-run-pxt`, `/dev/shm/m9b-probe`. These can be deleted.

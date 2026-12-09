@@ -35,7 +35,7 @@ const RIVAL_SERVICES = [
 ] as const;
 
 const NEEDS = [
-  { label: "Memory", value: "8 GiB default · 2–4 GiB small-machine mode" },
+  { label: "Memory", value: "8 GiB default · about 4.5 GiB with the small host profile" },
   { label: "Disk", value: "Local SSD or NVMe for the single data folder" },
   { label: "Object storage", value: "Optional S3-compatible bucket for storage & media" },
   { label: "Ports", value: "8080 (UI & API) · 4317 (OTLP/gRPC) · 4318 (OTLP/HTTP)" },
@@ -52,7 +52,7 @@ const FAQS = [
   {
     question: "Does the self-hosted binary phone home or require internet access?",
     answerText:
-      "No. Traces and metadata stay strictly inside your infrastructure. Commercial self-hosted licence keys are cryptographically signed and verified offline with zero call-home, and the optional anonymous daily heartbeat can be disabled in configuration.",
+      "Only an anonymous daily heartbeat, which release builds send by default; set CETRA_TELEMETRY=off to turn it off. Traces, prompts and metadata never leave your infrastructure, licence keys are verified offline, and cetra runs without internet access.",
   },
   {
     question: "What is included in the MIT core vs. a commercial self-hosted licence?",

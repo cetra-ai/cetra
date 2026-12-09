@@ -26,7 +26,7 @@ The full `just check` runs once, after S4, by the coordinating session.
 - `website/scripts/check-env-vars.mjs` and `check-env-vars.test.mjs`: the style every new script follows. It has a header comment, pure exported functions, a `main` that prints `path:line: message` to stderr and returns 0 or 1, and the entry guard `if (process.argv[1] === fileURLToPath(import.meta.url))`. Its tests are flat `test("sentence", …)` cases with inline strings.
 - `website/package.json` (`check:content`, `check`) and the `justfile` recipes `js-install`, `check-docs`, `docs-gen`, `check-workflows`.
 - `.github/workflows/docs-deploy.yml`: how a workflow passes a secret through `env:` and calls `just`.
-- The session note `ao-m2-code-facts.md` (in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/`): § 3 (what `tidymd` does and does not convert), § 6 (CI), § 7 (the Agent Skills format and plugin manifests).
+- The session note `ao-m2-code-facts.md` (in `<session-notes>/`): § 3 (what `tidymd` does and does not convert), § 6 (CI), § 7 (the Agent Skills format and plugin manifests).
 
 ## What it is, and what it is not
 

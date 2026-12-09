@@ -11,6 +11,13 @@ services:
   cetra:
     image: ${CETRA_IMAGE:-ghcr.io/cetra-ai/cetra:0.1.0-rc.5}
     restart: unless-stopped
+    # The same hardening as the Helm chart. The server writes to /data; SQLite may spill
+    # temporary files (large sorts, statement journals, migrations) to /tmp, an anonymous
+    # volume on disk like the chart's emptyDir (a tmpfs would hold them in the container's
+    # memory).
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     # Shutdown drains requests (20 s) and flushes memtables (30 s) (spec 12 § Process lifecycle).
     stop_grace_period: 60s
     ports:
@@ -26,6 +33,7 @@ services:
     # for example 0.0.0.0:9464, and publish that port.
     volumes:
       - cetra-data:/data
+      - /tmp
     healthcheck:
       test: ["CMD", "/usr/local/bin/cetra", "health"]
       interval: 30s

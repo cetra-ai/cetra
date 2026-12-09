@@ -1,7 +1,7 @@
 # Apache Parquet and arrow-rs `parquet` 59.3.2: a review to inform a faster columnar format
 
 **Sources read:**
-- The format spec at `/home/sebastien/github/parquet-format` (HEAD `ec90dd4`, format 2.14+ with FINITE_VECTOR). Cited as `fmt/…`.
+- The format spec at `~/github/parquet-format` (HEAD `ec90dd4`, format 2.14+ with FINITE_VECTOR). Cited as `fmt/…`.
 - arrow-rs `parquet` 59.3.2 at `~/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/parquet-59.3.2/src`. Cited as `src/…`.
 - DataFusion 55.2 for engine defaults, and `object_store` 0.14.2.
 

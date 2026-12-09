@@ -1,7 +1,7 @@
 # Competitors: OTLP ingest, ack, backpressure, media, metering, live UI, SPA serving
 
 Read-only findings from the three checkouts. No code copied.
-Paths are relative to each repo: Phoenix = `/home/sebastien/github/phoenix`, Laminar = `/home/sebastien/github/lmnr` (`app-server/src`), Langfuse = `/home/sebastien/github/langfuse`.
+Paths are relative to each repo: Phoenix = `~/github/phoenix`, Laminar = `~/github/lmnr` (`app-server/src`), Langfuse = `~/github/langfuse`.
 
 ## 1. OTLP ingest endpoints, content types, auth, limits
 

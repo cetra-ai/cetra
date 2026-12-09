@@ -64,7 +64,7 @@ All phases run in order in the same worktree.
 
 ```bash
 export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH
-CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target just check-rust
+CARGO_TARGET_DIR=target just check-rust
 ```
 
 **Shared rules for every phase.**

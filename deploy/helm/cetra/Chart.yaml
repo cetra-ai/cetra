@@ -8,3 +8,5 @@ appVersion: "0.1.0-rc.5"
 home: https://github.com/cetra-ai/cetra
 sources:
   - https://github.com/cetra-ai/cetra
+annotations:
+  artifacthub.io/license: MIT AND Elastic-2.0

@@ -7,7 +7,7 @@ The last three homepage pictures, now that their UI features are on main: Prompt
 **Read first:**
 - `docs/website/00-design.md` § 13 (the picture table, the rules, M19).
 - `docs/plans/website/18-m18-story-pictures.md` (how a picture is built: mocks, `website/screenshots.json`, `website/src/marketing/data/stories.mjs`).
-- The survey `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/m19-code-facts.md` (routes, components, endpoints, shapes, current mocks and screenshot entries, file:line).
+- The survey `<session-notes>/m19-code-facts.md` (routes, components, endpoints, shapes, current mocks and screenshot entries, file:line).
 - `web/src/mocks/stories-prompts.ts`, `web/src/mocks/playground.ts`, `web/src/mocks/fallbacks.ts`, `fixtures/api/responses/prompts/support-reply/`, `web/src/mocks/generated/stories.ts`, `web/src/mocks/generated/story-extraction.ts`, `web/src/mocks/generated/story-support.ts` (`SCHEDULE_ANSWER`).
 
 ## What it is, and what it is not

@@ -3,7 +3,7 @@
 Research notes for our Python and TypeScript tracing SDKs. Read-only study; no code copied.
 
 **Sources and path prefixes**
-- `phoenix/…` is the Phoenix repo (`/home/sebastien/github/phoenix`, checkout of 2026-11). Packages read: `arize-phoenix-otel` 0.17.3 (Python) and `@arizeai/phoenix-otel` 2.3.0 (TS).
+- `phoenix/…` is the Phoenix repo (`~/github/phoenix`, checkout of 2026-11). Packages read: `arize-phoenix-otel` 0.17.3 (Python) and `@arizeai/phoenix-otel` 2.3.0 (TS).
 - `oi/…` is `openinference/` inside the capture venv (`tools/capture/py/.venv/lib/python3.13/site-packages/`): `openinference-instrumentation` 0.1.75, `openinference-semantic-conventions` 0.1.43, `openinference-instrumentation-openai` 0.1.69.
 - `otel/…` is `opentelemetry/` in that same venv.
 - The OpenInference TS repo (`@arizeai/openinference-core`) is not available locally. TS helper behaviour below comes from Phoenix docs (`phoenix/docs/phoenix/sdk-api-reference/typescript/…`) and from `phoenix/js/packages/phoenix-otel/test/`. It is marked *(docs)*.

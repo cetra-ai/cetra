@@ -34,7 +34,7 @@ The coordinating session runs `just check` once after C7.
 ## Read first
 
 - `AGENTS.md`, and `website/STYLE.md` for the docs phase.
-- The session note `ao-m3-code-facts.md` (in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/`). It has the exact files, lines and behaviours this plan refers to:
+- The session note `ao-m3-code-facts.md` (in `<session-notes>/`). It has the exact files, lines and behaviours this plan refers to:
   - § 0: traps;
   - § 1: the model package `sdks/typescript`;
   - § 2: publishing;

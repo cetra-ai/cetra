@@ -157,7 +157,7 @@ Because `cetra-format` must run at full native speed on local disk / Cetra `spaw
 | **D-CF-6** | **Thin C++ DuckDB glue shim (~400–600 lines) over Rust `cetra-format` staticlib + parallel `httpfs` VFS adapter** | Matches Lance, Vortex, and Delta's proven DuckDB architecture: delivers full `ILIKE`/`CONTAINS` `pushdown_complex_filter`, `COPY TO`, parallel remote range reads over DuckDB `httpfs`/S3 secrets on stable DuckDB releases accepted by DuckDB Community Extensions today, while keeping core logic in Rust `cetra-format`. | Pure-Rust C API v1 (no `ILIKE` pushdown — kills headline demo); pure-Rust unstable C API v2 (DuckDB 1.5+ only, Community Registry acceptance risk); sequential `httpfs` reads (destroys R2 latency). |
 | **D-CF-7** | **Standalone `cetra-format` CLI (`convert`/`grep`/`inspect`/`verify`) + lightweight `cetra format` (`inspect`/`verify`/`grep`)** | Preserves `D-ST-1` (zero `arrow`/`parquet[arrow]` in the shipped `cetra` server binary, verified with default features) while giving external adopters a small standalone format CLI via Cargo, Homebrew, GitHub Releases, and PyPI. | Adding `convert` + `arrow` to `cetra-cli` (reverses `D-ST-1` and bloats `cetra`). |
 | **D-CF-8** | **Pure-sync Sans-I/O state machines + live WASM-to-R2 browser explorer on `cetra.sh/format`** | One pure-sync core powers sync local/Cetra reads, parallel DuckDB VFS, async `Send` `object_store`, and async `!Send` `wasm32` `fetch()` with zero `block_on` and zero inner-loop async cost — enabling a zero-backend browser demo on `cetra.sh/format` comparing real Range GETs vs Parquet (`hyparquet`) alongside brutally honest benchmarks. | Sync-only `RangeReader` with `block_on` (breaks WASM & deadlocks `current_thread` Tokio); async everywhere (slows local hot loops). |
-| **D-CF-9** | **Freeze wire `v1` at the end of M2; unified public launch after M3–M8** | Waiting until M2's real Arrow/Parquet round-trips (WildChat, SWE-agent, ClickBench) and `wasm32` reads pass before freezing `v1` prevents locking in wire bugs. Launching once M3–M8 are complete ensures HN/community traffic hits zero dead ends. | Freezing `v1` in M1 before Arrow/WASM encoders exist; launching piecemeal before DuckDB/Python/live demo are ready. |
+| **D-CF-9** | **Freeze wire `v1` at the end of M2; unified public launch after M3–M8** | Waiting until M2's real Arrow/Parquet round-trips (WildChat, SWE-agent, ClickBench) and `wasm32` reads pass before freezing `v1` prevents locking in wire bugs. Launching once M3–M8 are complete ensures HN/community traffic hits zero dead ends. | Freezing `v1` in M1 before Arrow/WASM encoders exist; launching piecemeal before DuckDB/Python/live demo are ready. **Amended by D-CF-10:** the 0.1.0 tag froze `v1`. |
 
 ---
 
@@ -177,7 +177,7 @@ Because Cetra's core platform is tuned to **43,000 spans/s** sustained ingest an
 - **Cetra zero-regression (M1 & M2):**
   - Stored bytes: `+0.00%` size delta on Cetra's `W1`–`W4` and `spans`/`traces`/`scores` files (modulo magic bytes and `Events`/`Links` `List<Struct>` equivalence on non-empty rows).
   - Cloud I/O: `0` regressions in S3 GET count, cold-open 1-GET invariant (`<= 192 KiB`), or S3 bytes across the full 88-query cross-format benchmark suite.
-  - CPU & Ingest Throughput: Interleaved back-to-back A/B checks on the cross-format benchmark suite and the 120 s sustained ingest benchmark (`43k spans/s` baseline on `big-server-vm`) confirming zero real regression beyond host noise.
+  - CPU & Ingest Throughput: Interleaved back-to-back A/B checks on the cross-format benchmark suite and the 120 s sustained ingest benchmark (`43k spans/s` baseline on `bench-vm`) confirming zero real regression beyond host noise.
   - Correctness, Safety & Boundary: Full `just check-rust` (including `check-format-boundary` verifying `Apache-2.0`, zero server/`ee/` deps, and zero `arrow` in default-feature `cetra-cli`), dedicated Rust `1.88` MSRV check on `cetra-format`, Miri on pure-Rust/SIMD-dispatch tests, and `cargo fuzz` replay all green.
 - **Ecosystem first-class speed (M2–M7):**
   - Arrow `RecordBatch` read/write throughput on `cetra-format` matches native `cetra-column` throughput and preserves Cetra's latency/GET advantage over Parquet/Vortex/Lance on local CPU and live S3/R2.
@@ -221,7 +221,7 @@ None — all design decisions are settled.
 - **Delivers:**
   - `Struct` and recursive `List<Struct<...>>` physical-column shredding (`FLAG_HAS_SHREDDED_STRUCTS`, `COL_FLAG_IS_VARLEN_CHILD`, `> 65,535` nested items without `u16` overflow, inline `StructEncoded` inside `Map`/`FixedSizeList`).
   - Nested `ExternalPayload` + `CR01` top-level `row_id` indexing, `ScanRequest::field_paths` I/O pruning, dotted-path `SubstringQuery`, and GDPR erasure on nested payloads.
-  - Migrating OTel `Events`/`Links` off legacy wire tags onto standard `List<Struct<...>>` with zero-copy `cetra-storage` adapters, regenerated `v1-draft` fuzz seeds, docs/spec sync, and full M1 Zero-Regression Gates (§ 4, including `cetra_bench` and `big-server-vm` 120 s sustained ingest A/B gate).
+  - Migrating OTel `Events`/`Links` off legacy wire tags onto standard `List<Struct<...>>` with zero-copy `cetra-storage` adapters, regenerated `v1-draft` fuzz seeds, docs/spec sync, and full M1 Zero-Regression Gates (§ 4, including `cetra_bench` and `bench-vm` 120 s sustained ingest A/B gate).
 - **Depends on:** Milestone 1b-1.
 - **Leaves out:** Public Arrow `RecordBatch` API, Sans-I/O async/WASM I/O drivers, final `v1` wire freeze, crates.io publishing, and all external bindings.
 
@@ -288,6 +288,7 @@ None — all design decisions are settled.
 - **Leaves out:** Wire format `v1` freeze, golden conformance vectors, Parquet/Arrow dataset round-trips, publish-ready docs, and speed/zero-regression gates (**M2d-3**).
 
 ### Milestone 2d-3 — Wire Format `v1` Freeze, Golden Conformance Vectors, & Publish Readiness
+**Amended by D-CF-10 (2026-12-08):** `v1` is frozen by the 0.1.0 tag. This milestone keeps the golden conformance vectors and the crates.io publish; it changes no wire byte, and any change it needs is a `FORMAT_VERSION` bump with a reader for `v1`.
 
 - **Delivers:**
   - End-to-end Parquet ↔ `.cetra` ↔ Arrow round-trip verification on real-world shaped datasets (WildChat `List<Struct<role, content>>`, SWE-agent nested `tool_calls` + long code payloads + `ILIKE`, ClickBench wide flat/dict/timestamp) and `ruzstd`/`wasm32` read parity.

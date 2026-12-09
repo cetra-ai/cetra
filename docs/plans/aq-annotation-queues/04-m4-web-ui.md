@@ -12,14 +12,14 @@
 
 **Prerequisites.**
 - M2 and M3 are committed: `crates/server/openapi.json` and `web/src/api/schema.gen.ts` hold the annotation-queue operations and schemas, and `fixtures/api/manifest.json` serves the GETs.
-- Work on branch `claude/aq-impl` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/aq-annotation-queues-f38be7`.
+- Work on branch `claude/aq-impl` in `.claude/worktrees/aq-annotation-queues-f38be7`.
 - Before writing code, open `web/src/api/schema.gen.ts` and check the schema names this plan uses (`AnnotationQueue`, `AnnotationQueueItem`, `CreateAnnotationQueue`, `UpdateAnnotationQueue`, `QueueTarget`, `QueueItemStatus`, `QueueCounts`, `AddQueueItems`, `AddedQueueItems`, `NextQueueItem`, `SkipQueueItem`, `QueueMatchingRequest`, `QueueMatchingPreview`, `QueueMatchingAdded`, `OrgLimits.max_annotation_queues`, `ScoreCreate.queue_id`). If one differs, stop and report it.
 
 **Read first.**
 - `00-design.md` § Reviewer flow and the lease, and its UI list.
 - `02-m2-queues-server.md` Q4a, Q4b and Q5 (routes, codes, bodies); `03-m3-add-by-filter.md` R2.
 - `docs/spec/11-ui.md`; `website/STYLE.md`.
-- The mirrors, named per phase. The code facts gathered for this plan (outside the repo) are in `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/aq-m4-code-facts.md`; read its § 0 (pitfalls) before any phase.
+- The mirrors, named per phase. The code facts gathered for this plan (outside the repo) are in `<session-notes>/aq-m4-code-facts.md`; read its § 0 (pitfalls) before any phase.
 
 ## What it is, and what it is not
 

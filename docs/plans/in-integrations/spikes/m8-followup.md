@@ -517,7 +517,7 @@ Facts from the dump:
 - The starter pom (`S3/arconia/arconia-opentelemetry-spring-boot-starter-0.32.0.pom`, lines 10-11 and the dependency list) depends on `arconia-core-bootstrap`, `arconia-opentelemetry`, `arconia-opentelemetry-logback-bridge`, `arconia-opentelemetry-micrometer-registry-otlp` and `arconia-opentelemetry-exporter-sender-http` (all 0.32.0), `spring-boot-starter` 4.1.2, `micrometer-tracing-bridge-otel` 1.7.2 (runtime) and `opentelemetry-exporter-otlp` 1.67.0 (runtime). Its jar holds only `META-INF/MANIFEST.MF` (330 bytes; `unzip -l`).
 - The conventions pom (`S3/arconia/arconia-openinference-ai-semantic-conventions-0.32.0.pom`) depends on `arconia-observation` 0.32.0, `openinference-semantic-conventions` 0.1.23, `spring-ai-model` 2.0.2 (with `spring-ai-bom` 2.0.2), `micrometer-observation` 1.17.2 and `jackson-databind` 3.1.7.
 
-**Exact coordinates (pom, docs).** `io.arconia:arconia-opentelemetry-spring-boot-starter:0.32.0` and `io.arconia:arconia-openinference-ai-semantic-conventions:0.32.0`. The Phoenix page lists both without a version and says nothing about which version to use (`/home/sebastien/github/phoenix/docs/phoenix/integrations/java/arconia/arconia-tracing.mdx`, lines 24-25 and 42-48, read only).
+**Exact coordinates (pom, docs).** `io.arconia:arconia-opentelemetry-spring-boot-starter:0.32.0` and `io.arconia:arconia-openinference-ai-semantic-conventions:0.32.0`. The Phoenix page lists both without a version and says nothing about which version to use (`~/github/phoenix/docs/phoenix/integrations/java/arconia/arconia-tracing.mdx`, lines 24-25 and 42-48, read only).
 
 **OTLP endpoint and headers (docs and jar metadata).**
 

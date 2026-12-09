@@ -6,7 +6,7 @@ This plan implements **Milestone 1b-1** of the Cetra format (`cetra-format`) roa
 
 ## Prerequisites
 
-- Milestone 1a (`cf/m1-cetra-format` at `afab762` + `00-design.md` updated with M1b-1/M1b-2 split and wire decisions) is complete and passing `just check-rust`, `just check-format-msrv`, `just check-workflows`, `just check-docs`, Miri, fuzz replay, and `big-server-vm` `cetra_bench`.
+- Milestone 1a (`cf/m1-cetra-format` at `afab762` + `00-design.md` updated with M1b-1/M1b-2 split and wire decisions) is complete and passing `just check-rust`, `just check-format-msrv`, `just check-workflows`, `just check-docs`, Miri, fuzz replay, and `bench-vm` `cetra_bench`.
 - Work in a dedicated git worktree branched from the completed Milestone 1a tip (never directly on `main`).
 
 ## Read First

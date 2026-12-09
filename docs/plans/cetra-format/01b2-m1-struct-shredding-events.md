@@ -7,7 +7,7 @@ This plan implements **Milestone 1b-2** of the Cetra format (`cetra-format`) roa
 ## Prerequisites
 
 - Milestone 1b-1 (`01b1-m1-embedded-arrow-types.md`, Phases `1b.1`–`1b.3`) is complete, code-reviewed, and passing `fmt`, `clippy`, `nextest`, `check-format-boundary`, and `check-format-msrv`.
-- Work in the milestone worktree `/home/sebastien/travaux/cetra/.claude/worktrees/cf-m1` (never directly on `main`).
+- Work in the milestone worktree `.claude/worktrees/cf-m1` (never directly on `main`).
 
 ## Read First
 
@@ -444,7 +444,7 @@ impl CetraFileMeta {
    - `just check-workflows` and `just check-docs`
    - Miri on pure-Rust/SIMD modules (`simd::`, `bitmap::`, `types::`, `column::`, `codec::{alp,fsst,lz4,zonemap}::`)
    - `cargo test -p cetra-format --lib fuzz_entry::tests::`
-   - `big-server-vm`: `STATAM_BENCH_SCALE=full` `cetra_bench` (verifying stored bytes parity on `W1`–`W4`, Hot Tail `<= 192 KiB`, `0` S3 GET/byte regressions, CPU parity) AND 120 s sustained ingest A/B gate (`43k spans/s` baseline, zero regression).
+   - `bench-vm`: `STATAM_BENCH_SCALE=full` `cetra_bench` (verifying stored bytes parity on `W1`–`W4`, Hot Tail `<= 192 KiB`, `0` S3 GET/byte regressions, CPU parity) AND 120 s sustained ingest A/B gate (`43k spans/s` baseline, zero regression).
 
 ### Tests
 - `storage::format_io::convert::tests::zero_copy_from_format_batch_preserves_buffer_pointers` (explicitly asserts pointer identity for `EventsData` and `LinksData` through `List<Struct<...>>` + `Dict`/`Const`/`Rle` child materialization!).
@@ -459,7 +459,7 @@ impl CetraFileMeta {
 - `just check-docs`
 - `rg -n '\bEventsBuffer\b|\bLinksBuffer\b|\bEventsStruct\b|\bLinksStruct\b|PhysicalType::Events|PhysicalType::Links' crates/format/src/` exits 1 (0 matches)
 - Miri gate passes with 0 UB
-- `big-server-vm` `STATAM_BENCH_SCALE=full` `cetra_bench` + 120 s sustained ingest A/B gates pass
+- `bench-vm` `STATAM_BENCH_SCALE=full` `cetra_bench` + 120 s sustained ingest A/B gates pass
 
 ### Commit
 `refactor(format,storage): migrate Events/Links to List<Struct>, regenerate v1-draft seeds, and verify M1 gates`

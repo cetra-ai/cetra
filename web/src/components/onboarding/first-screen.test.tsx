@@ -169,7 +169,7 @@ it("asks members to get an admin", async () => {
   expect(screen.queryByRole("button", { name: "Copy prompt for your coding agent" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   await user.click(screen.getByText("Manual setup"));
-  expect(screen.getByText(/Bearer sk-cetra-…/)).toBeInTheDocument();
+  expect(screen.getByText(/Bearer%20sk-cetra-…/)).toBeInTheDocument();
   expect(keyCalls).toEqual([]);
 });
 
@@ -200,7 +200,7 @@ it("creates an ingest-only key in place", async () => {
   await waitFor(() => expect(listedAfterCreate).toBeGreaterThan(0));
   expect(screen.getByLabelText("Secret key")).toHaveValue(SECRET);
   expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
-  expect(screen.getByText(/Bearer sk-cetra-EXAMPLE0/)).toBeInTheDocument();
+  expect(screen.getByText(/Bearer%20sk-cetra-EXAMPLE0/)).toBeInTheDocument();
   await waitFor(() => {
     expect(cached(queryClient)).not.toContain("sk-cetra-EXAMPLE0");
   });
@@ -284,7 +284,7 @@ it("leads with the setup key and offers no key button", async () => {
   expect(field.compareDocumentPosition(command) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(screen.queryByRole("button", { name: "Create a secret key" })).toBeNull();
   await user.click(screen.getByText("Manual setup"));
-  expect(screen.getByText(new RegExp(`Bearer ${SECRET}`))).toBeInTheDocument();
+  expect(screen.getByText(new RegExp(`Bearer%20${SECRET}`))).toBeInTheDocument();
   expect(keyCalls).toEqual([]);
 });
 

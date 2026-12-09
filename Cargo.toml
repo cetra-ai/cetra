@@ -121,6 +121,9 @@ axum = { version = "0.8.9", default-features = false, features = [
     "query",
     "tokio",
 ] }
+# The HTTP listeners' accept loop, for hyper's header read timeout (D-RL-1).
+hyper = { version = "1.12.0", default-features = false, features = ["server", "http1"] }
+hyper-util = { version = "0.1.21", default-features = false, features = ["tokio", "server", "server-graceful", "service", "http1"] }
 # `ServiceExt::oneshot` for HTTP tests (D151).
 tower = { version = "0.5.3", default-features = false, features = ["util"] }
 # Session cookie parsing (P9). Default features stay off so `axum/tracing` is not enabled (D150).

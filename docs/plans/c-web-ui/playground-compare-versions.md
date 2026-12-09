@@ -8,7 +8,7 @@ version's template above its answer, and the usual tokens, cost and latency. A c
 (`?prompt=&version=&compare=`). Client only: no server, API or fixture change.
 
 **Prerequisites:** none. Branch `claude/playground-compare-versions`, worktree
-`/home/sebastien/travaux/llm-observer/.claude/worktrees/magical-panini-4e0909`.
+`.claude/worktrees/magical-panini-4e0909`.
 
 **Read first:**
 - `docs/spec/11-ui.md` § Playground; `docs/spec/09-api.md` § Playground and the prompt rows

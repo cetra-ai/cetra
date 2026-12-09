@@ -155,6 +155,13 @@ async fn create_invite(
     let org_name = access.org.name.clone();
     let minted = new_opaque_token().map_err(|error| ApiError::Internal(Box::new(error)))?;
     let now = state.clock.now_ns();
+    state
+        .limits
+        .invites
+        .check(&org_id, now)
+        .map_err(|retry| ApiError::RateLimited {
+            retry_after_s: retry.0.as_secs().max(1),
+        })?;
     let expires_at = now
         .checked_add(INVITE_TTL_NS)
         .ok_or_else(|| ApiError::Internal(Box::new(ExpiryOverflow)))?;
@@ -921,6 +928,23 @@ mod tests {
         assert_eq!(demoted.status, 201, "{}", body(&demoted));
         let b = send_invite(&app, &ada, &org.slug, "b@example.com", "member").await;
         assert_eq!(b.status, 201, "{}", body(&b));
+    }
+
+    /// D-RL-5: an org creates at most 100 invitations per 24 h, and a refused attempt counts too.
+    #[tokio::test]
+    async fn invites_are_capped_per_org() {
+        let app = TestApp::new().await;
+        let (_, ada) = signed_in(&app, "ada@example.com").await;
+        let org = create_org(&app, &ada).await;
+        for n in 0..100 {
+            let email = format!("guest{n}@example.com");
+            let response = send_invite(&app, &ada, &org.slug, &email, "viewer").await;
+            assert_eq!(response.status, 201, "{}", body(&response));
+        }
+        let refused = send_invite(&app, &ada, &org.slug, "late@example.com", "viewer").await;
+        assert_eq!(refused.status, 429, "{}", body(&refused));
+        assert_eq!(refused.problem().code, ProblemCode::RateLimited);
+        assert!(refused.header("retry-after").is_some());
     }
 
     #[tokio::test]

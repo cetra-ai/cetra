@@ -37,7 +37,7 @@ Deviations from the brief, stated up front:
 | Flue | `@flue/sdk`, `@flue/opentelemetry`, `@flue/runtime`, `@flue/cli` all 2.3.0; `@opentelemetry/api` 1.9.1, `sdk-trace-base` 2.12.1, `exporter-trace-otlp-proto` 0.212.0 (peer pins); `@earendil-works/pi-ai` 1.5.2 | 2026-10-12 (2.3.0) | 2.3.1 (2026-11-18) | `flue-sdk-2.3.0.tgz` 396 KB, sha256 `ba1ddaba6c1ac55ee5ccc83a892fdfb746c4158c456fcc8427b51acd336c980e`; `flue-opentelemetry-2.3.0.tgz` 16 KB, sha256 `0099b038262f2be2832c42e46c2b99455a25dc3afda4d39ee7d766b0c7936006` |
 | EverOS | `everos` 1.7.0 | 2026-11-13T09:06Z | 1.7.1 | sdist 2.5 MB, sha256 `2b6ce42ea08f87531be3b89495258a9a82b8270d8e8321b4cd25ea2badd41f55` |
 
-Interpreters: `/home/sebastien/.local/share/uv/python/cpython-3.13-linux-x86_64-gnu` (Atomic), `/usr/bin/python3` 3.12.3 (AgentSpec, NeMo, EverOS), Node v26.13.0 (eve, Flue). Node 24+ is needed for eve.
+Interpreters: `~/.local/share/uv/python/cpython-3.13-linux-x86_64-gnu` (Atomic), `/usr/bin/python3` 3.12.3 (AgentSpec, NeMo, EverOS), Node v26.13.0 (eve, Flue). Node 24+ is needed for eve.
 
 ## Verdicts
 
@@ -137,7 +137,7 @@ Duplicates. Eve is built on the AI SDK (its `chat` spans carry the `vercel` conv
 ## Network and host (rule 6)
 
 - Every run was inside `netrun.sh` (loopback-only namespace). Non-loopback `connect()` attempts: none, in every run that has a trace (`aa1`, `ags2`, `nat1`, `eve2`, `ev1`). The two INET connects in `eve2` and one in `ev1` are DNS queries to `127.0.0.53`, the namespace's loopback stub; they failed, and the program did not reach the internet.
-- `REAL HOME TOUCHES` (the harness guard): reads of the uv-managed Python 3.13 install and of `/home/sebastien/.local/lib` (user-site probe) in `aa1`, `ags2`; reads of the nvm node install and the repo worktree path in `eve2`. These are interpreter and cwd reads, not writes; the `HOME` used for writes was `E/home`. Next time: `PYTHONNOUSERSITE=1` (set in the env files) and a system Python for every venv.
+- `REAL HOME TOUCHES` (the harness guard): reads of the uv-managed Python 3.13 install and of `~/.local/lib` (user-site probe) in `aa1`, `ags2`; reads of the nvm node install and the repo worktree path in `eve2`. These are interpreter and cwd reads, not writes; the `HOME` used for writes was `E/home`. Next time: `PYTHONNOUSERSITE=1` (set in the env files) and a system Python for every venv.
 - Installs and `npm pack`/`npm install` were run outside the sandbox against PyPI and npm (allowed sources), with `HOME`, `XDG_CACHE_HOME` and the npm and uv caches set to `E`.
 
 ## Open questions

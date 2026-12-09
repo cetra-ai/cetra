@@ -14,7 +14,7 @@ If you already export OpenTelemetry spans to Braintrust's `/otel/v1/traces` endp
 ```bash
 # cetra Cloud: https://eu1.cetra.sh; self-hosted: http://localhost:8080
 export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
-export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer <SK_CETRA_KEY>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
 ```
 
 OTLP/HTTP SDKs append `/v1/traces` to `OTEL_EXPORTER_OTLP_ENDPOINT` automatically. When configuring `OTLPSpanExporter` directly in code, pass `endpoint="<CETRA_URL>/v1/traces"`.

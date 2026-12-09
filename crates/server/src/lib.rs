@@ -4,7 +4,7 @@
 //! (spec 12). [`meta`] opens `meta.db` (spec 04). [`api`] holds the request and
 //! response types for the observability read API (`docs/spec/09-api.md`).
 //! [`api::openapi::openapi`] is the contract written to `crates/server/openapi.json`.
-//! `http` is the axum router. [`serve`] binds it for `cetra serve`.
+//! `http` is the axum router. [`serve`] binds it for `cetra serve` through `listen`.
 //! [`observability`] holds cetra's own log export, its subscriber and its panic hook (track TL).
 
 pub mod admin;
@@ -33,6 +33,7 @@ mod golden_tests;
 pub(crate) mod http;
 pub(crate) mod ingest;
 pub(crate) mod issues;
+pub(crate) mod listen;
 pub(crate) mod live;
 pub(crate) mod mcp;
 pub(crate) mod meta;

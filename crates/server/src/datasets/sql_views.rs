@@ -3,6 +3,11 @@
 //! The server builds a view's rows per query, only when the statement names it, and registers
 //! it on the query's context. Storage owns the other views; the server owns these two and their
 //! catalog in `GET /schema`.
+//!
+//! The rows are charged to the query's memory pool while they are read, and the built view keeps
+//! its charge until the query ends (D-RL-2). The charge counts the text columns and the row
+//! structs while reading (names are not counted), then the batches, so the peak can briefly be
+//! about twice the charge. The substring test that decides to build a view stays (D-J-15).
 
 use std::sync::Arc;
 
@@ -26,12 +31,14 @@ pub(crate) const MAX_VIEW_ROWS: usize = 1_000_000;
 pub(crate) const MAX_VIEW_TEXT_BYTES: usize = 256 * 1024 * 1024;
 
 /// Registers each view that `sql` names (a case-insensitive substring test) on `ctx`. Nothing is
-/// read for a view the statement does not name.
+/// read for a view the statement does not name. Each view is charged to the query's memory pool
+/// (D-RL-2).
 ///
 /// # Errors
 ///
-/// `query_failed` (400) when a view is over its budget. An internal error when building or
-/// registering the view fails.
+/// `query_failed` (400) when a view is over its budget. `query_too_large` (422) when the query's
+/// memory pool refuses the view's rows (D-RL-2). An internal error when building or registering
+/// the view fails.
 pub(crate) async fn register(
     state: &AppState,
     ctx: &QueryContext,
@@ -70,20 +77,30 @@ async fn register_with(
     // (one extra read), never wrong (D-J-15).
     let lower = sql.to_ascii_lowercase();
     if lower.contains("dataset_items") {
-        let items =
-            match meta::datasets::view_rows(state.meta.reader(), project, max_rows, max_text_bytes)
-                .await?
-            {
-                ViewItems::Rows(rows) => rows,
-                ViewItems::TooLarge => return Err(too_large("dataset_items")),
-            };
+        let mut memory = ctx.view_reservation();
+        let items = match meta::datasets::view_rows(
+            state.meta.reader(),
+            project,
+            max_rows,
+            max_text_bytes,
+            &mut memory,
+        )
+        .await?
+        {
+            ViewItems::Rows(rows) => rows,
+            ViewItems::TooLarge => return Err(too_large("dataset_items")),
+            ViewItems::NoMemory => return Err(ApiError::Sql(RunError::TooLarge)),
+        };
         let (schema, batches) = dataset_items_batches(&items)?;
-        ctx.register_sqlite_view(SqliteView::DatasetItems, schema, batches)
+        // The rows are no longer needed: the reservation is fitted to the batches (D-RL-2).
+        drop(items);
+        ctx.register_sqlite_view(SqliteView::DatasetItems, schema, batches, memory)
             .map_err(ApiError::Sql)?;
     }
     if lower.contains("experiment_items") {
         let visible = crate::experiments::visible_from(state, org);
         let window = window.map(|window| (window.from(), window.to()));
+        let mut memory = ctx.view_reservation();
         let rows = match meta::experiments::view_rows(
             state.meta.reader(),
             project,
@@ -91,14 +108,18 @@ async fn register_with(
             window,
             max_rows,
             max_text_bytes,
+            &mut memory,
         )
         .await?
         {
             ViewRows::Rows(rows) => rows,
             ViewRows::TooLarge => return Err(too_large("experiment_items")),
+            ViewRows::NoMemory => return Err(ApiError::Sql(RunError::TooLarge)),
         };
         let (schema, batches) = experiment_items_batches(&rows)?;
-        ctx.register_sqlite_view(SqliteView::ExperimentItems, schema, batches)
+        // The rows are no longer needed: the reservation is fitted to the batches (D-RL-2).
+        drop(rows);
+        ctx.register_sqlite_view(SqliteView::ExperimentItems, schema, batches, memory)
             .map_err(ApiError::Sql)?;
     }
     Ok(())
@@ -952,5 +973,52 @@ mod tests {
         let (_, huge_exp_batches) = experiment_items_batches(&huge_row).expect("huge exp batch");
         assert_eq!(huge_exp_batches.len(), 1);
         assert_eq!(huge_exp_batches[0].num_rows(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_view_larger_than_the_query_memory_is_query_too_large() {
+        use bytesize::ByteSize;
+
+        use crate::api::common::ProblemCode;
+
+        let app = TestApp::with_config(|config| {
+            config.storage.query.max_memory_total = Some(ByteSize::mib(1));
+            config.storage.query.max_memory = ByteSize::mib(1);
+            config.storage.query.initial_memory = ByteSize::mib(1);
+        })
+        .await;
+        let seeded = app.seed().await;
+        let auth = auth(&app, &seeded).await;
+        // Two items of 600 KiB of text are over the 1 MiB query pool. They are added in two
+        // requests, since one request body is limited to 1 MiB.
+        let text = "x".repeat(600 * 1024);
+        faq(&app, &auth, &seeded, &[json!(text.as_str())]).await;
+        let added = post(
+            &app,
+            &auth,
+            &format!("{}/datasets/faq/items", base(&seeded)),
+            &json!({"items": [{"input": text}]}),
+        )
+        .await;
+        assert_eq!(
+            added.status,
+            StatusCode::CREATED,
+            "{}",
+            String::from_utf8_lossy(&added.body)
+        );
+        let response = post(
+            &app,
+            &auth,
+            &format!("{}/sql", base(&seeded)),
+            &json!({"query": "SELECT count(*) FROM dataset_items"}),
+        )
+        .await;
+        assert_eq!(
+            response.status,
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "{}",
+            String::from_utf8_lossy(&response.body)
+        );
+        assert_eq!(response.problem().code, ProblemCode::QueryTooLarge);
     }
 }

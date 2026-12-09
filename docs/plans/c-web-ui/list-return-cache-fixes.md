@@ -2,7 +2,7 @@
 
 Follow-up phase of `docs/plans/c-web-ui/list-return-cache.md` (read its Conventions; they apply),
 from the code review of the branch. Worktree
-`/home/sebastien/travaux/llm-observer/.claude/worktrees/list-cache-return`, branch
+`.claude/worktrees/list-cache-return`, branch
 `claude/list-cache-return`.
 
 **Edit:** `web/src/api/client.ts`, `web/src/api/client.test.ts`, `web/src/lib/list-anchor.ts`,

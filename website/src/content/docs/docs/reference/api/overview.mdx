@@ -57,6 +57,7 @@ Errors use RFC 7807 problem details (`application/problem+json`):
 | `plan_limit` | 403 | A plan limit was reached; `detail` names the limit. |
 | `not_found` | 404 | The resource does not exist or is not visible to this credential. |
 | `method_not_allowed` | 405 | The route does not accept this HTTP method. |
+| `request_timeout` | 408 | An OTLP request body stopped arriving. Retry. |
 | `conflict` | 409 | The request conflicts with current state (for example, a stale `version`). |
 | `payload_too_large` | 413 | The request body exceeds the size limit. |
 | `unsupported_media_type` | 415 | Unsupported `Content-Type` or `Content-Encoding`. |

@@ -399,8 +399,14 @@ async fn start_export(
         Ok(Err(error)) => return Err(ApiError::Sql(error)),
         Ok(Ok(stream)) => stream,
     };
-    // The stream owns the query's runtime and memory admission from here on.
-    drop(ctx);
+    // The stream owns the query's runtime and memory admission from here on, and `ctx` holds
+    // the views' memory charge (D-RL-2): keep it until the export ends.
+    let stream = stream
+        .map(move |item| {
+            let _ = &ctx;
+            item
+        })
+        .boxed();
     export_response(
         stream,
         format,

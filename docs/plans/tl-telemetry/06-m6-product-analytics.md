@@ -8,7 +8,7 @@ The coordinator's answers to the planning questions are recorded in the design (
 
 ## Prerequisites
 
-- Work in `/home/sebastien/travaux/llm-observer/.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
+- Work in `.claude/worktrees/cross-track-review-6a41ad`, branch `claude/telemetry-9e2a24`.
 - **M1 and M4 are committed on this branch** (`01-m1-self-monitoring-logs.md`, `04-m4-heartbeat.md`). M6 builds on these names, checked against the code at planning time; each phase that uses one checks it again, and **if one is missing or differs, stops and reports**:
   - `crate::observability::switchboard::{Decision, Switch, OffReason, for_config}`; `Decision { heartbeat: Switch }` derives `Copy` (M5 adds `crash_reports`); `Switch::{On, Off(OffReason)}`.
   - `crate::observability::heartbeat`: `pub(crate) struct Heartbeat` (15 fields, `features` last, line ≈63), `collect` (its literal at ≈206), `client` (with the `#[cfg(test)] no_proxy()` line, ≈255), `Sender::tick` (≈342: `let payload = match collect(…) { Ok(payload) => payload, … };`, then `self.send(&payload)`, then the `put_setting(conn, TELEMETRY_LAST_HEARTBEAT_AT, …)` write and `tracing::debug!("telemetry: heartbeat sent")`), `start` (≈408); in its tests: `const KEYS: [&str; 15]`, `fn golden() -> Heartbeat`, `the_payload_matches_the_golden_json` (≈554), `the_key_set_is_fixed` (≈590), `a_fresh_instance_collects_zeros` (≈602), `the_payload_is_small` (≈962), `tick_sends_and_records_the_time`, `tick_waits_when_sent_recently`, `tick_does_not_record_a_failure`, the test `Receiver` and `sender_for`.
@@ -17,7 +17,7 @@ The coordinator's answers to the planning questions are recorded in the design (
   - In `serve::bind` (≈622): `let decision = crate::observability::switchboard::for_config(&state.config);` then `if let Some(task) = crate::observability::heartbeat::start(&state, decision).await {` / `tasks.push(task);` / `}`.
 - **Order with M2:** the coordinator runs M2's TL2.9 (query spans in `routes/sql.rs` and `mcp/mod.rs`, `02-m2-spans.md`) **before** TL6.10 and TL6.11. Those two phases quote `run_sql` and `McpServer` as TL2.9 leaves them, and their edits there are pure insertions that never replace or move a line of M2's.
   - `website/src/content/docs/docs/self-hosting/telemetry.md` with `## Turn it off`, `## The startup line`, `## When it is sent`, `## What it sends`, `## The instance id`.
-  - The Q notes file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/tl-requests-for-q.md` with a `## TL-Q4 — PostHog (for M6)` section.
+  - The Q notes file `<session-notes>/tl-requests-for-q.md` with a `## TL-Q4 — PostHog (for M6)` section.
 - **M2 (spans), M3 (debug bundle) and M5 (crash reports) are implemented in parallel in the same checkout and may land first in shared files.** Every M6 edit to a shared file is additive and local: add the new item next to the anchor named, and **keep every line another milestone added** (an extra field in `Decision`, `Features`, `AppInner` or `ServerConfig`, a key in the heartbeat's golden JSON, a layer in `finish`, a span or field in a route handler, a CHANGELOG bullet, a docs section). When an anchor moved because another milestone inserted lines, use the anchor's text, not its line number. Shared files, and the M6 phase that touches each (the coordinator serializes a phase with any other milestone's phase on the same file):
 
   | Shared file | M6 phase | Also edited by |
@@ -2481,7 +2481,7 @@ Row 13 (`run_sql` as M2's TL2.9 leaves it; it returns from two places; both edit
 - `docs/spec/09-api.md`
 - `docs/spec/11-ui.md`
 - `docs/spec/12-operations.md`
-- `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/tl-requests-for-q.md` (outside the repo, not committed)
+- `<session-notes>/tl-requests-for-q.md` (outside the repo, not committed)
 
 **Steps.**
 1. `telemetry.md` (M4's page; if a heading quoted here is missing, stop and report):

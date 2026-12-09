@@ -39,7 +39,7 @@ esac
 version="${CETRA_VERSION:-}"
 if [ -z "$version" ]; then
   # /releases/latest redirects to /releases/tag/v<version>.
-  url="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$repo/releases/latest")" ||
+  url="$(curl --retry 3 --retry-delay 2 --connect-timeout 15 -fsSLI -o /dev/null -w '%{url_effective}' "$repo/releases/latest")" ||
     fail "could not find the latest release"
   version="${url##*/v}"
   case "$version" in
@@ -60,8 +60,8 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 echo "Downloading $name.tar.gz"
-curl -fsSL -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || fail "download of $base/$name.tar.gz failed"
-curl -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "download of $base/SHA256SUMS failed"
+curl --retry 3 --retry-delay 2 --connect-timeout 15 -fsSL -o "$tmp/$name.tar.gz" "$base/$name.tar.gz" || fail "download of $base/$name.tar.gz failed"
+curl --retry 3 --retry-delay 2 --connect-timeout 15 -fsSL -o "$tmp/SHA256SUMS" "$base/SHA256SUMS" || fail "download of $base/SHA256SUMS failed"
 
 expected="$(grep " $name.tar.gz\$" "$tmp/SHA256SUMS" | cut -d' ' -f1)"
 [ -n "$expected" ] || fail "$name.tar.gz is not listed in SHA256SUMS"

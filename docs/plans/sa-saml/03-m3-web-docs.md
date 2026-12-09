@@ -24,7 +24,7 @@ When M3 is done:
 1. `AGENTS.md` (web rules: MSW mocks, `server.use` in page tests; docs rules), `website/STYLE.md` (all of it).
 2. [`README.md`](README.md): D-SA-2, D-SA-5, D-SA-6, D-SA-11, D-SA-12, D-SA-18, D-SA-19.
 3. [`02-m2-server.md`](02-m2-server.md) § SA2.4: the API, its field-error names and its 409 texts, which this UI relies on.
-4. The web facts gathered for this plan: `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/sa-m3-web-facts.md` (read it whole).
+4. The web facts gathered for this plan: `<session-notes>/sa-m3-web-facts.md` (read it whole).
 5. The code:
    - `web/src/ee/org-sso/*`;
    - `web/src/routes/$org/settings/sso.tsx` and `sso.test.tsx`;

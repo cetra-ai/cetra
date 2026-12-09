@@ -2,7 +2,7 @@
 
 The org settings page LLM connections (`/$org/settings/llm-connections`) opens a panel with `ConnectionForm`, a danger zone and a Test dialog. This plan reworks that panel. **Polish:** the fields are capped at a readable width, the order is Provider, Name, API key, Base URL, Default model, Advanced; a saved key shows as `••••<hint>`; the Base URL placeholder is the provider's default URL; hints are short and name no server setting; Structured output moves into Advanced. **Provider-aware form (web only):** four choices, OpenAI, OpenAI-compatible, Anthropic and Gemini, over the unchanged `openai | anthropic | gemini` adapter; one `providerLabel` everywhere a connection is shown; Default model suggestions from a static list of model ids. **Test before saving:** the Test button tests the form's current values through a draft test, saved or not, and shows the result under the form; the Test dialog goes away; the embedding test moves into Advanced. **Last test stored:** `meta.db` keeps the time and outcome of the last test of the saved values, the API returns them, and the panel header shows "Tested 5m ago" or "Last test failed 5m ago".
 
-**Prerequisites:** branch `claude/connection-form`, cut from `origin/main` at `aecc26b` ("Mark track EA's design as approved"). Worktree `/home/sebastien/travaux/llm-observer/.claude/worktrees/connection-form`. Decisions D-I-51 to D-I-54 are already in `docs/mvp-decisions.md` (track I section), with the user's answers to Q1–Q3, and D-I-4's help-text sentence already points to D-I-51.
+**Prerequisites:** branch `claude/connection-form`, cut from `origin/main` at `aecc26b` ("Mark track EA's design as approved"). Worktree `.claude/worktrees/connection-form`. Decisions D-I-51 to D-I-54 are already in `docs/mvp-decisions.md` (track I section), with the user's answers to Q1–Q3, and D-I-4's help-text sentence already points to D-I-51.
 
 ## The user's answers to the open questions (2026-11-23)
 
@@ -35,7 +35,7 @@ The org settings page LLM connections (`/$org/settings/llm-connections`) opens a
 - **Never guess.** If a step is unclear, contradicts the code, or fails in a way the phase does not explain, STOP. Make no further edits. Your final message starts with `QUESTION:` followed by the question and what you found (file, line, error text). You will be resumed with an answer.
 - Work only in the worktree your brief names. Every path in this plan is relative to it. Do not create branches or worktrees. Do not stash, reset, checkout or switch branches. Commit once, at the end, with the phase's subject. No attribution lines.
 - Edit only the files your phase lists under **Edit**. If you need a change elsewhere, STOP and ask.
-- Cargo: `export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target`. `cargo nextest` is not installed: use `cargo test`.
+- Cargo: `export CARGO_TARGET_DIR=target`. `cargo nextest` is not installed: use `cargo test`.
 - Node: before any `node`, `npx`, `pnpm` or `just` recipe that runs JS: `export PATH=$HOME/.local/share/nvm/v26.13.0/bin:$PATH`. If `node_modules/` is missing in the worktree, run `just js-install` once.
 - **Checks (the user's rule):** while several agents run, nobody runs full suites. A phase runs the formatters and only the tests its **Done when** names. Delete `web/.vitest/` if a run creates it. The coordinator runs `just check` once at the end of the plan.
 - AGENTS.md rules: no `unwrap`/`expect` outside tests unless a comment states the invariant; no placeholders; no compatibility shims (when a signature changes, update every caller); errors through `ApiError`/`thiserror`; **no API key, header value, base URL, prompt or payload in logs or error messages** (log ids, sizes and fixed reasons); tests for every behaviour.
@@ -332,7 +332,7 @@ async fn record_test(state: &AppState, id: Uuid, tested_updated_at: i64, ok: boo
 
 **Done when:**
 ```
-export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target
+export CARGO_TARGET_DIR=target
 cargo fmt -p cetra-server
 cargo clippy -p cetra-server --all-targets --all-features -- -D warnings
 cargo test -p cetra-server --all-features --lib -- meta::connections:: meta::migration_tests:: meta::tests::schema_matches_the_snapshot routes::connections:: eval::connection:: eval::interactive:: golden_tests:: api_examples::
@@ -636,7 +636,7 @@ fn anthropic_embedding_refusal(model: String) -> LlmConnectionTestResult {
 
 **Done when:**
 ```
-export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target
+export CARGO_TARGET_DIR=target
 cargo fmt -p cetra-server
 cargo clippy -p cetra-server --all-targets --all-features -- -D warnings
 cargo test -p cetra-server --all-features --lib -- routes::connections:: http::access_suite:: api_examples::
@@ -679,7 +679,7 @@ node_modules/.bin/biome check --write web/src/mocks/writes.ts
 
 **Done when:**
 ```
-export CARGO_TARGET_DIR=/home/sebastien/travaux/llm-observer/target
+export CARGO_TARGET_DIR=target
 cargo fmt -p cetra-server
 cargo clippy -p cetra-server --all-targets --all-features -- -D warnings
 cargo test -p cetra-server --all-features --lib -- routes::assistant:: api_examples::

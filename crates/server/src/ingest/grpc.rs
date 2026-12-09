@@ -4,7 +4,8 @@
 //! The credential is the `authorization` metadata. Only a project key with `ingest` is
 //! admitted, on its own project, as on the HTTP route (D-G-15). The admission runs in a tower
 //! layer ([`Admit`]) before tonic reads the body: the credential, the key's scope, the project,
-//! the org's cap, and a reservation of `ingest.max_grpc_message_bytes` (G-1). `export` then
+//! the org's cap, and a reservation of `ingest.max_grpc_message_bytes` (G-1). The admitted
+//! request's body is read under the OTLP body timeouts (D-RL-1). `export` then
 //! shrinks that reservation to the decoded message and accepts it. Refusals use the static
 //! messages of design § gRPC status mapping; nothing from the request is logged.
 
@@ -42,6 +43,7 @@ use tonic::server::NamedService;
 use tower::{Layer, Service};
 use tracing::Instrument as _;
 
+use super::body::{BodyTimedOut, BodyTimeouts, TimedBody};
 use super::otlp::partial_success;
 use super::{Accepted, CommitTarget, IngestError, Reservation, commit_in_task};
 use crate::auth::principal::{Principal, bearer_principal};
@@ -177,6 +179,7 @@ impl MetricsService for GrpcMetrics {
 pub(crate) struct AdmitLayer {
     state: AppState,
     check_spans_backpressure: bool,
+    body_timeouts: BodyTimeouts,
 }
 
 impl<S> Layer<S> for AdmitLayer {
@@ -187,34 +190,37 @@ impl<S> Layer<S> for AdmitLayer {
             inner,
             state: self.state.clone(),
             check_spans_backpressure: self.check_spans_backpressure,
+            body_timeouts: self.body_timeouts,
         }
     }
 }
 
-/// An admitted request goes to `inner` with its [`GrpcAdmitted`] extension. A refusal is
-/// answered here with its static status, and the body is never read.
+/// An admitted request goes to `inner` with its [`GrpcAdmitted`] extension, its body wrapped
+/// in a [`TimedBody`]: a body that stalls for `body_timeouts.idle`, or is still being read
+/// after `body_timeouts.total`, fails with `DEADLINE_EXCEEDED` (D-RL-1). A refusal is answered
+/// here with its static status, and the body is never read.
 #[derive(Clone)]
 pub(crate) struct Admit<S> {
     inner: S,
     state: AppState,
     check_spans_backpressure: bool,
+    body_timeouts: BodyTimeouts,
 }
 
 impl<S: NamedService> NamedService for Admit<S> {
     const NAME: &'static str = S::NAME;
 }
 
-impl<S, B> Service<axum::http::Request<B>> for Admit<S>
+impl<S> Service<axum::http::Request<tonic::body::Body>> for Admit<S>
 where
     S: Service<
-            axum::http::Request<B>,
+            axum::http::Request<tonic::body::Body>,
             Response = axum::http::Response<tonic::body::Body>,
             Error = Infallible,
         > + Clone
         + Send
         + 'static,
     S::Future: Send + 'static,
-    B: Send + 'static,
 {
     type Response = axum::http::Response<tonic::body::Body>;
     type Error = Infallible;
@@ -224,17 +230,20 @@ where
         self.inner.poll_ready(cx)
     }
 
-    fn call(&mut self, mut request: axum::http::Request<B>) -> Self::Future {
+    fn call(&mut self, mut request: axum::http::Request<tonic::body::Body>) -> Self::Future {
         // The clone takes the place of the service that is ready, which this call uses.
         let clone = self.inner.clone();
         let mut inner = std::mem::replace(&mut self.inner, clone);
         let state = self.state.clone();
         let check_spans_backpressure = self.check_spans_backpressure;
+        let body_timeouts = self.body_timeouts;
         Box::pin(async move {
             let started = Instant::now();
             match admit(&state, request.headers(), check_spans_backpressure).await {
                 Ok(admitted) => {
                     request.extensions_mut().insert(admitted);
+                    let request = request
+                        .map(|body| tonic::body::Body::new(TimedBody::new(body, body_timeouts)));
                     inner.call(request).await
                 }
                 Err(status) => {
@@ -251,7 +260,10 @@ where
 
 /// The service with its limits and compressions, behind the admission layer (G-1). The decoded
 /// message cap is `ingest.max_grpc_message_bytes` (validated by `config`).
-pub(crate) fn service(state: AppState) -> Admit<TraceServiceServer<GrpcTraces>> {
+pub(crate) fn service(
+    state: AppState,
+    body_timeouts: BodyTimeouts,
+) -> Admit<TraceServiceServer<GrpcTraces>> {
     let inner = TraceServiceServer::new(GrpcTraces {
         state: state.clone(),
     })
@@ -260,13 +272,17 @@ pub(crate) fn service(state: AppState) -> Admit<TraceServiceServer<GrpcTraces>> 
     AdmitLayer {
         state,
         check_spans_backpressure: true,
+        body_timeouts,
     }
     .layer(inner)
 }
 
 /// The `LogsService` with the trace service's limits and compressions, behind the same
 /// admission layer (D-G-40).
-pub(crate) fn logs_service(state: AppState) -> Admit<LogsServiceServer<GrpcLogs>> {
+pub(crate) fn logs_service(
+    state: AppState,
+    body_timeouts: BodyTimeouts,
+) -> Admit<LogsServiceServer<GrpcLogs>> {
     let inner = LogsServiceServer::new(GrpcLogs {
         state: state.clone(),
     })
@@ -275,12 +291,16 @@ pub(crate) fn logs_service(state: AppState) -> Admit<LogsServiceServer<GrpcLogs>
     AdmitLayer {
         state,
         check_spans_backpressure: false,
+        body_timeouts,
     }
     .layer(inner)
 }
 
 /// The `MetricsService`, as [`logs_service`].
-pub(crate) fn metrics_service(state: AppState) -> Admit<MetricsServiceServer<GrpcMetrics>> {
+pub(crate) fn metrics_service(
+    state: AppState,
+    body_timeouts: BodyTimeouts,
+) -> Admit<MetricsServiceServer<GrpcMetrics>> {
     let inner = MetricsServiceServer::new(GrpcMetrics {
         state: state.clone(),
     })
@@ -289,6 +309,7 @@ pub(crate) fn metrics_service(state: AppState) -> Admit<MetricsServiceServer<Grp
     AdmitLayer {
         state,
         check_spans_backpressure: false,
+        body_timeouts,
     }
     .layer(inner)
 }
@@ -539,6 +560,14 @@ impl From<IngestError> for tonic::Status {
     }
 }
 
+/// A body that did not arrive in time (D-RL-1). `DEADLINE_EXCEEDED` is retryable for OTLP
+/// exporters; tonic answers a body error with the `Status` it carries.
+impl From<BodyTimedOut> for tonic::Status {
+    fn from(error: BodyTimedOut) -> Self {
+        tonic::Status::deadline_exceeded(error.to_string())
+    }
+}
+
 fn elapsed_ms(started: Instant) -> u64 {
     u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
@@ -556,6 +585,7 @@ mod tests {
     use tower::ServiceExt;
 
     use super::*;
+    use crate::ingest::body::OTLP_BODY_TIMEOUTS;
     use crate::observability::otlp::receiver::{int_attribute, string_attribute};
     use crate::observability::subscriber::capture_spans;
     use crate::test_support::{Seeded, TestApp, set_limits};
@@ -603,7 +633,7 @@ mod tests {
         let request = request
             .body(tonic::body::Body::new(Full::new(Bytes::from(frame))))
             .expect("the request builds");
-        let response = service(state.clone())
+        let response = service(state.clone(), OTLP_BODY_TIMEOUTS)
             .oneshot(request)
             .await
             .expect("the service never fails");
@@ -958,7 +988,7 @@ mod tests {
         .expect("valid logs");
         let path = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
         send_signal(
-            logs_service(app.state.clone()),
+            logs_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
             path,
             &[bearer(&seeded.ingest_key)],
             &message,
@@ -975,9 +1005,14 @@ mod tests {
         .expect("sum");
         assert_eq!(counted, 1);
 
-        let refused = send_signal(logs_service(app.state.clone()), path, &[], &message)
-            .await
-            .expect_err("no credentials");
+        let refused = send_signal(
+            logs_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
+            path,
+            &[],
+            &message,
+        )
+        .await
+        .expect_err("no credentials");
         assert_eq!(refused.code(), Code::Unauthenticated);
     }
 
@@ -988,16 +1023,21 @@ mod tests {
         let path = "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
         let message = ExportMetricsServiceRequest::default();
         send_signal(
-            metrics_service(app.state.clone()),
+            metrics_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
             path,
             &[bearer(&seeded.ingest_key)],
             &message,
         )
         .await
         .expect("exported");
-        let refused = send_signal(metrics_service(app.state.clone()), path, &[], &message)
-            .await
-            .expect_err("no credentials");
+        let refused = send_signal(
+            metrics_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
+            path,
+            &[],
+            &message,
+        )
+        .await
+        .expect_err("no credentials");
         assert_eq!(refused.code(), Code::Unauthenticated);
     }
 
@@ -1017,7 +1057,7 @@ mod tests {
 
         let logs_path = "/opentelemetry.proto.collector.logs.v1.LogsService/Export";
         send_signal(
-            logs_service(app.state.clone()),
+            logs_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
             logs_path,
             &[bearer(&seeded.ingest_key)],
             &ExportLogsServiceRequest::default(),
@@ -1027,7 +1067,7 @@ mod tests {
 
         let metrics_path = "/opentelemetry.proto.collector.metrics.v1.MetricsService/Export";
         send_signal(
-            metrics_service(app.state.clone()),
+            metrics_service(app.state.clone(), OTLP_BODY_TIMEOUTS),
             metrics_path,
             &[bearer(&seeded.ingest_key)],
             &ExportMetricsServiceRequest::default(),

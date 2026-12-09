@@ -164,9 +164,9 @@ tools/sql-diff/
 - Update `AGENTS.md` and `tools/README.md`.
 
 ### 3.5 Campaign & Bug-Fix Gate
-1. Run `just metamorphic 1000` (release mode) and `just sql-diff 5000` (eligible `.slt` + 5,000 generated Shape B queries) on `macbook-m4-vm`.
+1. Run `just metamorphic 1000` (release mode) and `just sql-diff 5000` (eligible `.slt` + 5,000 generated Shape B queries) on `arm64-dev-vm`.
 2. Fix every genuine `cetra-column` / `cetra-query` bug uncovered (including verifying `optimize.rs:2109` uppercase-hex `pass3_hex_id_rewrite` vs lowercase `encode(tid, 'hex')`) and promote each into a permanent `.slt` or unit regression test.
-3. Cold-review all diffs with Gemini 4 Neon, run full `just check-rust` + `just check-sql-diff` on `macbook-m4-vm`, push `qe-verification`, and verify PR CI green.
+3. Cold-review all diffs with Gemini 4 Neon, run full `just check-rust` + `just check-sql-diff` on `arm64-dev-vm`, push `qe-verification`, and verify PR CI green.
 
 ---
 

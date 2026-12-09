@@ -160,7 +160,7 @@ The earlier cutoff (`tools/npmi.sh`, `--before 2026-11-17T23:59:59Z`) admits eve
 
 **Normalizer today (run).** 7 rows: 5 llm, 1 tool, 1 agent; provider `openai`, model `gpt-4o-mini`, tokens on llm rows, convention `genai`, no duplicates.
 
-**Real home (run).** Reads only: OMP's discovery touches `~/.claude-extra`, `~/.git`, `~/.jj` and `~/.agents` (`m7c/runs/omp-openai/real-home.txt`). `strace` shows no write-mode open, rename or unlink under `/home/sebastien`.
+**Real home (run).** Reads only: OMP's discovery touches `~/.claude-extra`, `~/.git`, `~/.jj` and `~/.agents` (`m7c/runs/omp-openai/real-home.txt`). `strace` shows no write-mode open, rename or unlink under `~`.
 
 ## 6. Setup facts (what `cetra agents setup` would write or print)
 
@@ -235,7 +235,7 @@ Proposed facts, each from a run or a source read above. They are inputs to the p
 
 **Inside the namespace (all runs in this session):** every `connect()` in the 15 new runs went to 127.0.0.1 (`trace.strace`: 0 non-loopback connects in each run). Fake keys only (`sk-fake-m7`). No real provider was contacted.
 
-**Real home:** the Oh My Pi runs read paths under `/home/sebastien` (§ 5.3) and wrote none. The other runs touched no real-home path (`real-home.txt` empty).
+**Real home:** the Oh My Pi runs read paths under `~` (§ 5.3) and wrote none. The other runs touched no real-home path (`real-home.txt` empty).
 
 **Processes:** I started and stopped only the runs' own processes (`timeout` and the namespace wrapper). I killed nothing.
 
@@ -298,9 +298,9 @@ Keys with `gen_ai.*` on 1.x: 3 rows (the `ai.streamText.doStream` rows). Keys wi
 
 **Without the flag** (`npm119-noflag`, **run**): 1024 spans, all kind `span`, 0 `ai.*` names. The flag adds the llm, chain and tool rows; the generic rows are unchanged (timing varies the counts by a few).
 
-**Named `com.opencode` or `opencode.tool.*`**: absent from every run. Scopes are `effect` (v2) and `opencode` (1.x) (**run**, all 12 runs). LangWatch's matcher (`/home/sebastien/github/langwatch/modules/coding-agent/contract/src/telemetry/opencode.ts:3-17`: `matches: signalSays(signal, "opencode")`, `namePrefixes: ["opencode."]`, `OPENCODE_TOOL_SPAN = "opencode.tool."`; the file's comment says scope `com.opencode`) would match none of these rows.
+**Named `com.opencode` or `opencode.tool.*`**: absent from every run. Scopes are `effect` (v2) and `opencode` (1.x) (**run**, all 12 runs). LangWatch's matcher (`~/github/langwatch/modules/coding-agent/contract/src/telemetry/opencode.ts:3-17`: `matches: signalSays(signal, "opencode")`, `namePrefixes: ["opencode."]`, `OPENCODE_TOOL_SPAN = "opencode.tool."`; the file's comment says scope `com.opencode`) would match none of these rows.
 
-LangWatch's comment "without this flag its OTLP exporter never exports a span" (`/home/sebastien/github/langwatch/sdks/typescript/src/cli/utils/opencode-config-flag.ts:2-3`) is contradicted for both builds in these runs: v2 without the flag posts 698 spans, and 1.x without the flag posts 1024 `span` rows (**run**).
+LangWatch's comment "without this flag its OTLP exporter never exports a span" (`~/github/langwatch/sdks/typescript/src/cli/utils/opencode-config-flag.ts:2-3`) is contradicted for both builds in these runs: v2 without the flag posts 698 spans, and 1.x without the flag posts 1024 `span` rows (**run**).
 
 **Scale.** One turn gives 31 traces (v2) and 89 traces (1.x). The 1.x run includes 264 `sql.execute` rows and 66 `FileSystem.*` rows.
 
@@ -342,7 +342,7 @@ Run with `m7d/norm-target/release/norm` (the existing binary), inventory from `m
 ### 10.9 What left loopback
 
 - Inside the namespace: no non-loopback connect. The 4 `connect()` calls per 1.x run go to `127.0.0.53` port 53 (the loopback address of the stub resolver; the namespace has only `lo`) (**run**: `m7d/runs/*/trace.strace`).
-- Real home: one read-only stat of the worktree directory `/home/sebastien/travaux/llm-observer/.claude/worktrees/integrations` per run (`real-home.txt`). No write, create, rename or unlink under the real home (grep of `trace.strace`).
+- Real home: one read-only stat of the worktree directory `.claude/worktrees/integrations` per run (`real-home.txt`). No write, create, rename or unlink under the real home (grep of `trace.strace`).
 - Host, outside the namespace: `npm view opencode-ai time --json`, `npm view opencode-ai@1.19.6 dist.integrity dist.tarball`, and the same for `opencode-linux-x64@1.19.6` (registry.npmjs.org, metadata only; no tarball was downloaded). No GitHub download.
 - Fake keys only (`sk-fake-m7`). The fake provider is `tools/server.py` on loopback. Nothing was built in the repo. Nothing was killed.
 

@@ -1,7 +1,7 @@
 # Lists come back from cache, newer rows behind a pill
 
 Plan for Haiku implementers, one phase at a time, in the worktree
-`/home/sebastien/travaux/llm-observer/.claude/worktrees/list-cache-return` (branch
+`.claude/worktrees/list-cache-return` (branch
 `claude/list-cache-return`). Read the whole of your phase before editing.
 
 Today the Traces, Spans, Sessions and Users lists fix "now" (the **anchor**) when they mount, with
@@ -117,7 +117,7 @@ Run them one at a time in the same worktree (each commits). Files per phase:
 - **Never guess.** If something in your phase is unclear, contradicts the code, or a step cannot be
   done as written, STOP. Make no further edits. Your final message must start with `QUESTION:`
   followed by the question and what you found. You will be resumed with an answer.
-- Work only in `/home/sebastien/travaux/llm-observer/.claude/worktrees/list-cache-return`. Do not
+- Work only in `.claude/worktrees/list-cache-return`. Do not
   create branches or worktrees; do not stash, reset, rebase or switch branches.
 - Edit only the files your phase lists.
 - **Do not build, type-check, lint or run tests** (machine load rule: checks run once at the end of

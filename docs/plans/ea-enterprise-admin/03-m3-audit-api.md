@@ -15,13 +15,13 @@
 **Prerequisites.**
 - M1, M2 and M5 are committed and green. M5 is required because it edits the same shared files: `api/entitlements.rs` (`Feature`), `auth/roles.rs`, `audit/catalog/mod.rs`, `api/openapi.rs`, `api/mod.rs`, `api_examples.rs`, `http/access.rs`, the token crate, `settings-nav.ts` and `feature-label.ts`.
 - M6 may run beside M3 only on files neither lists.
-- Branch `claude/ea-enterprise-admin` in `/home/sebastien/travaux/llm-observer/.claude/worktrees/ea-design`.
+- Branch `claude/ea-enterprise-admin` in `.claude/worktrees/ea-design`.
 
 **Read first.**
 - `docs/plans/ea-enterprise-admin/README.md` § Audit log (Read API and UI, Retention, Privacy), D-EA-3, D-EA-7, D-EA-8, D-EA-10, D-EA-19, D-EA-20.
 - The M1 plan's shared rules (`01-m1-audit-recording.md`).
 - `crates/server/src/audit/` (the catalog and `record_alone`).
-- The facts file `/home/sebastien/.config/Claude-extra/side-session-notes/local_1c672712-2cc7-40e9-8d6b-d582417356b7/ea-m3-m4-code-facts.md`: §0–§7. Lines may have moved: locate by name.
+- The facts file `<session-notes>/ea-m3-m4-code-facts.md`: §0–§7. Lines may have moved: locate by name.
 
 ## What it is, and what it is not
 
