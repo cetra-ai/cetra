@@ -2,6 +2,8 @@
 //! capped decompression (spec 02 § Endpoints, D-G-2, D-G-4, D-G-5).
 
 use std::io::Read;
+use std::pin::Pin;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use axum::body::Body;
@@ -9,6 +11,8 @@ use axum::http::{HeaderMap, header};
 use bytes::Bytes;
 use flate2::read::{MultiGzDecoder, ZlibDecoder};
 use http_body_util::{BodyExt, LengthLimitError, Limited};
+use hyper::body::{Body as HttpBody, Frame, SizeHint};
+use tokio::time::{Instant, Sleep};
 
 /// Decompression reads at most this much per step, so the reservation grows in small steps.
 const CHUNK_BYTES: usize = 64 * 1024;
@@ -17,10 +21,99 @@ const CHUNK_BYTES: usize = 64 * 1024;
 /// decoder allocate up to 128 MiB, outside what the in-flight budget covers.
 const ZSTD_WINDOW_LOG_MAX: u32 = 24;
 
-/// How long an OTLP/HTTP body may take to arrive, from the start of the read (D-RL-1). The
-/// request's budget reservation is held during the read, so a stalled body must not hold
-/// it for ever; gRPC has the same bound (D-G-29).
-pub(crate) const OTLP_BODY_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long an OTLP request body may wait for its next bytes, and how long its whole read may
+/// take (D-RL-1). The request's budget reservation is held during the read, so a stalled body
+/// must not hold it for ever, while a slow but moving one (a large batch on a slow uplink) is
+/// read to the end. OTLP/HTTP and OTLP/gRPC use the same bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct BodyTimeouts {
+    /// The longest wait between two frames; restarted by every frame received.
+    pub(crate) idle: Duration,
+    /// The longest whole read, from its start.
+    pub(crate) total: Duration,
+}
+
+/// The OTLP bounds (D-RL-1): 30 s without a byte, 5 minutes in all.
+pub(crate) const OTLP_BODY_TIMEOUTS: BodyTimeouts = BodyTimeouts {
+    idle: Duration::from_secs(30),
+    total: Duration::from_secs(300),
+};
+
+/// The error a [`TimedBody`] yields when one of its [`BodyTimeouts`] runs out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the request body did not arrive in time")]
+pub(crate) struct BodyTimedOut;
+
+/// A request body whose read fails with [`BodyTimedOut`], converted to the inner body's error
+/// type, when no frame arrives within `idle`, or when the read has lasted `total`. Both timers
+/// start when the body is wrapped. OTLP/HTTP wraps an `axum::body::Body` ([`read_capped`]),
+/// OTLP/gRPC a `tonic::body::Body`.
+pub(crate) struct TimedBody<B> {
+    inner: B,
+    idle_for: Duration,
+    idle: Pin<Box<Sleep>>,
+    total: Pin<Box<Sleep>>,
+}
+
+impl<B> TimedBody<B> {
+    pub(crate) fn new(inner: B, timeouts: BodyTimeouts) -> Self {
+        let now = Instant::now();
+        Self {
+            inner,
+            idle_for: timeouts.idle,
+            idle: Box::pin(tokio::time::sleep_until(now + timeouts.idle)),
+            total: Box::pin(tokio::time::sleep_until(now + timeouts.total)),
+        }
+    }
+}
+
+/// How OTLP/HTTP's body reports a timeout; [`read_capped`] finds it again as the source.
+impl From<BodyTimedOut> for axum::Error {
+    fn from(error: BodyTimedOut) -> Self {
+        axum::Error::new(error)
+    }
+}
+
+impl<B> HttpBody for TimedBody<B>
+where
+    B: HttpBody + Unpin,
+    B::Error: From<BodyTimedOut>,
+{
+    type Data = B::Data;
+    type Error = B::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Self::Data>, Self::Error>>> {
+        let this = &mut *self;
+        match Pin::new(&mut this.inner).poll_frame(cx) {
+            Poll::Ready(Some(Ok(frame))) => {
+                let next = Instant::now() + this.idle_for;
+                this.idle.as_mut().reset(next);
+                Poll::Ready(Some(Ok(frame)))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
+            Poll::Ready(None) => Poll::Ready(None),
+            Poll::Pending => {
+                if this.total.as_mut().poll(cx).is_ready() || this.idle.as_mut().poll(cx).is_ready()
+                {
+                    Poll::Ready(Some(Err(B::Error::from(BodyTimedOut))))
+                } else {
+                    Poll::Pending
+                }
+            }
+        }
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
 
 /// OTLP body encoding from `Content-Type` (spec 02 § Endpoints).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,7 +144,9 @@ pub(crate) enum BodyError {
     Corrupt,
     /// 400, detail "could not read the request body" (client disconnect, transport error).
     Read,
-    /// 400 `bad_request`, detail "the request body did not arrive in time" (D-RL-1).
+    /// 408 `request_timeout` with `Connection: close`, detail "the request body did not arrive
+    /// in time": no bytes for [`BodyTimeouts::idle`], or a read longer than
+    /// [`BodyTimeouts::total`] (D-RL-1). Exporters retry a 408.
     Timeout,
 }
 
@@ -110,13 +205,13 @@ pub(crate) fn body_encoding(headers: &HeaderMap) -> Result<BodyEncoding, BodyErr
 }
 
 /// Collects the body, refusing more than `max` bytes. A declared `Content-Length` above
-/// `max` is refused without reading. The whole body must arrive within `deadline`; otherwise
-/// `Timeout`.
+/// `max` is refused without reading. The read is bounded by `timeouts` (a [`TimedBody`]);
+/// running out of either is `Timeout`.
 pub(crate) async fn read_capped(
     body: Body,
     headers: &HeaderMap,
     max: usize,
-    deadline: Duration,
+    timeouts: BodyTimeouts,
 ) -> Result<Bytes, BodyError> {
     let limit = u64::try_from(max).unwrap_or(u64::MAX);
     let declared = headers
@@ -126,15 +221,24 @@ pub(crate) async fn read_capped(
     if declared.is_some_and(|length| length > limit) {
         return Err(BodyError::TooLarge);
     }
-    let collected = match tokio::time::timeout(deadline, Limited::new(body, max).collect()).await {
-        Ok(collected) => collected,
-        Err(_elapsed) => return Err(BodyError::Timeout),
-    };
-    match collected {
+    match Limited::new(TimedBody::new(body, timeouts), max)
+        .collect()
+        .await
+    {
         Ok(collected) => Ok(collected.to_bytes()),
         Err(error) if error.is::<LengthLimitError>() => Err(BodyError::TooLarge),
+        Err(error) if is_timeout(&*error) => Err(BodyError::Timeout),
         Err(_) => Err(BodyError::Read),
     }
+}
+
+/// Whether a body read failed because a [`TimedBody`] ran out: `axum::Error` carries the
+/// [`BodyTimedOut`] as its source.
+fn is_timeout(error: &(dyn std::error::Error + 'static)) -> bool {
+    error
+        .downcast_ref::<axum::Error>()
+        .and_then(std::error::Error::source)
+        .is_some_and(|source| source.is::<BodyTimedOut>())
 }
 
 /// Decompresses `raw` with `encoding`. The output is at most `max` bytes. Before each chunk
@@ -186,6 +290,7 @@ mod tests {
     use axum::http::{HeaderName, HeaderValue};
     use flate2::Compression;
     use flate2::write::{GzEncoder, ZlibEncoder};
+    use futures::StreamExt as _;
 
     use super::*;
 
@@ -310,14 +415,14 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn read_capped_accepts_exactly_the_limit() {
         let body = Body::from(vec![7_u8; 16]);
-        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUTS).await;
         assert_eq!(read.map(|bytes| bytes.len()), Ok(16));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn read_capped_refuses_one_byte_over_the_limit() {
         let body = Body::from(vec![7_u8; 17]);
-        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUTS).await;
         assert_eq!(read, Err(BodyError::TooLarge));
     }
 
@@ -325,7 +430,7 @@ mod tests {
     async fn read_capped_refuses_a_declared_length_over_the_limit_without_reading() {
         let body = stream_body(vec![Ok(Bytes::from_static(b"ab"))]);
         let map = headers(&[("content-length", "17")]);
-        let read = read_capped(body, &map, 16, OTLP_BODY_TIMEOUT).await;
+        let read = read_capped(body, &map, 16, OTLP_BODY_TIMEOUTS).await;
         assert_eq!(read, Err(BodyError::TooLarge));
     }
 
@@ -335,26 +440,66 @@ mod tests {
             Ok(Bytes::from_static(b"ab")),
             Err(std::io::Error::other("boom")),
         ]);
-        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUT).await;
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUTS).await;
         assert_eq!(read, Err(BodyError::Read));
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_stalled_body_times_out() {
-        let body = Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>());
-        let read = tokio::time::timeout(
-            Duration::from_secs(5),
-            read_capped(body, &HeaderMap::new(), 16, Duration::from_millis(50)),
-        )
-        .await;
-        assert_eq!(read, Ok(Err(BodyError::Timeout)));
+    /// A body that yields `chunks` one-byte chunks, each `every` after the previous one, then
+    /// ends (or never ends when `chunks` is `None`).
+    fn dripping_body(every: Duration, chunks: Option<usize>) -> Body {
+        let stream = futures::stream::unfold(0_usize, move |sent| async move {
+            if chunks.is_some_and(|chunks| sent >= chunks) {
+                return None;
+            }
+            tokio::time::sleep(every).await;
+            Some((Ok::<_, std::io::Error>(Bytes::from_static(b"x")), sent + 1))
+        });
+        Body::from_stream(stream)
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_body_that_arrives_in_time_is_read() {
-        let body = Body::from(vec![7_u8; 10]);
-        let read = read_capped(body, &HeaderMap::new(), 16, Duration::from_secs(5)).await;
-        assert_eq!(read.map(|bytes| bytes.len()), Ok(10));
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_body_that_keeps_moving_is_read_past_the_idle_timeout() {
+        // Five chunks 20 s apart: 100 s in all, each gap under the 30 s idle timeout.
+        let started = Instant::now();
+        let body = dripping_body(Duration::from_secs(20), Some(5));
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUTS).await;
+        assert_eq!(read.map(|bytes| bytes.len()), Ok(5));
+        assert!(started.elapsed() >= Duration::from_secs(100));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_body_times_out_after_the_idle_timeout() {
+        let started = Instant::now();
+        let stream =
+            futures::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"ab")) })
+                .chain(futures::stream::pending());
+        let body = Body::from_stream(stream);
+        let read = read_capped(body, &HeaderMap::new(), 16, OTLP_BODY_TIMEOUTS).await;
+        assert_eq!(read, Err(BodyError::Timeout));
+        assert_eq!(started.elapsed(), OTLP_BODY_TIMEOUTS.idle);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_body_dripping_past_the_total_cap_times_out() {
+        // A byte every 29 s never trips the idle timeout; the 5-minute cap stops it.
+        let started = Instant::now();
+        let body = dripping_body(Duration::from_secs(29), None);
+        let read = read_capped(body, &HeaderMap::new(), 1024, OTLP_BODY_TIMEOUTS).await;
+        assert_eq!(read, Err(BodyError::Timeout));
+        assert_eq!(started.elapsed(), OTLP_BODY_TIMEOUTS.total);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_timed_body_yields_its_timeout_error() {
+        let body = TimedBody::new(
+            Body::from_stream(futures::stream::pending::<Result<Bytes, std::io::Error>>()),
+            BodyTimeouts {
+                idle: Duration::from_secs(1),
+                total: Duration::from_secs(60),
+            },
+        );
+        let error = body.collect().await.expect_err("the read times out");
+        assert!(is_timeout(&error));
     }
 
     #[test]

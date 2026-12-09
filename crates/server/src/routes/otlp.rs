@@ -95,7 +95,7 @@ async fn drop_logs(
         body,
         headers,
         state.ingest.max_request_bytes(),
-        crate::ingest::body::OTLP_BODY_TIMEOUT,
+        crate::ingest::body::OTLP_BODY_TIMEOUTS,
     )
     .await
     .map_err(IngestError::Body)?;
@@ -137,7 +137,7 @@ async fn export_metrics(
             body,
             &headers,
             state.ingest.max_request_bytes(),
-            crate::ingest::body::OTLP_BODY_TIMEOUT,
+            crate::ingest::body::OTLP_BODY_TIMEOUTS,
         )
         .await
         .map_err(IngestError::Body)?;
@@ -245,7 +245,7 @@ async fn export_body(
         body,
         headers,
         state.ingest.max_request_bytes(),
-        crate::ingest::body::OTLP_BODY_TIMEOUT,
+        crate::ingest::body::OTLP_BODY_TIMEOUTS,
     )
     .await
     .map_err(IngestError::Body)?;
@@ -1008,6 +1008,70 @@ mod tests {
             .await;
         assert_eq!(retried.status, StatusCode::OK);
         assert_eq!(stored_spans(&app, seeded.project.id).await, 1);
+    }
+
+    /// A body that stalls (D-RL-1): the request holds its reservation while it waits, then gets
+    /// a retryable 408 with `Connection: close` once the idle timeout runs out, and the
+    /// reservation comes back.
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_stalled_body_gets_408_and_releases_its_reservation() {
+        use futures::StreamExt as _;
+        use tower::ServiceExt as _;
+
+        let budget = ByteSize::kib(64);
+        let app = TestApp::with_config(|config| {
+            config.ingest.max_request_bytes = budget;
+            config.ingest.max_inflight_bytes = budget;
+        })
+        .await;
+        let seeded = app.seed().await;
+        let stalled =
+            futures::stream::once(async { Ok::<_, std::io::Error>(Bytes::from_static(b"{")) })
+                .chain(futures::stream::pending());
+        let request = axum::http::Request::post("/v1/traces")
+            .header("authorization", format!("Bearer {}", seeded.ingest_key))
+            .header("content-type", "application/json")
+            .header("content-length", budget.as_u64().to_string())
+            .body(Body::from_stream(stalled))
+            .expect("the request builds");
+        let router = crate::http::otlp_router(app.state.clone());
+        let export = tokio::spawn(async move { router.oneshot(request).await });
+
+        // While the body stalls, the request holds the whole budget.
+        let mut held = false;
+        for _ in 0..2000 {
+            if app.state.ingest.reserve_exact(budget.as_u64()).is_err() {
+                held = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(held, "the stalled request holds its reservation");
+
+        // The read has started: let the idle timeout run out without waiting 30 s.
+        tokio::time::pause();
+        let response = export
+            .await
+            .expect("the request task")
+            .expect("the router never fails");
+        assert_eq!(response.status(), StatusCode::REQUEST_TIMEOUT);
+        assert_eq!(
+            response
+                .headers()
+                .get(header::CONNECTION)
+                .and_then(|value| value.to_str().ok()),
+            Some("close")
+        );
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("the problem body");
+        let problem: Value = serde_json::from_slice(&body).expect("problem JSON");
+        assert_eq!(problem["code"], "request_timeout");
+        assert_eq!(problem["detail"], "the request body did not arrive in time");
+        assert!(
+            app.state.ingest.reserve_exact(budget.as_u64()).is_ok(),
+            "the reservation is released"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
