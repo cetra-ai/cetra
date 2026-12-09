@@ -219,7 +219,7 @@ dev = [
 
 [[package]]
 name = "cetra-sdk"
-version = "0.1.0rc5"
+version = "0.1.0"
 source = { editable = "../../../../sdks/python" }
 dependencies = [
     { name = "opentelemetry-api" },

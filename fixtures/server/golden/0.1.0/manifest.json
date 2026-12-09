@@ -1,0 +1,39 @@
+{
+  "format": 1,
+  "cetra_version": "0.1.0",
+  "created_at": "2026-12-09T15:39:38.306249661Z",
+  "mode": "full",
+  "object_store": "local",
+  "encryption_key": "file",
+  "flushed_seq": {
+    "spans": 0,
+    "scores": 0
+  },
+  "gc_grace_secs": 300,
+  "restorable_until": null,
+  "files": [
+    {
+      "path": "meta.db",
+      "bytes": 1122304,
+      "sha256": "df4e9a5223f2fb1e761a313bf310312b0aa86c8c7351e7138fc74627bf928c05"
+    },
+    {
+      "path": "catalog.db",
+      "bytes": 135168,
+      "sha256": "ef5fcbcc8c7021f629466f9ffa689bdef1a74104691f33dcecf80b32df701041"
+    },
+    {
+      "path": "secret.key",
+      "bytes": 45,
+      "sha256": "7d3a1c8c0fb3f26a4cb1cd78f37751d39dd8d37addb78103d8a346d010eeccdc"
+    }
+  ],
+  "objects": {
+    "count": 0,
+    "bytes": 0
+  },
+  "meta_format": 1,
+  "meta_schema": 36,
+  "storage_format": 1,
+  "catalog_schema": 8
+}
