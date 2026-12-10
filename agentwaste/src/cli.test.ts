@@ -158,4 +158,80 @@ describe("agentwaste CLI", () => {
     expect(out).toContain("demo-repo");
     expect(out.includes("\u001b")).toBe(false);
   });
+
+  it("zero args picks up JSONL-only Antigravity and Cline fixtures without SQLite", async () => {
+    const homeDir = makeTempDir();
+    const nowMs = Date.now();
+    const agTs = new Date(nowMs - 2 * 3600_000).toISOString();
+    const clineTs = nowMs - 3600_000;
+
+    const agDir = join(
+      homeDir,
+      ".gemini",
+      "antigravity",
+      "brain",
+      "ag-conv-1",
+      ".system_generated",
+      "logs",
+    );
+    mkdirSync(agDir, { recursive: true });
+    writeFileSync(
+      join(agDir, "transcript.jsonl"),
+      `${JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: agTs,
+        model: "gemini-2.5-pro",
+        input_tokens: 12_000,
+        output_tokens: 3_000,
+        cache_read_tokens: 4_000,
+      })}\n`,
+    );
+
+    const clineTaskDir = join(homeDir, ".cline", "data", "tasks", "cline-task-1");
+    mkdirSync(clineTaskDir, { recursive: true });
+    writeFileSync(
+      join(clineTaskDir, "task_metadata.json"),
+      JSON.stringify({
+        model_usage: [
+          {
+            ts: clineTs - 1_000,
+            model_id: "claude-sonnet-4-5",
+            model_provider_id: "anthropic",
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(clineTaskDir, "ui_messages.json"),
+      JSON.stringify([
+        {
+          type: "say",
+          say: "api_req_started",
+          ts: clineTs,
+          text: JSON.stringify({
+            tokensIn: 5_000,
+            tokensOut: 1_200,
+            cacheReads: 10_000,
+            cacheWrites: 2_000,
+            cost: 0.042,
+          }),
+        },
+      ]),
+    );
+
+    const { io, stdout, stderr } = fakeIo({ NO_COLOR: "1" });
+    const code = await main([], io, {
+      homeDir,
+      now: () => nowMs,
+      isTTY: false,
+    });
+    expect(code).toBe(Exit.Ok);
+    expect(stderr).toEqual([]);
+    const out = stdout.join("\n");
+    expect(out).toContain("agentwaste · Last 7 days");
+    expect(out).toContain("2 sessions, 2 turns");
+    expect(out).toContain("antigravity");
+    expect(out).toContain("cline");
+    expect(out.includes("\u001b")).toBe(false);
+  });
 });

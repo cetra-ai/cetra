@@ -15,7 +15,7 @@ npx @cetra-ai/cli@latest init
 
 ## Local spend & waste analysis (`cetra-cli spend`)
 
-Scan local session logs from Claude Code, Codex, Gemini CLI, and OpenCode completely offline (no network calls, no prompt/completion content read):
+Scan local session logs across 16 coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Pi, Oh My Pi, OpenClaw, Qwen Code, Cline, Roo Code, Kilo Code, Copilot CLI, Goose, Kimi CLI, and Factory Droid) completely offline (no network calls, no prompt/completion content read):
 
 ```sh
 npx @cetra-ai/cli spend
