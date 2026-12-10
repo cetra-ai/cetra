@@ -7,7 +7,14 @@ export type AgentId =
   | "pi"
   | "oh-my-pi"
   | "openclaw"
-  | "qwen-code";
+  | "qwen-code"
+  | "cline"
+  | "roo-code"
+  | "kilo-code"
+  | "copilot"
+  | "goose"
+  | "kimi"
+  | "factory-droid";
 
 export const ALL_AGENTS: readonly AgentId[] = [
   "claude-code",
@@ -19,6 +26,13 @@ export const ALL_AGENTS: readonly AgentId[] = [
   "oh-my-pi",
   "openclaw",
   "qwen-code",
+  "cline",
+  "roo-code",
+  "kilo-code",
+  "copilot",
+  "goose",
+  "kimi",
+  "factory-droid",
 ] as const;
 
 export interface TokenUsage {

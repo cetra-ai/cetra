@@ -1,5 +1,5 @@
 import type { Dirent } from "node:fs";
-import { open, readdir, realpath, stat } from "node:fs/promises";
+import { open, readdir, readFile, realpath, stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 
 export interface SqliteStatementLike {
@@ -134,9 +134,30 @@ export async function collectFiles(
   return files;
 }
 
+const FAST_LINE_READ_MAX_BYTES = 32 * 1024 * 1024;
+
 export async function forEachLine(filePath: string, onLine: (line: string) => void): Promise<void> {
   let fh: Awaited<ReturnType<typeof open>> | undefined;
   try {
+    const st = await stat(filePath);
+    if (!st.isFile()) return;
+    if (st.size <= FAST_LINE_READ_MAX_BYTES) {
+      const content = await readFile(filePath, "utf8");
+      let start = 0;
+      while (start < content.length) {
+        const nl = content.indexOf("\n", start);
+        if (nl === -1) {
+          const line = content.endsWith("\r") ? content.slice(start, -1) : content.slice(start);
+          onLine(line);
+          break;
+        }
+        const end = nl > start && content.charCodeAt(nl - 1) === 13 ? nl - 1 : nl;
+        onLine(content.slice(start, end));
+        start = nl + 1;
+      }
+      return;
+    }
+
     fh = await open(filePath, "r");
     for await (const line of fh.readLines({ encoding: "utf8" })) {
       onLine(line);
