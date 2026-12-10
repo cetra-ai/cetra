@@ -133,7 +133,7 @@ When `init` starts a local server via `cetra serve`, it stores `local.toml`, `se
 | `CETRA_PROJECT` | `query` | Project (`org/project`) when `--project` is omitted. |
 | `CETRA_TOKEN` | `query` | Personal access token (resolves `https://<cell>.cetra.sh` from a Cloud `pat-cetra-<cell>-…` token when `--url`/`CETRA_URL` are unset; non-cell tokens require `--url` or `CETRA_URL` and are never sent for `.cetra/project.json`). |
 | `XDG_CONFIG_HOME` | `init`, `query`, `login` | Base config directory on Linux. |
-| `XDG_DATA_HOME` | `init`, `spend` | Local server data directory (`init`) and OpenCode log directory (`spend`) on Linux. |
+| `XDG_DATA_HOME` | `init`, `spend` | Local server data directory on Linux (`init`) and OpenCode log directory (`spend`). |
 | `CLAUDE_CONFIG_DIR` | `spend` | Override Claude Code config directory (`projects/`). |
 | `CODEX_HOME` | `spend` | Override Codex home directory (`sessions/`). |
 | `NO_COLOR` | `spend` | Disable ANSI colors in terminal output when non-empty. |

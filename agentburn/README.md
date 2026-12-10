@@ -13,7 +13,7 @@ npx agentburn --agent claude-code,codex --repo my-app --json
 - **Daily trend and totals:** USD spend, sessions, turns, token breakdown, and cache hit rate.
 - **Breakdowns:** Spend, share, turns, and cache hit rate by agent, repository, and model.
 - **Waste signals:**
-  - Anthropic 5-minute cache-TTL rebuild drops (>5m intra-session gaps followed by >=10k cache writes)
+  - Anthropic 5m and 1h cache-TTL rebuild drops (>5m or >60m main-thread gaps followed by >=10k cache writes)
   - Top 3 runaway sessions and subagent burn share
   - Context re-read ratio
   - Unpriced models excluded from USD totals

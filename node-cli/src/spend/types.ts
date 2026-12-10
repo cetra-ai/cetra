@@ -82,7 +82,7 @@ export interface SessionBurn {
 }
 
 export interface WasteFindings {
-  /** Number of intra-session gaps > 5 min followed by a >= 10k token 5m cache write. */
+  /** Number of intra-session main-thread gaps exceeding cache TTL (>5m for 5m writes, >60m for 1h writes) followed by >= 10k rebuilt cache tokens. */
   cacheTtlDropsCount: number;
   /** Estimated extra USD spent rebuilding expired caches (cache write minus cache read). */
   cacheTtlExtraUsd: number;
@@ -116,4 +116,8 @@ export interface SpendReport {
   byModel: BucketSummary[];
   waste: WasteFindings;
   scannedAgents: AgentId[];
+  /** Active filters applied when generating this report (omitted when none are set). */
+  filters?: {
+    repo?: string;
+  };
 }

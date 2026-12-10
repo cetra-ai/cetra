@@ -59,7 +59,9 @@ describe("agentburn CLI", () => {
       const code = await main([flag], io);
       expect(code).toBe(Exit.Ok);
       expect(stdout).toEqual([]);
-      expect(stderr.join("\n")).toContain("Usage: agentburn [options]");
+      const help = stderr.join("\n");
+      expect(help).toContain("Usage: agentburn [options]");
+      expect(help).toContain("--version");
     }
   });
 

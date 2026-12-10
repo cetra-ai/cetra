@@ -217,7 +217,7 @@ function buildWasteLines(report: SpendReport, forMarkdown: boolean): string[] {
       ? ` (top: ${sanitizeKey(topDrop.repo)} ${topDrop.gapMinutes}m gap, +${fmtUsd(topDrop.estimatedExtraUsd)} extra)`
       : "";
     lines.push(
-      `- ${label("Cache-TTL drops (>5m gap):")} ${w.cacheTtlDropsCount} rebuild${w.cacheTtlDropsCount === 1 ? "" : "s"}, ~${fmtUsd(w.cacheTtlExtraUsd)} estimated extra${topHint}`,
+      `- ${label("Cache-TTL drops:")} ${w.cacheTtlDropsCount} rebuild${w.cacheTtlDropsCount === 1 ? "" : "s"}, ~${fmtUsd(w.cacheTtlExtraUsd)} estimated extra${topHint}`,
     );
   }
 
@@ -255,8 +255,13 @@ function buildWasteLines(report: SpendReport, forMarkdown: boolean): string[] {
   return lines;
 }
 
-function emptyWindowMessage(report: SpendReport): string {
-  return `No local coding-agent logs found for this window (checked ${report.scannedAgents.join(", ")}). Try --since 30d or --since all.`;
+function emptyWindowMessage(report: SpendReport, forMarkdown = false): string {
+  const agents = report.scannedAgents.join(", ");
+  const sinceHint = forMarkdown ? "`--since 30d` or `--since all`" : "--since 30d or --since all";
+  if (report.filters?.repo) {
+    return `No local coding-agent logs matched repo "${sanitizeKey(report.filters.repo)}" for this window (checked ${agents}). Try ${sinceHint}.`;
+  }
+  return `No local coding-agent logs found for this window (checked ${agents}). Try ${sinceHint}.`;
 }
 
 function dailyDateRangeLabel(report: SpendReport): string {
@@ -327,7 +332,7 @@ export function renderMarkdown(report: SpendReport): string {
   const header = `# Agent Spend Report (${report.windowLabel})`;
 
   if (report.totalTurns === 0) {
-    return `${header}\n\nNo local coding-agent logs found for this window (checked ${report.scannedAgents.join(", ")}). Try \`--since 30d\` or \`--since all\`.`;
+    return `${header}\n\n${emptyWindowMessage(report, true)}`;
   }
 
   const totalTok = totalAllTokens(report);

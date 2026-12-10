@@ -151,11 +151,15 @@ export async function scanClaude(options: ClaudeScanOptions): Promise<UsageEvent
         const input = nonNeg(usage.input_tokens);
         const output = nonNeg(usage.output_tokens);
         const cacheRead = nonNeg(usage.cache_read_input_tokens);
-        const cacheWrite = nonNeg(usage.cache_creation_input_tokens);
-        const cacheWrite1hRaw = isRecord(usage.cache_creation)
-          ? nonNeg(usage.cache_creation.ephemeral_1h_input_tokens)
-          : 0;
-        const cacheWrite1h = cacheWrite1hRaw > 0 ? cacheWrite1hRaw : undefined;
+        const cacheCreation = isRecord(usage.cache_creation) ? usage.cache_creation : undefined;
+        const cacheWrite5m = nonNeg(cacheCreation?.ephemeral_5m_input_tokens);
+        const cacheWrite1hRaw = nonNeg(cacheCreation?.ephemeral_1h_input_tokens);
+        const cacheWrite = Math.max(
+          nonNeg(usage.cache_creation_input_tokens),
+          cacheWrite5m + cacheWrite1hRaw,
+        );
+        const cacheWrite1h =
+          cacheWrite1hRaw > 0 ? Math.min(cacheWrite, cacheWrite1hRaw) : undefined;
 
         const reqId = nonEmptyStr(parsed.requestId);
         const msgId = nonEmptyStr(msg.id);

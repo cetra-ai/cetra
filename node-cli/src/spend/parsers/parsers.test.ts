@@ -272,6 +272,54 @@ describe("parsers", () => {
 
       expect(result.events).toHaveLength(1);
     });
+
+    it("derives cacheWrite from ephemeral 5m/1h breakdown when cache_creation_input_tokens is 0", async () => {
+      const homeDir = makeTempDir();
+      const projDir = join(homeDir, ".claude", "projects", "my-repo");
+      mkdirSync(projDir, { recursive: true });
+
+      writeFileSync(
+        join(projDir, "s-1h.jsonl"),
+        JSON.stringify({
+          type: "assistant",
+          sessionId: "claude-1h-only",
+          requestId: "r-1h",
+          timestamp: "2026-05-01T12:00:00Z",
+          message: {
+            id: "m-1h",
+            model: "claude-haiku-4-5",
+            usage: {
+              input_tokens: 100,
+              output_tokens: 20,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+              cache_creation: {
+                ephemeral_5m_input_tokens: 300,
+                ephemeral_1h_input_tokens: 1200,
+              },
+            },
+          },
+        }),
+        "utf8",
+      );
+
+      const result = await scanLocalAgents({
+        homeDir,
+        env: {},
+        agents: ["claude-code"],
+        fromMs: null,
+        toMs: Date.parse("2026-05-02T00:00:00Z"),
+      });
+
+      expect(result.events).toHaveLength(1);
+      expect(result.events[0]?.tokens).toEqual({
+        input: 100,
+        output: 20,
+        cacheRead: 0,
+        cacheWrite: 1500,
+        cacheWrite1h: 1200,
+      });
+    });
   });
 
   describe("codex", () => {
@@ -450,6 +498,75 @@ describe("parsers", () => {
         input: 800,
         output: 100,
         cacheRead: 200,
+        cacheWrite: 0,
+      });
+    });
+
+    it("falls back to last_token_usage on counter reset even when total_tokens is omitted", async () => {
+      const homeDir = makeTempDir();
+      const sessDir = join(homeDir, ".codex", "sessions", "2026", "05", "02");
+      mkdirSync(sessDir, { recursive: true });
+
+      const jsonl = [
+        JSON.stringify({
+          type: "session_meta",
+          payload: { id: "codex-reset", cwd: "/work/repo", model_provider: "openai" },
+        }),
+        JSON.stringify({
+          type: "turn_context",
+          payload: { model: "gpt-5" },
+        }),
+        JSON.stringify({
+          type: "event_msg",
+          timestamp: "2026-05-02T10:00:00Z",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 1000,
+                cached_input_tokens: 200,
+                output_tokens: 100,
+              },
+            },
+          },
+        }),
+        // Counter reset (input/output drop below prevTotal) with total_tokens omitted
+        JSON.stringify({
+          type: "event_msg",
+          timestamp: "2026-05-02T10:05:00Z",
+          payload: {
+            type: "token_count",
+            info: {
+              total_token_usage: {
+                input_tokens: 400,
+                cached_input_tokens: 100,
+                output_tokens: 50,
+              },
+              last_token_usage: {
+                input_tokens: 400,
+                cached_input_tokens: 100,
+                output_tokens: 50,
+              },
+            },
+          },
+        }),
+      ].join("\n");
+
+      writeFileSync(join(sessDir, "rollout-reset.jsonl"), jsonl, "utf8");
+
+      const res = await scanLocalAgents({
+        homeDir,
+        env: {},
+        agents: ["codex"],
+        fromMs: null,
+        toMs: Date.parse("2026-05-03T00:00:00Z"),
+      });
+
+      expect(res.events).toHaveLength(2);
+      expect(res.events[1]?.tokens).toEqual({
+        input: 300,
+        output: 50,
+        cacheRead: 100,
         cacheWrite: 0,
       });
     });

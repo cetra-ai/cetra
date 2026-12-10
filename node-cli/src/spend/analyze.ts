@@ -49,7 +49,8 @@ interface ResolvedEvent {
 
 const MS_PER_DAY = 86_400_000;
 const MAX_DENSE_DAILY_DAYS = 60;
-const CACHE_TTL_GAP_MS = 5 * 60_000;
+const CACHE_TTL_5M_GAP_MS = 5 * 60_000;
+const CACHE_TTL_1H_GAP_MS = 60 * 60_000;
 const CACHE_TTL_MIN_REBUILD_TOKENS = 10_000;
 
 function emptyTokens(): MutableTokens {
@@ -303,32 +304,49 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
       topModel: pickTopModel(group),
     });
 
-    for (let i = 1; i < group.length; i++) {
-      const prev = group[i - 1]?.priced;
-      const currItem = group[i];
+    const mainTurns = group.filter((item) => !item.priced.isSubagent);
+    for (let i = 1; i < mainTurns.length; i++) {
+      const prev = mainTurns[i - 1]?.priced;
+      const currItem = mainTurns[i];
       if (!prev || !currItem) continue;
       const curr = currItem.priced;
 
       if (!isCacheTtlCandidate(curr)) continue;
 
       const gapMs = curr.timestampMs - prev.timestampMs;
-      if (
-        gapMs > CACHE_TTL_GAP_MS &&
-        curr.tokens.cacheWrite >= CACHE_TTL_MIN_REBUILD_TOKENS &&
-        (curr.tokens.cacheWrite1h ?? 0) === 0
-      ) {
-        const currTotalInput = curr.tokens.input + curr.tokens.cacheRead + curr.tokens.cacheWrite;
-        const unit = lookupUnitPrices(curr.model, curr.provider, curr.timestampMs, currTotalInput);
-        if (unit !== undefined && unit.cacheWrite > unit.cacheRead) {
+      const w1h = Math.min(curr.tokens.cacheWrite, curr.tokens.cacheWrite1h ?? 0);
+      const w5m = curr.tokens.cacheWrite - w1h;
+
+      const is1hDrop = w1h >= CACHE_TTL_MIN_REBUILD_TOKENS && gapMs > CACHE_TTL_1H_GAP_MS;
+      const is5mDrop =
+        !is1hDrop && w5m >= CACHE_TTL_MIN_REBUILD_TOKENS && gapMs > CACHE_TTL_5M_GAP_MS;
+      if (!is1hDrop && !is5mDrop) continue;
+
+      const currTotalInput = curr.tokens.input + curr.tokens.cacheRead + curr.tokens.cacheWrite;
+      const unit = lookupUnitPrices(curr.model, curr.provider, curr.timestampMs, currTotalInput);
+      if (unit === undefined) continue;
+
+      if (is1hDrop) {
+        const rate1h = unit.input > 0 ? unit.input * 2 : unit.cacheWrite;
+        if (rate1h > unit.cacheRead) {
           allDrops.push({
             sessionId: curr.sessionId,
             agent: curr.agent,
             repo: currItem.repo,
             gapMinutes: Math.round(gapMs / 60_000),
-            rebuiltTokens: curr.tokens.cacheWrite,
-            estimatedExtraUsd: (curr.tokens.cacheWrite * (unit.cacheWrite - unit.cacheRead)) / 1e6,
+            rebuiltTokens: w1h,
+            estimatedExtraUsd: (w1h * (rate1h - unit.cacheRead)) / 1_000_000,
           });
         }
+      } else if (unit.cacheWrite > unit.cacheRead) {
+        allDrops.push({
+          sessionId: curr.sessionId,
+          agent: curr.agent,
+          repo: currItem.repo,
+          gapMinutes: Math.round(gapMs / 60_000),
+          rebuiltTokens: w5m,
+          estimatedExtraUsd: (w5m * (unit.cacheWrite - unit.cacheRead)) / 1_000_000,
+        });
       }
     }
   }
@@ -391,5 +409,6 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
       unpricedModels,
     },
     scannedAgents: [...options.scannedAgents],
+    ...(options.repoFilter !== undefined ? { filters: { repo: options.repoFilter } } : {}),
   };
 }

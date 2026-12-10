@@ -250,7 +250,7 @@ describe("spend command & engine", () => {
     expect(termOut).toContain("By repo");
     expect(termOut).toContain("By model");
     expect(termOut).toContain("Burn & waste signals");
-    expect(termOut).toContain("Cache-TTL drops (>5m gap): 1 rebuild");
+    expect(termOut).toContain("Cache-TTL drops: 1 rebuild");
     expect(termOut).toContain("Subagent burn:");
     expect(termOut).toContain("Team dashboards, repo spend flow & live alerts ->");
     expect(termOut.includes("—")).toBe(false);
@@ -333,6 +333,25 @@ describe("spend command & engine", () => {
     expect(mdOut).toContain("# Agent Spend Report (Last 7 days)");
     expect(mdOut).toContain("No local coding-agent logs found for this window");
     expect(mdOut).not.toContain("## By agent");
+
+    const repoEmptyRes = fakeIo();
+    await spend(["--repo", "nonexistent-repo"], repoEmptyRes.io, {
+      homeDir: emptyHome,
+      now: () => Date.parse("2026-05-10T12:00:00Z"),
+      isTTY: false,
+    });
+    expect(repoEmptyRes.stdout.join("\n")).toContain(
+      'No local coding-agent logs matched repo "nonexistent-repo" for this window',
+    );
+
+    const repoEmptyMdRes = fakeIo();
+    await spend(["--markdown", "--repo", "nonexistent-repo"], repoEmptyMdRes.io, {
+      homeDir: emptyHome,
+      now: () => Date.parse("2026-05-10T12:00:00Z"),
+    });
+    expect(repoEmptyMdRes.stdout.join("\n")).toContain(
+      'No local coding-agent logs matched repo "nonexistent-repo" for this window',
+    );
   });
 
   it("rolls up >8 repos and >6 models with (+N more) and computes rollup Cache from summed tokens", () => {
@@ -368,10 +387,10 @@ describe("spend command & engine", () => {
     expect(out).toMatch(/\(\+2 more\)\s+\$21\.00\s+\d+%\s+2\s+75%/);
   });
 
-  it("handles cache-TTL provider case-insensitivity and omits zero waste bullets", () => {
+  it("handles 5m and 1h cache-TTL drops, provider case-insensitivity, subagent isolation, and omits zero waste bullets", () => {
     const t0 = Date.parse("2026-05-08T10:00:00Z");
     const events: UsageEvent[] = [
-      // Anthropic provider mixed-case on non-claude agent triggers TTL drop
+      // Anthropic provider mixed-case on non-claude agent triggers 5m TTL drop (>5m gap, >=10k 5m write)
       makeEvent({
         agent: "opencode",
         provider: "Anthropic",
@@ -388,11 +407,11 @@ describe("spend command & engine", () => {
         model: "claude-haiku-4-5",
         tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 20_000 },
       }),
-      // 1h cache write must NOT count as a 5m TTL drop
+      // 1h cache write after 10m gap (5m-60m) must NOT trigger a TTL drop
       makeEvent({
         agent: "claude-code",
         provider: "anthropic",
-        sessionId: "cc-1h",
+        sessionId: "cc-1h-ok",
         timestampMs: t0,
         model: "claude-haiku-4-5",
         tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
@@ -400,7 +419,7 @@ describe("spend command & engine", () => {
       makeEvent({
         agent: "claude-code",
         provider: "anthropic",
-        sessionId: "cc-1h",
+        sessionId: "cc-1h-ok",
         timestampMs: t0 + 10 * 60_000,
         model: "claude-haiku-4-5",
         tokens: {
@@ -411,16 +430,88 @@ describe("spend command & engine", () => {
           cacheWrite1h: 50_000,
         },
       }),
+      // 1h cache write after >60m gap DOES trigger a TTL drop using 2x input vs cacheRead
+      makeEvent({
+        agent: "claude-code",
+        provider: "anthropic",
+        sessionId: "cc-1h-drop",
+        timestampMs: t0,
+        model: "claude-haiku-4-5",
+        tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+      }),
+      makeEvent({
+        agent: "claude-code",
+        provider: "anthropic",
+        sessionId: "cc-1h-drop",
+        timestampMs: t0 + 65 * 60_000,
+        model: "claude-haiku-4-5",
+        tokens: {
+          input: 1000,
+          output: 100,
+          cacheRead: 0,
+          cacheWrite: 40_000,
+          cacheWrite1h: 40_000,
+        },
+      }),
+      // Subagent turn in the middle of a parent idle gap must NOT mask parent TTL drop
+      // and must NOT itself trigger a false-positive drop
+      makeEvent({
+        agent: "claude-code",
+        provider: "anthropic",
+        sessionId: "cc-sub-iso",
+        timestampMs: t0,
+        model: "claude-haiku-4-5",
+        isSubagent: false,
+        tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 0 },
+      }),
+      makeEvent({
+        agent: "claude-code",
+        provider: "anthropic",
+        sessionId: "cc-sub-iso",
+        timestampMs: t0 + 6 * 60_000,
+        model: "claude-haiku-4-5",
+        isSubagent: true,
+        tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 30_000 },
+      }),
+      makeEvent({
+        agent: "claude-code",
+        provider: "anthropic",
+        sessionId: "cc-sub-iso",
+        timestampMs: t0 + 8 * 60_000,
+        model: "claude-haiku-4-5",
+        isSubagent: false,
+        tokens: { input: 1000, output: 100, cacheRead: 0, cacheWrite: 15_000 },
+      }),
     ];
 
     const withDrop = analyzeSpend(events, {
       windowLabel: "All time",
       fromMs: null,
-      toMs: t0 + 15 * 60_000,
+      toMs: t0 + 70 * 60_000,
       scannedAgents: ["claude-code", "opencode"],
     });
-    expect(withDrop.waste.cacheTtlDropsCount).toBe(1);
-    expect(withDrop.waste.topCacheTtlDrops[0]?.agent).toBe("opencode");
+    expect(withDrop.waste.cacheTtlDropsCount).toBe(3);
+    const bySession = new Map(withDrop.waste.topCacheTtlDrops.map((d) => [d.sessionId, d]));
+    expect(bySession.has("cc-1h-ok")).toBe(false);
+    // claude-haiku-4-5: input=$1/1M -> 1h write=$2/1M, cacheRead=$0.10/1M -> 40k * 1.90 / 1M = 0.076
+    expect(bySession.get("cc-1h-drop")?.rebuiltTokens).toBe(40_000);
+    expect(bySession.get("cc-1h-drop")?.gapMinutes).toBe(65);
+    expect(bySession.get("cc-1h-drop")?.estimatedExtraUsd).toBeCloseTo(
+      (40_000 * (2.0 - 0.1)) / 1_000_000,
+      10,
+    );
+    // opencode 5m write: cacheWrite=$1.25/1M, cacheRead=$0.10/1M -> 20k * 1.15 / 1M = 0.023
+    expect(bySession.get("oc-1")?.estimatedExtraUsd).toBeCloseTo(
+      (20_000 * (1.25 - 0.1)) / 1_000_000,
+      10,
+    );
+    // cc-sub-iso: parent gap is 8m (not masked by subagent at +6m); subagent's 30k write is ignored
+    expect(bySession.get("cc-sub-iso")?.rebuiltTokens).toBe(15_000);
+    expect(bySession.get("cc-sub-iso")?.gapMinutes).toBe(8);
+    expect(bySession.get("cc-sub-iso")?.estimatedExtraUsd).toBeCloseTo(
+      (15_000 * (1.25 - 0.1)) / 1_000_000,
+      10,
+    );
 
     // Now test zero waste bullets omission: no TTL drops, no subagents, no unpriced models
     const cleanReport = analyzeSpend(

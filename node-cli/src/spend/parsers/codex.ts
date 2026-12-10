@@ -204,7 +204,12 @@ export async function scanCodex(options: CodexScanOptions): Promise<UsageEvent[]
             ) {
               continue;
             }
-            if (prevTotal && cur.total >= prevTotal.total) {
+            if (
+              prevTotal &&
+              cur.total >= prevTotal.total &&
+              cur.input >= prevTotal.input &&
+              cur.output >= prevTotal.output
+            ) {
               dIn = Math.max(0, cur.input - prevTotal.input);
               dCached = Math.max(0, cur.cachedInput - prevTotal.cachedInput);
               dWrite = Math.max(0, cur.cacheWrite - prevTotal.cacheWrite);
