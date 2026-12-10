@@ -51,7 +51,7 @@ All scanning is local and read-only:
 - **Copilot CLI (`copilot`):** `$COPILOT_HOME/session-state/*/events.jsonl` (or `~/.copilot/session-state`)
 - **Goose (`goose`):** `$GOOSE_PATH_ROOT/data/sessions/sessions.db`, `$XDG_DATA_HOME/goose/sessions/sessions.db` (or `~/.local/share/goose/sessions/sessions.db`), `%APPDATA%/Block/goose/data/sessions/sessions.db` (requires Node SQLite)
 - **Kimi CLI (`kimi`):** `$KIMI_DATA_DIR/sessions`, `~/.kimi/sessions`, `$KIMI_CODE_HOME/sessions`, `~/.kimi-code/sessions`
-- **Factory Droid (`factory-droid`):** `~/.factory/sessions/*.settings.json`
+- **Factory Droid (`factory-droid`):** `~/.factory/sessions/**/*.settings.json`
 
 `agentwaste` is also available as `npx @cetra-ai/cli spend`. For team dashboards, live traces, and budget alerts, see [cetra.sh/coding-agents](https://cetra.sh/coding-agents/).
 

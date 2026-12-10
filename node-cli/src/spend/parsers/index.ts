@@ -17,7 +17,7 @@ import { scanQwen } from "./qwen.js";
 export interface ScanOptions {
   /** Override home directory (for tests). Defaults to env.HOME ?? os.homedir(). */
   homeDir?: string;
-  /** Process env (for CLAUDE_CONFIG_DIR, CODEX_HOME, XDG_DATA_HOME, HOME). */
+  /** Process env (for agent-specific home/config overrides and HOME). */
   env?: NodeJS.ProcessEnv;
   /** Filter to specific agents. Defaults to ALL_AGENTS. */
   agents?: readonly AgentId[];

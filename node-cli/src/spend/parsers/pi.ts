@@ -59,7 +59,10 @@ async function loadOpenClawSessionMeta(
     }
     const sf = nonEmptyStr(entry.sessionFile);
     if (sf) {
-      metaMap.set(basename(sf, ".jsonl"), meta);
+      const stem = nonEmptyStr(basename(sf, ".jsonl"));
+      if (stem) {
+        metaMap.set(stem, meta);
+      }
     }
   }
 
