@@ -13,6 +13,10 @@ an `### Upgrade notes` section before its other sections (https://cetra.sh/docs/
 - Calls through Portkey's Prisma AIRS AI Gateway host, `aigw.portkey.ai`, get the provider `portkey`.
 - Offline coding-agent spend and token-waste analyzer via `cetra-cli spend` (`@cetra-ai/cli`) and the standalone zero-dependency `agentwaste` package (`npx agentwaste`), scanning local Claude Code, Codex, Gemini CLI, and OpenCode logs without reading prompt or completion text.
 
+### Fixed
+
+- With `useGlobalProvider: true` (Python `use_global_provider=True`), the SDKs' default export filter keeps VoltAgent's spans (scopes starting with `@voltagent/`), so VoltAgent's tool and memory spans reach cetra without an `exportFilter`.
+
 ## [0.1.0] - 2026-12-09
 
 First stable release. cetra is an LLM observability and evaluation platform that runs as one binary on one machine: OTLP ingestion over HTTP and gRPC, its own columnar storage on local disk or S3, a SQL console, online evaluation with LLM judges and checks, datasets and experiments, prompts and a playground, alerts, annotation queues, issue clustering, an MCP server and the web UI. It ships as binaries for Linux (x86_64, aarch64) and macOS (arm64), a multi-arch Docker image, a Helm chart and Compose files, with the Python SDK (`cetra-sdk`), the TypeScript SDK (`@cetra-ai/sdk`) and `@cetra-ai/cli`. The storage format is frozen at this release: every later release opens the data directories that 0.1.0 writes. The sections below list the changes since 0.1.0-rc.5; the release candidates' sections list the rest.
