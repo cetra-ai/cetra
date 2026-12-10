@@ -720,6 +720,7 @@ fixtures-bless:
 # by hand. This recipe does not fetch it.
 prices-update litellm_json:
     CETRA_LITELLM_JSON={{litellm_json}} cargo test -p cetra-otel --test prices -- refresh
+    pnpm --dir node-cli run gen:prices
 
 # Fixture capture
 

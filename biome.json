@@ -21,7 +21,8 @@
       "!website/**/*.md",
       "!web/src/api/schema.gen.ts",
       "!web/src/routeTree.gen.ts",
-      "!web/msw/mockServiceWorker.js"
+      "!web/msw/mockServiceWorker.js",
+      "!node-cli/src/spend/prices.gen.json"
     ]
   },
   "formatter": {
