@@ -162,4 +162,21 @@ describe("prices", () => {
     expect(unknown.priced).toBe(false);
     expect(unknown.costUsd).toBe(0);
   });
+
+  it("strips Antigravity / reasoning effort suffixes (-high, -tiered-high, -medium) as fallback", () => {
+    const neon = lookupUnitPrices("gemini-4-neon-high", "gcp.gemini");
+    expect(neon).toBeDefined();
+    expect(neon?.input).toBeCloseTo(3, 10);
+    expect(neon?.output).toBeCloseTo(15, 10);
+    expect(neon?.cacheRead).toBeCloseTo(0.15, 10);
+
+    const hydrogen = lookupUnitPrices("gemini-4-hydrogen-tiered-high", "gcp.gemini");
+    expect(hydrogen).toBeDefined();
+    expect(hydrogen?.input).toBeCloseTo(1.5, 10);
+    expect(hydrogen?.output).toBeCloseTo(7.5, 10);
+    expect(hydrogen?.cacheRead).toBeCloseTo(0.075, 10);
+
+    const hydrogenMed = lookupUnitPrices("gemini-4-hydrogen-medium", "gcp.gemini");
+    expect(hydrogenMed).toEqual(hydrogen);
+  });
 });

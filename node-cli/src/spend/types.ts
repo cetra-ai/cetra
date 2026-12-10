@@ -76,6 +76,8 @@ export interface BucketSummary {
   key: string;
   costUsd: number;
   turns: number;
+  /** Number of turns in this bucket whose model had no price entry (omitted when 0). */
+  unpricedTurns?: number;
   /** Distinct (agent, sessionId) pairs in this bucket. */
   sessions: number;
   tokens: TokenUsage;
@@ -133,6 +135,8 @@ export interface SpendReport {
   toMs: number;
   totalCostUsd: number;
   totalTurns: number;
+  /** Number of turns across the report whose model had no price entry (omitted when 0). */
+  unpricedTurns?: number;
   /** Distinct (agent, sessionId) pairs. */
   totalSessions: number;
   tokens: TokenUsage;

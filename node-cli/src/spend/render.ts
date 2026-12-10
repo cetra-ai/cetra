@@ -83,6 +83,7 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
 
   let costUsd = 0;
   let turns = 0;
+  let unpricedTurns = 0;
   let sessions = 0;
   let input = 0;
   let output = 0;
@@ -92,6 +93,7 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
   for (const row of rest) {
     costUsd += row.costUsd;
     turns += row.turns;
+    unpricedTurns += row.unpricedTurns ?? 0;
     sessions += row.sessions;
     input += row.tokens.input;
     output += row.tokens.output;
@@ -103,20 +105,35 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
     key: `(+${rest.length} more)`,
     costUsd,
     turns,
+    ...(unpricedTurns > 0 ? { unpricedTurns } : {}),
     sessions,
     tokens: { input, output, cacheRead, cacheWrite },
   });
   return top;
 }
 
+function fmtSpend(costUsd: number, turns: number, unpricedTurns = 0): string {
+  if (turns > 0 && unpricedTurns >= turns) {
+    return "n/a";
+  }
+  return unpricedTurns > 0 ? `${fmtUsd(costUsd)}+` : fmtUsd(costUsd);
+}
+
 function bucketCells(
   row: BucketSummary,
   totalCostUsd: number,
 ): [string, string, string, string, string] {
-  const share = totalCostUsd > 0 ? fmtPct(row.costUsd / totalCostUsd) : "0%";
+  const allUnpriced = row.turns > 0 && (row.unpricedTurns ?? 0) >= row.turns;
+  const share = allUnpriced ? "n/a" : totalCostUsd > 0 ? fmtPct(row.costUsd / totalCostUsd) : "0%";
   const totalIn = row.tokens.input + row.tokens.cacheRead + row.tokens.cacheWrite;
   const cacheRate = totalIn > 0 ? row.tokens.cacheRead / totalIn : 0;
-  return [row.key, fmtUsd(row.costUsd), share, String(row.turns), fmtPct(cacheRate)];
+  return [
+    row.key,
+    fmtSpend(row.costUsd, row.turns, row.unpricedTurns),
+    share,
+    String(row.turns),
+    fmtPct(cacheRate),
+  ];
 }
 
 function renderTextTable(
@@ -288,9 +305,10 @@ export function renderTerminal(report: SpendReport, options: RenderOptions): str
   }
 
   const totalTok = totalAllTokens(report);
+  const totalSpendLabel = fmtSpend(report.totalCostUsd, report.totalTurns, report.unpricedTurns);
   const parts: string[] = [
     header,
-    `Total: ${s.bold(fmtUsd(report.totalCostUsd))} (${report.totalSessions} sessions, ${report.totalTurns} turns, ${fmtTokens(totalTok)} tokens, ${fmtPct(report.cacheHitRate)} cache hit)`,
+    `Total: ${s.bold(totalSpendLabel)} (${report.totalSessions} sessions, ${report.totalTurns} turns, ${fmtTokens(totalTok)} tokens, ${fmtPct(report.cacheHitRate)} cache hit)`,
   ];
 
   if (report.daily.length > 0) {
@@ -339,10 +357,11 @@ export function renderMarkdown(report: SpendReport): string {
   }
 
   const totalTok = totalAllTokens(report);
+  const totalSpendLabel = fmtSpend(report.totalCostUsd, report.totalTurns, report.unpricedTurns);
   const parts: string[] = [
     header,
     "",
-    `- **Total spend:** ${fmtUsd(report.totalCostUsd)}`,
+    `- **Total spend:** ${totalSpendLabel}`,
     `- **Sessions / Turns:** ${report.totalSessions} / ${report.totalTurns}`,
     `- **Tokens:** ${fmtTokens(totalTok)} (${fmtTokens(report.tokens.input)} input, ${fmtTokens(report.tokens.cacheRead)} cache read, ${fmtTokens(report.tokens.cacheWrite)} cache write, ${fmtTokens(report.tokens.output)} output)`,
     `- **Cache hit rate:** ${fmtPct(report.cacheHitRate)}`,

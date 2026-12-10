@@ -732,4 +732,48 @@ describe("spend command & engine", () => {
     await spend([], ttyRes.io, { homeDir, now: () => nowMs, isTTY: true });
     expect(ttyRes.stdout.join("\n").includes("\u001b")).toBe(true);
   });
+
+  it("renders n/a for fully unpriced buckets and + suffix for mixed priced/unpriced totals", () => {
+    const nowMs = Date.parse("2026-12-10T12:00:00Z");
+    const report = analyzeSpend(
+      [
+        {
+          agent: "claude-code",
+          sessionId: "s1",
+          timestampMs: nowMs - 10_000,
+          model: "claude-sonnet-4-6",
+          provider: "anthropic",
+          cwd: "/repos/app-a",
+          isSubagent: false,
+          tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+        {
+          agent: "antigravity",
+          sessionId: "s2",
+          timestampMs: nowMs - 5_000,
+          model: "my-local-gguf-model",
+          cwd: "/repos/app-b",
+          isSubagent: false,
+          tokens: { input: 50_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+      {
+        windowLabel: "Last 7 days",
+        fromMs: nowMs - 86_400_000,
+        toMs: nowMs,
+        scannedAgents: ["claude-code", "antigravity"],
+      },
+    );
+
+    expect(report.unpricedTurns).toBe(1);
+    const term = renderTerminal(report, { cliName: "agentwaste", color: false, showCta: false });
+    expect(term).toContain("Total: $3.00+ (2 sessions, 2 turns");
+    expect(term).toMatch(/antigravity\s+n\/a\s+n\/a\s+1/);
+    expect(term).toMatch(/app-b\s+n\/a\s+n\/a\s+1/);
+    expect(term).toMatch(/my-local-gguf-model\s+n\/a\s+n\/a\s+1/);
+
+    const md = renderMarkdown(report);
+    expect(md).toContain("- **Total spend:** $3.00+");
+    expect(md).toContain("| antigravity | n/a | n/a | 1 |");
+  });
 });

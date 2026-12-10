@@ -37,6 +37,7 @@ interface MutableBucket {
   key: string;
   costUsd: number;
   turns: number;
+  unpricedTurns: number;
   sessions: Set<string>;
   tokens: MutableTokens;
 }
@@ -89,6 +90,7 @@ function recordBucket(map: Map<string, MutableBucket>, key: string, item: Resolv
       key,
       costUsd: 0,
       turns: 0,
+      unpricedTurns: 0,
       sessions: new Set(),
       tokens: emptyTokens(),
     };
@@ -96,6 +98,9 @@ function recordBucket(map: Map<string, MutableBucket>, key: string, item: Resolv
   }
   bucket.costUsd += item.priced.costUsd;
   bucket.turns += 1;
+  if (!item.priced.priced) {
+    bucket.unpricedTurns += 1;
+  }
   bucket.sessions.add(item.sessionKey);
   addTokens(bucket.tokens, item.priced.tokens);
 }
@@ -107,6 +112,7 @@ function finalizeBuckets(map: Map<string, MutableBucket>): BucketSummary[] {
       key: b.key,
       costUsd: b.costUsd,
       turns: b.turns,
+      ...(b.unpricedTurns > 0 ? { unpricedTurns: b.unpricedTurns } : {}),
       sessions: b.sessions.size,
       tokens: finalizeTokens(b.tokens),
     });
@@ -218,6 +224,7 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
   }
 
   let totalCostUsd = 0;
+  let totalUnpricedTurns = 0;
   let subagentCostUsd = 0;
   const totalTokensAcc = emptyTokens();
   const sessionGroups = new Map<string, ResolvedEvent[]>();
@@ -229,6 +236,9 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
   for (const item of items) {
     const { priced, repo, sessionKey } = item;
     totalCostUsd += priced.costUsd;
+    if (!priced.priced) {
+      totalUnpricedTurns += 1;
+    }
     if (priced.isSubagent) {
       subagentCostUsd += priced.costUsd;
     }
@@ -391,6 +401,7 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
     toMs: options.toMs,
     totalCostUsd,
     totalTurns: items.length,
+    ...(totalUnpricedTurns > 0 ? { unpricedTurns: totalUnpricedTurns } : {}),
     totalSessions: sessionGroups.size,
     tokens,
     cacheHitRate,
