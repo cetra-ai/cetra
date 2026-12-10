@@ -40,7 +40,7 @@ By default, `init()` uses a private `TracerProvider` and never registers it glob
 
 - `useGlobalProvider: true`: registers cetra's provider globally when none is set. OpenTelemetry JS 2.x providers cannot add processors after construction, so if a global provider already exists, cetra logs one warning and keeps its private provider.
 - `spanProcessor()`: returns cetra's span processor to pass into your own `NodeTracerProvider({ spanProcessors: [...] })`.
-- `exportFilter(span)`: replaces the default global-mode filter (which keeps spans with scope `cetra`/`ai` or known LLM attribute prefixes).
+- `exportFilter(span)`: replaces the default global-mode filter (which keeps spans with scope `cetra`/`ai`, VoltAgent's `@voltagent/…` scopes, or known LLM attribute prefixes).
 - `tracerProvider()`: returns the active `TracerProvider`.
 
 ## Masking and `captureContent`
