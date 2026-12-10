@@ -72,6 +72,25 @@ Server precedence: `--url` → `CETRA_URL` → sole saved server in `credentials
 | `--json` | Emit `{"server": "<URL>"}` on stdout. |
 | `-h`, `--help` | Show help. |
 
+### `cetra-cli spend`
+
+Summarizes local coding-agent spend and token waste across Claude Code, Codex, Gemini CLI, and OpenCode logs on disk, completely offline without reading prompt or completion text. Also published as the standalone zero-dependency package `npx agentwaste`.
+
+```bash
+npx @cetra-ai/cli spend [--since 7d] [--agent claude-code,codex] [--repo <NAME>]
+```
+
+| Option | Description |
+|---|---|
+| `--since <DURATION>` | Relative window ending now (`30m`, `24h`, `7d`, `30d`, or `all`; default `7d`). |
+| `--agent <LIST>` | Comma-separated agents to scan: `claude-code`, `codex`, `gemini-cli`, `opencode`. |
+| `--repo <NAME>` | Filter to one repository name (case-insensitive exact match). |
+| `--anon` | Anonymize repository names as `repo-1`, `repo-2`, ... |
+| `--markdown` | Render a GitHub/Slack-ready Markdown report. |
+| `--json` | Emit the `SpendReport` JSON on stdout. |
+| `--no-color` | Disable ANSI colors in terminal output. |
+| `-h`, `--help` | Show help. |
+
 ## Exit codes
 
 | Code | Meaning |
@@ -114,4 +133,7 @@ When `init` starts a local server via `cetra serve`, it stores `local.toml`, `se
 | `CETRA_PROJECT` | `query` | Project (`org/project`) when `--project` is omitted. |
 | `CETRA_TOKEN` | `query` | Personal access token (resolves `https://<cell>.cetra.sh` from a Cloud `pat-cetra-<cell>-…` token when `--url`/`CETRA_URL` are unset; non-cell tokens require `--url` or `CETRA_URL` and are never sent for `.cetra/project.json`). |
 | `XDG_CONFIG_HOME` | `init`, `query`, `login` | Base config directory on Linux. |
-| `XDG_DATA_HOME` | `init` | Local server data directory on Linux. |
+| `XDG_DATA_HOME` | `init`, `spend` | Local server data directory on Linux (`init`) and OpenCode log directory (`spend`). |
+| `CLAUDE_CONFIG_DIR` | `spend` | Override Claude Code config directory (`projects/`). |
+| `CODEX_HOME` | `spend` | Override Codex home directory (`sessions/`). |
+| `NO_COLOR` | `spend` | Disable ANSI colors in terminal output when non-empty. |

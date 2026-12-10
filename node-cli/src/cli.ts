@@ -5,6 +5,7 @@ import { CliError, Exit, type ExitCode, type Io, realIo } from "./errors.js";
 import { init } from "./init.js";
 import { login } from "./login.js";
 import { query } from "./query.js";
+import { spend } from "./spend/index.js";
 import { VERSION } from "./version.js";
 
 /** Commands register here. */
@@ -12,6 +13,7 @@ export const COMMANDS: Record<string, (args: string[], io: Io) => Promise<ExitCo
   init: (args, io) => init(args, io),
   login: (args, io) => login(args, io),
   query: (args, io) => query(args, io),
+  spend: (args, io) => spend(args, io),
 };
 
 const USAGE = `Usage: cetra-cli <command> [options]
@@ -20,6 +22,7 @@ Commands:
   init     Sign in, pick a project, write .env and install the cetra skill
   query    Run a SQL query on the linked project
   login    Sign in again and save a new token
+  spend    Summarize local coding-agent spend and token waste
 
 Run \`cetra-cli <command> --help\` for a command's options.`;
 

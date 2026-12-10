@@ -411,6 +411,10 @@ check-ts: js-install
 check-cli-js: js-install
     pnpm --dir node-cli run check
 
+# The standalone agentwaste package: lint, types, build, tests, package lint
+check-agentwaste: js-install
+    pnpm --dir agentwaste run check
+
 # Documentation site checks: lint, script tests, types, content checks, build with link validation (D-W-13)
 check-docs: js-install
     pnpm --dir website run check
@@ -421,7 +425,7 @@ docs-screenshots *names: js-install
     cd website && node scripts/screenshots.mjs {{names}}
 
 # Every check (D79); must pass before every commit
-check: check-rust check-web check-py check-ts check-cli-js check-docs
+check: check-rust check-web check-py check-ts check-cli-js check-agentwaste check-docs
 
 # Build the web, run the Rust e2e tests with the UI embedded, then the SDK suites against a real server (D-G-20, D-G-18)
 e2e: js-install
@@ -473,6 +477,34 @@ cli-smoke tarball:
         exit 1
     fi
     echo "cetra-cli ${expected} runs on Node $(node --version)"
+
+# Install a packed agentwaste into a scratch project and check --version, --help, and empty --json
+agentwaste-smoke tarball:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    tarball="$(realpath '{{tarball}}')"
+    expected="$(tar -xOzf "$tarball" package/package.json | node -p 'JSON.parse(require("fs").readFileSync(0, "utf8")).version')"
+    dir="$(mktemp -d)"
+    trap 'rm -rf "$dir"' EXIT
+    cd "$dir"
+    npm init -y >/dev/null
+    # The same 7-day age gate as ts-smoke (D74); npm 10, shipped with Node 22.12, supports --before.
+    before="$(node -p 'new Date(Date.now() - 7*24*3600*1000).toISOString()')"
+    npm install --no-audit --no-fund --ignore-scripts --before "$before" "$tarball" >/dev/null
+    actual="$(node_modules/.bin/agentwaste --version)"
+    if [ "$actual" != "$expected" ]; then
+        echo "agentwaste --version prints $actual, not $expected" >&2
+        exit 1
+    fi
+    help_out="$(node_modules/.bin/agentwaste --help 2>&1)"
+    if [[ "$help_out" != *"Usage: agentwaste [options]"* ]]; then
+        echo "agentwaste --help missing Usage: agentwaste [options]" >&2
+        exit 1
+    fi
+    mkdir -p "$dir/empty"
+    env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u XDG_DATA_HOME HOME="$dir/empty" node_modules/.bin/agentwaste --json \
+        | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); if (d.totalTurns !== 0) { console.error("expected totalTurns === 0, got", d.totalTurns); process.exit(1); }'
+    echo "agentwaste ${expected} runs on Node $(node --version)"
 
 # Lint GitHub Actions workflows (actionlint) and audit them for security issues (zizmor)
 check-workflows:
@@ -720,6 +752,7 @@ fixtures-bless:
 # by hand. This recipe does not fetch it.
 prices-update litellm_json:
     CETRA_LITELLM_JSON={{litellm_json}} cargo test -p cetra-otel --test prices -- refresh
+    pnpm --dir node-cli run gen:prices
 
 # Fixture capture
 

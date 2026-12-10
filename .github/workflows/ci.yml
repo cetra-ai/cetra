@@ -218,6 +218,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/js # zizmor: ignore[self-repository] actionlint 1.7.12 rejects the $/ form
       - run: just check-cli-js
+      - run: just check-agentwaste
       - run: just assert-clean
 
   cli-js-min-node:
@@ -231,6 +232,8 @@ jobs:
       - run: just js-install
       - run: pnpm --dir node-cli run build
       - run: pnpm --dir node-cli pack --pack-destination "$RUNNER_TEMP"
+      - run: pnpm --dir agentwaste run build
+      - run: pnpm --dir agentwaste pack --pack-destination "$RUNNER_TEMP"
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 22.12.0
@@ -245,9 +248,18 @@ jobs:
             exit 1
           fi
           just cli-smoke "${tarballs[0]}"
+          agentwaste_tarballs=("$RUNNER_TEMP"/agentwaste-*.tgz)
+          if (( ${#agentwaste_tarballs[@]} != 1 )); then
+            printf 'expected one agentwaste tarball, found %s\n' "${#agentwaste_tarballs[@]}"
+            exit 1
+          fi
+          just agentwaste-smoke "${agentwaste_tarballs[0]}"
       # pnpm 11 requires Node >= 22.13. vitest 5.1.0 allows Node ^22.12.0.
       - name: Test the CLI on Node 22.12
         working-directory: node-cli
+        run: node node_modules/vitest/vitest.mjs run
+      - name: Test agentwaste on Node 22.12
+        working-directory: agentwaste
         run: node node_modules/vitest/vitest.mjs run
       - run: just assert-clean
 

@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { optionsHelp, parseOptions } from "./args.js";
-import { main } from "./cli.js";
+import { COMMANDS, main } from "./cli.js";
 import { CliError, Exit, type ExitCode, type Io } from "./errors.js";
 import { VERSION } from "./version.js";
 
@@ -49,8 +49,11 @@ describe("cetra-cli", () => {
     for (const flag of ["--help", "-h"]) {
       const { code, stderr } = await run([flag]);
       expect(code).toBe(Exit.Ok);
-      expect(stderr.join("\n")).toContain("Commands:");
+      const out = stderr.join("\n");
+      expect(out).toContain("Commands:");
+      expect(out).toContain("spend");
     }
+    expect(Object.hasOwn(COMMANDS, "spend")).toBe(true);
   });
 
   it("an unknown command prints its name and the usage and returns 2", async () => {
