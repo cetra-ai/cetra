@@ -1,9 +1,13 @@
 import { homedir } from "node:os";
 import { type AgentId, ALL_AGENTS, type UsageEvent } from "../types.js";
+import { scanAntigravity } from "./antigravity.js";
 import { scanClaude } from "./claude.js";
 import { scanCodex } from "./codex.js";
+import { nonEmptyStr } from "./fs-utils.js";
 import { scanGemini } from "./gemini.js";
 import { scanOpencode } from "./opencode.js";
+import { scanOhMyPi, scanOpenClaw, scanPi } from "./pi.js";
+import { scanQwen } from "./qwen.js";
 
 export interface ScanOptions {
   /** Override home directory (for tests). Defaults to env.HOME ?? os.homedir(). */
@@ -23,10 +27,6 @@ export interface ScanResult {
   scannedAgents: AgentId[];
 }
 
-function nonEmptyStr(v: unknown): string | undefined {
-  return typeof v === "string" && v.trim().length > 0 ? v.trim() : undefined;
-}
-
 export async function scanLocalAgents(options: ScanOptions): Promise<ScanResult> {
   const env = options.env ?? (options.homeDir !== undefined ? {} : process.env);
   const homeDir = nonEmptyStr(options.homeDir) ?? nonEmptyStr(env.HOME) ?? homedir();
@@ -43,6 +43,16 @@ export async function scanLocalAgents(options: ScanOptions): Promise<ScanResult>
           return scanGemini({ homeDir, fromMs: options.fromMs, toMs: options.toMs });
         case "opencode":
           return scanOpencode({ homeDir, env, fromMs: options.fromMs, toMs: options.toMs });
+        case "antigravity":
+          return scanAntigravity({ homeDir, env, fromMs: options.fromMs, toMs: options.toMs });
+        case "pi":
+          return scanPi({ homeDir, env, fromMs: options.fromMs, toMs: options.toMs });
+        case "oh-my-pi":
+          return scanOhMyPi({ homeDir, env, fromMs: options.fromMs, toMs: options.toMs });
+        case "openclaw":
+          return scanOpenClaw({ homeDir, env, fromMs: options.fromMs, toMs: options.toMs });
+        case "qwen-code":
+          return scanQwen({ homeDir, fromMs: options.fromMs, toMs: options.toMs });
         default: {
           const _exhaustive: never = agent;
           return _exhaustive;

@@ -1,10 +1,24 @@
-export type AgentId = "claude-code" | "codex" | "gemini-cli" | "opencode";
+export type AgentId =
+  | "claude-code"
+  | "codex"
+  | "gemini-cli"
+  | "opencode"
+  | "antigravity"
+  | "pi"
+  | "oh-my-pi"
+  | "openclaw"
+  | "qwen-code";
 
 export const ALL_AGENTS: readonly AgentId[] = [
   "claude-code",
   "codex",
   "gemini-cli",
   "opencode",
+  "antigravity",
+  "pi",
+  "oh-my-pi",
+  "openclaw",
+  "qwen-code",
 ] as const;
 
 export interface TokenUsage {
