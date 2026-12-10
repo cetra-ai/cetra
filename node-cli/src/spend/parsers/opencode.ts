@@ -101,6 +101,20 @@ interface SqliteRow {
   data: unknown;
   directory: unknown;
   parent_id: unknown;
+  project_worktree?: unknown;
+}
+
+function tableHasColumn(
+  db: { prepare(sql: string): { all(): unknown[] } },
+  table: "session_v2" | "session" | "project",
+  column: string,
+): boolean {
+  try {
+    const cols = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: unknown }>;
+    return cols.some((c) => c.name === column);
+  } catch {
+    return false;
+  }
 }
 
 async function scanOpencodeSqlite(
@@ -130,24 +144,39 @@ async function scanOpencodeSqlite(
 
     const hasV2 = tables.has("session_message") && tables.has("session_v2");
     const hasV1 = tables.has("message") && tables.has("session");
+    const hasProjectWorktree = tables.has("project") && tableHasColumn(db, "project", "worktree");
 
     let rows: SqliteRow[] = [];
     let requireAssistantRole = false;
 
     if (hasV2) {
+      const joinProject = hasProjectWorktree && tableHasColumn(db, "session_v2", "project_id");
+      const selectCols = joinProject
+        ? "m.session_id, m.time_created, m.data, s.directory, s.parent_id, p.worktree AS project_worktree"
+        : "m.session_id, m.time_created, m.data, s.directory, s.parent_id";
+      const fromClause = joinProject
+        ? "session_message m LEFT JOIN session_v2 s ON m.session_id = s.id LEFT JOIN project p ON s.project_id = p.id"
+        : "session_message m LEFT JOIN session_v2 s ON m.session_id = s.id";
       const sql =
         fromMs !== null
-          ? "SELECT m.session_id, m.time_created, m.data, s.directory, s.parent_id FROM session_message m LEFT JOIN session_v2 s ON m.session_id = s.id WHERE m.type = 'assistant' AND m.time_created <= ? AND m.time_created >= ?"
-          : "SELECT m.session_id, m.time_created, m.data, s.directory, s.parent_id FROM session_message m LEFT JOIN session_v2 s ON m.session_id = s.id WHERE m.type = 'assistant' AND m.time_created <= ?";
+          ? `SELECT ${selectCols} FROM ${fromClause} WHERE m.type = 'assistant' AND m.time_created <= ? AND m.time_created >= ?`
+          : `SELECT ${selectCols} FROM ${fromClause} WHERE m.type = 'assistant' AND m.time_created <= ?`;
       rows = (fromMs !== null
         ? db.prepare(sql).all(toMs, fromMs)
         : db.prepare(sql).all(toMs)) as unknown as SqliteRow[];
     } else if (hasV1) {
       requireAssistantRole = true;
+      const joinProject = hasProjectWorktree && tableHasColumn(db, "session", "project_id");
+      const selectCols = joinProject
+        ? "m.session_id, m.time_created, m.data, s.directory, s.parent_id, p.worktree AS project_worktree"
+        : "m.session_id, m.time_created, m.data, s.directory, s.parent_id";
+      const fromClause = joinProject
+        ? "message m LEFT JOIN session s ON m.session_id = s.id LEFT JOIN project p ON s.project_id = p.id"
+        : "message m LEFT JOIN session s ON m.session_id = s.id";
       const sql =
         fromMs !== null
-          ? "SELECT m.session_id, m.time_created, m.data, s.directory, s.parent_id FROM message m LEFT JOIN session s ON m.session_id = s.id WHERE m.time_created <= ? AND m.time_created >= ?"
-          : "SELECT m.session_id, m.time_created, m.data, s.directory, s.parent_id FROM message m LEFT JOIN session s ON m.session_id = s.id WHERE m.time_created <= ?";
+          ? `SELECT ${selectCols} FROM ${fromClause} WHERE m.time_created <= ? AND m.time_created >= ?`
+          : `SELECT ${selectCols} FROM ${fromClause} WHERE m.time_created <= ?`;
       rows = (fromMs !== null
         ? db.prepare(sql).all(toMs, fromMs)
         : db.prepare(sql).all(toMs)) as unknown as SqliteRow[];
@@ -183,7 +212,14 @@ async function scanOpencodeSqlite(
       const model = nonEmptyStr(dModel?.id) ?? nonEmptyStr(d.modelID) ?? "unknown";
       const provider = nonEmptyStr(dModel?.providerID) ?? nonEmptyStr(d.providerID);
       const dPath = isRecord(d.path) ? d.path : undefined;
-      const cwd = nonEmptyStr(row.directory) ?? nonEmptyStr(dPath?.cwd) ?? nonEmptyStr(dPath?.root);
+      const rawProjectWorktree = nonEmptyStr(row.project_worktree);
+      const projectWorktree =
+        rawProjectWorktree && rawProjectWorktree !== "/" ? rawProjectWorktree : undefined;
+      const cwd =
+        projectWorktree ??
+        nonEmptyStr(row.directory) ??
+        nonEmptyStr(dPath?.root) ??
+        nonEmptyStr(dPath?.cwd);
       const sessionId =
         nonEmptyStr(row.session_id) ??
         nonEmptyStr(d.sessionID) ??
