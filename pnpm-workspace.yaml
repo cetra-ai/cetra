@@ -2,6 +2,7 @@ packages:
   - web
   - sdks/typescript
   - node-cli
+  - agentburn
   - website
 
 # Minutes. D74: packages younger than 7 days are not installed.

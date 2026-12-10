@@ -24,6 +24,7 @@
     "access": "public"
   },
   "scripts": {
+    "gen:prices": "node scripts/gen-prices.mjs",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
     "build": "tsdown",
     "test": "vitest run",
