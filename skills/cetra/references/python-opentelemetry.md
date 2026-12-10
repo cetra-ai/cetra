@@ -29,7 +29,7 @@ With `use_global_provider=True`:
 - If no global provider is registered yet, cetra registers its own globally.
 - If a non-SDK global provider is registered, cetra logs one warning and falls back to its private provider.
 
-In global mode, the default export filter keeps only LLM spans (scope `cetra` or `ai`, attribute prefixes `cetra.`, `gen_ai.`, `llm.`, `openinference.`, `ai.`, `traceloop.`, `langfuse.`, `lmnr.`, `gcp.vertex.agent.`, or `input.value` / `output.value`). Pass `export_filter=fn` to replace that rule in either mode; if `fn(span)` raises, the span is exported.
+In global mode, the default export filter keeps only LLM spans (scope `cetra` or `ai` or starting with `@voltagent/`, attribute prefixes `cetra.`, `gen_ai.`, `llm.`, `openinference.`, `ai.`, `traceloop.`, `langfuse.`, `lmnr.`, `gcp.vertex.agent.`, or `input.value` / `output.value`). Pass `export_filter=fn` to replace that rule in either mode; if `fn(span)` raises, the span is exported.
 
 For custom OTel pipelines, `cetra.span_processor()` returns the SDK's span processor and `cetra.tracer_provider()` returns the active provider (a no-op provider before `init()`, when disabled, or after `shutdown()`).
 

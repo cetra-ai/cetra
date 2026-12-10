@@ -39,7 +39,23 @@ def test_scope_names_export(scope: str) -> None:
     assert default_filter(_span(scope=scope)) is True
 
 
-@pytest.mark.parametrize("scope", [None, "httpx", "openinference.instrumentation.openai"])
+@pytest.mark.parametrize("scope", ["@voltagent/core", "@voltagent/observability"])
+def test_voltagent_scope_prefix_exports_without_llm_attributes(scope: str) -> None:
+    attributes = {"tool.name": "get_weather", "span.type": "tool", "input": "{}"}
+    assert default_filter(_span(scope=scope, attributes=attributes)) is True
+
+
+@pytest.mark.parametrize(
+    "scope",
+    [
+        None,
+        "httpx",
+        "openinference.instrumentation.openai",
+        "voltagent",
+        "@voltagent",
+        "x@voltagent/core",
+    ],
+)
 def test_other_or_missing_scope_needs_a_matching_attribute(scope: str | None) -> None:
     assert default_filter(_span(scope=scope)) is False
 

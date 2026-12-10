@@ -37,6 +37,19 @@ describe("defaultFilter (D-F-5)", () => {
     expect(defaultFilter(spanOf({ scope }))).toBe(true);
   });
 
+  it("exports a VoltAgent tool span, which has only its @voltagent/ scope", () => {
+    const attributes = { "tool.name": "get_weather", "span.type": "tool", input: "{}" };
+    expect(defaultFilter(spanOf({ scope: "@voltagent/core", attributes }))).toBe(true);
+    expect(defaultFilter(spanOf({ scope: "@voltagent/observability" }))).toBe(true);
+  });
+
+  it.each(["voltagent", "@voltagent", "x@voltagent/core"])(
+    "drops a span whose scope only resembles VoltAgent's (%s)",
+    (scope) => {
+      expect(defaultFilter(spanOf({ scope }))).toBe(false);
+    },
+  );
+
   it.each([
     "cetra.span.kind",
     "gen_ai.request.model",
