@@ -1,0 +1,9 @@
+{
+  "description": "Cloudflare AI Gateway's OTLP export: the request body and the upstream's native response (Anthropic wrapped in {state, result}, OpenAI choices) under the GenAI message keys become messages; internal-workers-ai is the cloudflare provider.",
+  "origin": "hand_written",
+  "spec_refs": [
+    "02 § Mapping tables / Input / output",
+    "02 § Normalization rules / 12"
+  ],
+  "notes": "Hand-written from the span shapes Latitude recorded from a live Cloudflare AI Gateway export (latitude-dev/latitude-llm#4179, July 2026): content under the GenAI message keys, not the gen_ai.prompt_json and gen_ai.completion_json that Cloudflare's docs list. No export of our own has been recorded."
+}

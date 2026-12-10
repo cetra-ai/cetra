@@ -3,7 +3,9 @@ title: Flue
 description: "Trace Flue agents with cetra from TypeScript: agent runs, model calls and tool calls, exported by Flue's OpenTelemetry instrumentation."
 ---
 
-cetra traces Flue agents from TypeScript. `@flue/opentelemetry` sends the agent, model call and tool spans to cetra as GenAI spans.
+cetra traces Flue 2 agents from TypeScript. `@flue/opentelemetry` sends the agent, model call and tool spans to cetra as GenAI spans.
+
+Flue 3, in beta as of December 2026, removes its telemetry API (`instrument()`, `observe()`, the `tracing` option) and the `@flue/opentelemetry` package, so a Flue 3 app has no OpenTelemetry export for cetra to receive.
 
 ## Install
 

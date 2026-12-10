@@ -34,6 +34,8 @@ const RESPONSE_MODEL: &[Source] = &[
 const PROVIDER: &[Source] = &[
     span("gen_ai.provider.name", Convention::Genai),
     span("gen_ai.system", Convention::Genai),
+    // Cloudflare AI Gateway's documented export key (D-IN-34).
+    span("gen_ai.model.provider", Convention::Genai),
     span("llm.provider", Convention::Openinference),
     span("llm.system", Convention::Openinference),
     span("ai.model.provider", Convention::Vercel),
@@ -113,6 +115,8 @@ const ENDPOINT_PROVIDERS: &[(&str, &str)] = &[
     ("oai.helicone.ai", "helicone"),
     ("ai-gateway.helicone.ai", "helicone"),
     ("api.portkey.ai", "portkey"),
+    // Portkey's Prisma AIRS AI Gateway.
+    ("aigw.portkey.ai", "portkey"),
     ("gateway.ai.cloudflare.com", "cloudflare_ai_gateway"),
 ];
 
@@ -657,6 +661,8 @@ fn exact_alias(value: &str) -> Option<&'static str> {
         "cohere_chat" => "cohere",
         "text-completion-openai" => "openai",
         "clf_ai_gateway" => "cloudflare_ai_gateway",
+        // Cloudflare AI Gateway's export names Workers AI so (D-IN-34).
+        "internal-workers-ai" => "cloudflare",
         _ => return None,
     })
 }
@@ -1357,6 +1363,13 @@ mod tests {
     }
 
     #[test]
+    fn both_portkey_hosts_are_the_portkey_gateway() {
+        assert_eq!(match_endpoint("api.portkey.ai"), Some("portkey"));
+        assert_eq!(match_endpoint("aigw.portkey.ai"), Some("portkey"));
+        assert_eq!(match_endpoint("portkey.ai"), None);
+    }
+
+    #[test]
     fn endpoint_rule_applies_to_llm_and_embedding_spans_only() {
         let attrs = [string_attr("server.address", "api.groq.com")];
         for kind in [SpanKind::Llm, SpanKind::Embedding] {
@@ -1637,6 +1650,30 @@ mod tests {
             let (fields, _) = filled(&mut [string_attr(key, raw)], &[]);
             assert_eq!(fields.provider.as_deref(), Some(expected), "{key}={raw}");
         }
+    }
+
+    #[test]
+    fn cloudflare_ai_gateway_provider_keys() {
+        // D-IN-34: the documented key is a source, after `gen_ai.system`, and
+        // Workers AI's name in the export is `cloudflare`.
+        let mut attrs = [string_attr("gen_ai.model.provider", "anthropic")];
+        let (fields, bag) = filled(&mut attrs, &[]);
+        assert_eq!(fields.provider.as_deref(), Some("anthropic"));
+        assert_eq!(bag.state("gen_ai.model.provider"), Some(Use::Consumed));
+
+        let mut attrs = [
+            string_attr("gen_ai.model.provider", "openai"),
+            string_attr("gen_ai.system", "anthropic"),
+        ];
+        let (fields, bag) = filled(&mut attrs, &[]);
+        assert_eq!(fields.provider.as_deref(), Some("anthropic"));
+        assert_eq!(bag.state("gen_ai.model.provider"), Some(Use::Unread));
+
+        let (fields, _) = filled(
+            &mut [string_attr("gen_ai.provider.name", "internal-workers-ai")],
+            &[],
+        );
+        assert_eq!(fields.provider.as_deref(), Some("cloudflare"));
     }
 
     #[test]

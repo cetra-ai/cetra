@@ -10,7 +10,7 @@ use opentelemetry_proto::tonic::trace::v1::span::Event;
 use serde_json::{Map, Value as Json};
 
 use super::{messages_from_decoded_json, parse_tool_values, present_json};
-use crate::convert::{converse_message, converse_text, openai_messages};
+use crate::convert::{anthropic_messages, converse_message, converse_text, openai_messages};
 use crate::payload::{
     Field, Io, KeyPattern, Payload, ReadContext, SystemInstructions, decode_json_text,
     non_message_payload, parse_tool_arguments, tool_definitions,
@@ -34,6 +34,11 @@ const EVENT_CONTENT: &str = "gen_ai.event.content";
 /// D-IN-30 item 4: Koog's non-verbose mode masks content as strings starting
 /// with this prefix. Such a key is consumed and records no payload.
 const MASKED_CONTENT: &str = "HIDDEN:";
+/// D-IN-34: the instrumentation scope of Cloudflare AI Gateway's OTLP export.
+const CLOUDFLARE_SCOPE: &str = "ai";
+/// D-IN-34: the content keys Cloudflare's docs list for that export.
+const CLOUDFLARE_PROMPT: &str = "gen_ai.prompt_json";
+const CLOUDFLARE_COMPLETION: &str = "gen_ai.completion_json";
 const LITELLM_CALL_NAME: &str = "gen_ai.completion.0.function_call.name";
 const LITELLM_CALL_ARGUMENTS: &str = "gen_ai.completion.0.function_call.arguments";
 
@@ -46,6 +51,7 @@ const INPUT_EVENTS: &[(&str, &str)] = &[
 
 pub(crate) const PAYLOAD_KEYS: &[(Field, KeyPattern)] = &[
     (Field::Input, KeyPattern::Exact(INPUT_MESSAGES)),
+    (Field::Input, KeyPattern::Exact(CLOUDFLARE_PROMPT)),
     (Field::Input, KeyPattern::Exact(TOOL_ARGUMENTS)),
     (Field::Input, KeyPattern::Event(DETAILS)),
     (Field::Input, KeyPattern::Event("gen_ai.system.message")),
@@ -53,6 +59,7 @@ pub(crate) const PAYLOAD_KEYS: &[(Field, KeyPattern)] = &[
     (Field::Input, KeyPattern::Event("gen_ai.assistant.message")),
     (Field::Input, KeyPattern::Event("gen_ai.tool.message")),
     (Field::Output, KeyPattern::Exact(OUTPUT_MESSAGES)),
+    (Field::Output, KeyPattern::Exact(CLOUDFLARE_COMPLETION)),
     (Field::Output, KeyPattern::Exact(TOOL_RESULT)),
     (Field::Output, KeyPattern::Event(DETAILS)),
     (Field::Output, KeyPattern::Event("gen_ai.choice")),
@@ -150,7 +157,9 @@ fn read_messages(
     input: bool,
     legacy: &mut Vec<usize>,
 ) {
-    let found = if let Some(found) = span_messages(ctx, key, input) {
+    let found = if let Some(found) = cloudflare_payload(ctx, input) {
+        Some(found)
+    } else if let Some(found) = span_messages(ctx, key, input) {
         // `None` inside is masked content (Koog, D-IN-30 item 4): the key is
         // consumed, and no payload, no error and no later source follows.
         found
@@ -176,6 +185,95 @@ fn read_messages(
     if failed {
         io.errors.push(error);
     }
+}
+
+/// D-IN-34: Cloudflare AI Gateway's OTLP export (scope `ai`, span
+/// `cf.aig.request`) writes the raw request body and the upstream's native
+/// response under the GenAI message keys, as JSON objects. Its docs name the
+/// keys `gen_ai.prompt_json` and `gen_ai.completion_json`, which are read the
+/// same way when the GenAI key is absent. `None` leaves the field to the
+/// normal GenAI path: another scope, no such key, or a value that is not a
+/// JSON object (an array is read as GenAI messages; on a `_json` key too).
+fn cloudflare_payload(ctx: &mut ReadContext<'_, '_>, input: bool) -> Option<(Payload, bool)> {
+    if ctx.scope != CLOUDFLARE_SCOPE {
+        return None;
+    }
+    let (genai, documented) = if input {
+        (INPUT_MESSAGES, CLOUDFLARE_PROMPT)
+    } else {
+        (OUTPUT_MESSAGES, CLOUDFLARE_COMPLETION)
+    };
+    let present = |key: &str| {
+        ctx.bag
+            .get(key)
+            .is_some_and(|value| as_str(value) != Some(""))
+    };
+    let key = if present(genai) {
+        genai
+    } else if present(documented) {
+        documented
+    } else {
+        return None;
+    };
+    // A probe: the normal path records the warnings when it decodes the value.
+    let mut discard = Warnings::default();
+    let body = match decode_json_text(ctx.bag.get(key)?, &mut discard) {
+        Some(Json::Object(body)) => body,
+        _ if key == documented => {
+            let value = ctx.bag.take_payload(key)?;
+            return Some(genai_messages(value, ctx.warnings));
+        }
+        _ => return None,
+    };
+    let value = ctx.bag.take_payload(key)?;
+    Some(if input {
+        cloudflare_request(body, value)
+    } else {
+        cloudflare_response(body, value)
+    })
+}
+
+/// A request body: its `messages` array is the input messages, read as a
+/// GenAI value is. Any other body (`{text}` for embeddings) is that JSON
+/// (rule 10), with no conversion failure.
+fn cloudflare_request(mut body: Map<String, Json>, value: &AnyValue) -> (Payload, bool) {
+    match body.shift_remove("messages") {
+        Some(Json::Array(messages)) => genai_messages_from_json(Json::Array(messages), value),
+        Some(other) => {
+            body.insert("messages".to_owned(), other);
+            (Payload::Json(Json::Object(body)), false)
+        }
+        None => (Payload::Json(Json::Object(body)), false),
+    }
+}
+
+/// The upstream's response, unwrapped from `{state, result}` when `result` is
+/// an object: OpenAI `choices` are read as GenAI choices are, and an Anthropic
+/// message (`role` and a `content` array) is one message with `stop_reason`
+/// as its finish reason. Any other body (`{data, shape}` for embeddings) is
+/// that JSON, whole (rule 10), with no conversion failure.
+fn cloudflare_response(body: Map<String, Json>, value: &AnyValue) -> (Payload, bool) {
+    let inner = match body.get("result") {
+        Some(Json::Object(result)) => result,
+        _ => &body,
+    };
+    if let Some(Json::Array(choices)) = inner.get("choices") {
+        return genai_messages_from_json(Json::Array(choices.clone()), value);
+    }
+    if let (Some(Json::String(role)), Some(Json::Array(content))) =
+        (inner.get("role"), inner.get("content"))
+    {
+        let message = serde_json::json!([{ "role": role, "content": content }]);
+        if let Ok((mut messages, _)) = anthropic_messages(&message, None) {
+            if let (Some(first), Some(Json::String(reason))) =
+                (messages.first_mut(), inner.get("stop_reason"))
+            {
+                first.finish_reason = Some(reason.clone());
+            }
+            return (Payload::Messages(messages), false);
+        }
+    }
+    (Payload::Json(Json::Object(body)), false)
 }
 
 /// The span attribute, when the key is present. Outer `None`: the key is
@@ -905,6 +1003,160 @@ mod tests {
 
     const LITELLM_CALL_NAME: &str = "gen_ai.completion.0.function_call.name";
     const LITELLM_CALL_ARGUMENTS: &str = "gen_ai.completion.0.function_call.arguments";
+
+    fn messages_of(payload: Option<Payload>) -> String {
+        let Some(Payload::Messages(messages)) = payload else {
+            panic!("messages expected, got {payload:?}");
+        };
+        messages_to_json(&messages)
+    }
+
+    #[test]
+    fn cloudflare_request_body_is_its_messages() {
+        // D-IN-34: the raw request body, as Cloudflare AI Gateway exports it.
+        let mut attrs = [string_attr(
+            "gen_ai.input.messages",
+            r#"{"messages":[{"role":"user","content":"Say hi."}],"max_tokens":128}"#,
+        )];
+        let (io, bag) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            messages_of(io.input),
+            r#"[{"role":"user","parts":[{"type":"text","content":"Say hi."}]}]"#
+        );
+        assert!(io.errors.is_empty());
+        assert_eq!(bag.state("gen_ai.input.messages"), Some(Use::Payload));
+    }
+
+    #[test]
+    fn cloudflare_openai_response_is_its_choices() {
+        let mut attrs = [string_attr(
+            "gen_ai.output.messages",
+            r#"{"choices":[{"finish_reason":"stop","index":0,"message":{"role":"assistant","content":"Hello!","tool_calls":[]}}],"object":"chat.completion","model":"@cf/openai/gpt-oss-120b"}"#,
+        )];
+        let (io, bag) = read_span_with_bag("ai", &mut attrs);
+        let output = messages_of(io.output);
+        assert!(
+            output.starts_with(
+                r#"[{"role":"assistant","parts":[{"type":"text","content":"Hello!"}]"#
+            ),
+            "{output}"
+        );
+        assert!(output.ends_with(r#""finish_reason":"stop"}]"#), "{output}");
+        assert!(io.errors.is_empty());
+        assert_eq!(bag.state("gen_ai.output.messages"), Some(Use::Payload));
+    }
+
+    #[test]
+    fn cloudflare_anthropic_response_is_unwrapped_from_its_result() {
+        let mut attrs = [string_attr(
+            "gen_ai.output.messages",
+            r#"{"state":"Completed","result":{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"Cloudflare runs a network."}],"model":"claude-sonnet-5","stop_reason":"max_tokens"}}"#,
+        )];
+        let (io, _) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            messages_of(io.output),
+            r#"[{"role":"assistant","parts":[{"type":"text","content":"Cloudflare runs a network."}],"finish_reason":"max_tokens"}]"#
+        );
+        assert!(io.errors.is_empty());
+    }
+
+    #[test]
+    fn cloudflare_embedding_bodies_are_json_without_a_failure() {
+        let mut attrs = [
+            string_attr("gen_ai.input.messages", r#"{"text":"hello world"}"#),
+            string_attr(
+                "gen_ai.output.messages",
+                r#"{"data":[[0.5,0.25]],"shape":[1,2],"pooling":"mean"}"#,
+            ),
+        ];
+        let (io, _) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            io.input,
+            Some(Payload::Json(serde_json::json!({"text": "hello world"})))
+        );
+        assert_eq!(
+            io.output,
+            Some(Payload::Json(
+                serde_json::json!({"data": [[0.5, 0.25]], "shape": [1, 2], "pooling": "mean"})
+            ))
+        );
+        assert!(io.errors.is_empty());
+
+        // A `{state, result}` response of no known shape is kept whole.
+        let wrapped = r#"{"state":"Completed","result":{"data":[[0.5]],"shape":[1,1]}}"#;
+        let mut attrs = [string_attr("gen_ai.output.messages", wrapped)];
+        let (io, _) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            io.output,
+            Some(Payload::Json(serde_json::from_str(wrapped).expect("json")))
+        );
+        assert!(io.errors.is_empty());
+    }
+
+    #[test]
+    fn cloudflare_documented_keys_are_read_when_the_genai_keys_are_absent() {
+        let mut attrs = [
+            string_attr(
+                "gen_ai.prompt_json",
+                r#"[{"role":"user","content":"Say hi."}]"#,
+            ),
+            string_attr(
+                "gen_ai.completion_json",
+                r#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Hi."}}]}"#,
+            ),
+        ];
+        let (io, bag) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            messages_of(io.input),
+            r#"[{"role":"user","parts":[{"type":"text","content":"Say hi."}]}]"#
+        );
+        assert_eq!(
+            messages_of(io.output),
+            r#"[{"role":"assistant","parts":[{"type":"text","content":"Hi."}],"finish_reason":"stop"}]"#
+        );
+        assert_eq!(bag.state("gen_ai.prompt_json"), Some(Use::Payload));
+        assert_eq!(bag.state("gen_ai.completion_json"), Some(Use::Payload));
+
+        // The GenAI key wins; the documented one is left alone.
+        let mut attrs = [
+            string_attr(
+                "gen_ai.input.messages",
+                r#"{"messages":[{"role":"user","content":"A"}]}"#,
+            ),
+            string_attr(
+                "gen_ai.prompt_json",
+                r#"{"messages":[{"role":"user","content":"B"}]}"#,
+            ),
+        ];
+        let (io, bag) = read_span_with_bag("ai", &mut attrs);
+        assert!(messages_of(io.input).contains(r#""content":"A""#));
+        assert_eq!(bag.state("gen_ai.prompt_json"), Some(Use::Unread));
+    }
+
+    #[test]
+    fn cloudflare_rules_need_scope_ai_and_an_object() {
+        // Another scope: an object is not messages, as before (D-IN-34 is gated).
+        let body = r#"{"messages":[{"role":"user","content":"Say hi."}]}"#;
+        let mut attrs = [
+            string_attr("gen_ai.input.messages", body),
+            string_attr("gen_ai.prompt_json", body),
+        ];
+        let (io, bag) = read_span_with_bag("", &mut attrs);
+        assert!(matches!(io.input, Some(Payload::Json(_))));
+        assert_eq!(io.errors, vec!["messages:genai:input"]);
+        assert_eq!(bag.state("gen_ai.prompt_json"), Some(Use::Unread));
+
+        // Scope `ai` with a GenAI array: the normal path reads it.
+        let mut attrs = [string_attr(
+            "gen_ai.input.messages",
+            r#"[{"role":"user","parts":[{"type":"text","content":"Say hi."}]}]"#,
+        )];
+        let (io, _) = read_span_with_bag("ai", &mut attrs);
+        assert_eq!(
+            messages_of(io.input),
+            r#"[{"role":"user","parts":[{"type":"text","content":"Say hi."}]}]"#
+        );
+    }
 
     #[test]
     fn litellm_function_call_keys_become_the_output_tool_call() {

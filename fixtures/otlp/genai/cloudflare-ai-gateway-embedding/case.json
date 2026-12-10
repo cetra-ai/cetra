@@ -1,0 +1,8 @@
+{
+  "description": "Cloudflare AI Gateway's OTLP export of an embedding request, labelled chat by the gateway: its {text} body and {data, shape} response are stored as JSON with no conversion failure.",
+  "origin": "hand_written",
+  "spec_refs": [
+    "02 § Mapping tables / Input / output"
+  ],
+  "notes": "Hand-written from the span shapes Latitude recorded from a live Cloudflare AI Gateway export (latitude-dev/latitude-llm#4179, July 2026): content under the GenAI message keys, not the gen_ai.prompt_json and gen_ai.completion_json that Cloudflare's docs list. No export of our own has been recorded."
+}

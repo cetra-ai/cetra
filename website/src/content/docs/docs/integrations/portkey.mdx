@@ -85,6 +85,8 @@ await client.chat.completions.create({
   </TabItem>
 </Tabs>
 
+Portkey's Prisma AIRS AI Gateway works the same way: set `base_url` to `https://aigw.portkey.ai/v1`, pass your Portkey API key, and name the model from its model catalog (`@openai/gpt-4o`). cetra names the provider `portkey` for both hosts.
+
 ## What you get
 
 - Each chat completion is an `llm` span with the provider `portkey`.
@@ -101,6 +103,7 @@ Portkey's docs do not say whether it sends HTTP or gRPC, and their example's end
 ## Notes
 
 - Cost is the model publisher's price when the model names its publisher (`vendor/model`, or a bare name a publisher has a row for); Portkey's fees are not included. Models no publisher row matches have no built-in price.
+- A model-catalog name (`@openai/gpt-4o`) has no built-in price, because `@openai` is not a publisher name. Add a [custom model price](/docs/tracing/cost-and-tokens/#custom-model-prices) for it.
 - Do not instrument both sides: an app with its own OpenTelemetry instrumentation behind a traced gateway counts each call twice, because the gateway joins the app's trace through `traceparent` and its span carries the same tokens and cost. Trace the gateway (it covers several apps and languages) or the app, not both.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
 

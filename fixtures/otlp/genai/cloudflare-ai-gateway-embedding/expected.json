@@ -1,0 +1,45 @@
+{
+  "spans": [
+    {
+      "project_id": "01900000-0000-7000-8000-000000000001",
+      "trace_id": "b4c2208f7b3f4c9f976d4faa4f3a2427",
+      "span_id": "8f97ce44b9f1975d",
+      "name": "cf.aig.request",
+      "span_kind": "llm",
+      "start_time": "2025-12-31T23:59:51.000000000Z",
+      "end_time": "2025-12-31T23:59:52.400000000Z",
+      "status": "unset",
+      "service_name": "ai-gateway",
+      "provider": "cloudflare",
+      "request_model": "@cf/baai/bge-base-en-v1.5",
+      "operation": "chat",
+      "input_tokens": 4,
+      "output_tokens": 0,
+      "total_tokens": 4,
+      "cost_total": 2.68e-7,
+      "cost_source": "reported",
+      "input": "{\"text\":\"hello world\"}",
+      "input_format": "json",
+      "output": "{\"data\":[[0.0039,0.045,0.037]],\"shape\":[1,768],\"pooling\":\"mean\"}",
+      "output_format": "json",
+      "input_preview": "{\"text\":\"hello world\"}",
+      "output_preview": "{\"data\":[[0.0039,0.045,0.037]],\"shape\":[1,768],\"pooling\":\"mean\"}",
+      "attributes": {
+        "gen_ai.operation.name": "chat",
+        "gen_ai.provider.name": "internal-workers-ai",
+        "gen_ai.request.model": "@cf/baai/bge-base-en-v1.5",
+        "gen_ai.usage.cost": "2.68e-7",
+        "gen_ai.usage.input_tokens": "4",
+        "gen_ai.usage.output_tokens": "0"
+      },
+      "scope_name": "ai",
+      "conventions": [
+        "genai"
+      ],
+      "ingest_time": "2026-01-01T00:00:00.000000000Z",
+      "schema_version": 2
+    }
+  ],
+  "media": [],
+  "rejected_spans": 0
+}

@@ -88,15 +88,28 @@ Replace `<ACCOUNT_TAG>` with your Cloudflare account tag and `<GATEWAY>` with yo
 
 ## Its own OTLP export
 
-The gateway can export its spans to an OTLP endpoint from its settings: **OTEL exporters** takes a URL, headers (the authorization can come from a Secrets Store reference) and a content type, JSON by default or protobuf. Send `cf-aig-otel-trace-id` and `cf-aig-otel-parent-span-id` request headers to link the export to your app's trace, and `cf-aig-metadata` to add span attributes (attribute names starting `gen_ai.` are reserved).
+The gateway can also export a span per request to cetra, with no code in your app. In the gateway's **Settings**, add an OTEL exporter:
 
-The export's provider key `gen_ai.model.provider` is not one cetra reads, and its content keys `gen_ai.prompt_json` and `gen_ai.completion_json` are not parsed, so through it the provider and the messages are not shown. Its cost key `gen_ai.usage.cost` would be read as the reported cost.
+| Field | Value |
+|---|---|
+| URL | `<CETRA_URL>/v1/traces` |
+| Headers | `Authorization: Bearer sk-cetra-…` (or a Secrets Store reference holding `Bearer sk-cetra-…`) |
+| Content type | JSON (the default) or protobuf |
+
+Each request becomes an `llm` span named `cf.aig.request`, with:
+
+- the upstream's provider (`anthropic`, `openai`; Workers AI shows as `cloudflare`), the model and the token counts;
+- the gateway's own cost estimate as the reported cost (`gen_ai.usage.cost`);
+- the request's messages as input and the upstream's answer as output messages, for OpenAI-style and Anthropic responses. Other bodies, such as an embedding's vectors, are stored as JSON.
+
+Send `cf-aig-otel-trace-id` and `cf-aig-otel-parent-span-id` request headers to link the span to your app's trace, and `cf-aig-metadata` to add span attributes (attribute names starting `gen_ai.` are reserved).
 
 ## Notes
 
-- Through the OTLP export, the provider and the content are not shown; the OpenAI-client route above shows both.
-- Cost is the model publisher's price when the model names its publisher (`vendor/model`, or a bare name a publisher has a row for); Cloudflare's fees are not included. Models no publisher row matches have no built-in price.
-- Do not instrument both sides: an app with its own OpenTelemetry instrumentation behind a traced gateway counts each call twice, because the gateway joins the app's trace through `traceparent` and its span carries the same tokens and cost. Trace the gateway (it covers several apps and languages) or the app, not both. On this gateway the trace link is its `cf-aig-otel-*` request headers, not `traceparent`,.
+- The OTLP export labels every request `chat`, embeddings included, so an embedding request is an `llm` span with no output tokens.
+- cetra reads the export whether it carries the keys Cloudflare's docs list (`gen_ai.model.provider`, `gen_ai.prompt_json`, `gen_ai.completion_json`) or the standard GenAI keys a live export has been seen to send.
+- Through the OpenAI client, cost is the model publisher's price when the model names its publisher (`vendor/model`, or a bare name a publisher has a row for); Cloudflare's fees are not included. Models no publisher row matches have no built-in price.
+- Do not instrument both sides: an app with its own OpenTelemetry instrumentation behind a traced gateway counts each call twice, because the gateway joins the app's trace through `traceparent` and its span carries the same tokens and cost. Trace the gateway (it covers several apps and languages) or the app, not both. On this gateway the trace link is its `cf-aig-otel-*` request headers, not `traceparent`.
 - With plain OpenInference or the official OpenAI instrumentation in Python, the provider shows as `openai`: they do not record the endpoint. Use `cetra.init(instrument=["openai"])` or OpenLLMetry.
 
 ## Next
