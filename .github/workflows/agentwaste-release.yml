@@ -1,0 +1,126 @@
+name: Publish agentwaste
+
+# Publishes the standalone `agentwaste` npm package via OIDC trusted publishing whenever
+# `agentwaste/package.json` changes on `main` (or via manual workflow_dispatch).
+# Skips cleanly if `agentwaste@<version>` is already published on npm.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "agentwaste/package.json"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: agentwaste-release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Not ./.github/actions/js: a release build uses no cache.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: just@1.59.0
+      - id: version
+        name: Read agentwaste version
+        run: |
+          set -euo pipefail
+          version="$(node -p 'JSON.parse(require("fs").readFileSync("agentwaste/package.json", "utf8")).version')"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "invalid agentwaste version: $version" >&2
+            exit 1
+          fi
+          prerelease=false
+          if [[ "$version" == *-* ]]; then
+            prerelease=true
+          fi
+          {
+            echo "version=$version"
+            echo "prerelease=$prerelease"
+          } >> "$GITHUB_OUTPUT"
+      - run: just check-cli-js
+      - run: just check-agentwaste
+      - name: Pack and smoke-test agentwaste
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/npm"
+          mkdir -p "$out"
+          pnpm --dir agentwaste run build
+          pnpm --dir agentwaste pack --pack-destination "$out"
+          tarball="$out/agentwaste-$VERSION.tgz"
+          ls "$tarball"
+          just agentwaste-smoke "$tarball"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agentwaste-npm
+          path: ${{ runner.temp }}/npm/agentwaste-*.tgz
+          if-no-files-found: error
+          retention-days: 7
+      - run: just assert-clean
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/agentwaste
+    permissions:
+      contents: read
+      id-token: write
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      PRERELEASE: ${{ needs.build.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .node-version
+          package-manager-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agentwaste-npm
+          path: ${{ runner.temp }}/npm
+      - name: Publish agentwaste to npm
+        run: |
+          set -euo pipefail
+          # Trusted publishing needs npm >= 11.5.1; Node's bundled npm is used, not installed.
+          npm_version="$(npm --version)"
+          if ! node -e '
+            const [a, b, c] = process.argv[1].split(".").map(Number);
+            process.exit(a > 11 || (a === 11 && (b > 5 || (b === 5 && c >= 1))) ? 0 : 1);
+          ' "$npm_version"; then
+            echo "npm $npm_version is older than 11.5.1, which trusted publishing needs" >&2
+            exit 1
+          fi
+          tag=latest
+          if [[ "$PRERELEASE" == "true" ]]; then
+            tag=next
+          fi
+          published="$(npm view "agentwaste@$VERSION" version 2>/dev/null || true)"
+          if [[ "$published" == "$VERSION" ]]; then
+            echo "agentwaste $VERSION is already on npm; not publishing it again"
+            exit 0
+          fi
+          npm publish "$RUNNER_TEMP/npm/agentwaste-$VERSION.tgz" --provenance --access public --tag "$tag"
