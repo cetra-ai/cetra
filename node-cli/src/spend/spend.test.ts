@@ -11,7 +11,7 @@ import type { SpendReport, UsageEvent } from "./types.js";
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix = "agentburn-spend-"): string {
+function makeTempDir(prefix = "agentwaste-spend-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -305,7 +305,7 @@ describe("spend command & engine", () => {
     const mdOut = mdRes.stdout.join("\n");
     expect(mdOut).toContain("# Agent Spend Report (Last 7 days)");
     expect(mdOut).toContain("| Agent | Spend | Share | Turns | Cache |");
-    expect(mdOut).toContain("_Generated with agentburn (https://cetra.sh/coding-agents/)_");
+    expect(mdOut).toContain("_Generated with agentwaste (https://cetra.sh/coding-agents/)_");
     expect(mdOut.includes("—")).toBe(false);
   });
 
@@ -630,8 +630,8 @@ describe("spend command & engine", () => {
     expect(helpRes.stderr.join("\n")).toContain("Usage: cetra-cli spend [options]");
 
     const customHelpRes = fakeIo();
-    await spend(["-h"], customHelpRes.io, { cliName: "agentburn" });
-    expect(customHelpRes.stderr.join("\n")).toContain("Usage: agentburn [options]");
+    await spend(["-h"], customHelpRes.io, { cliName: "agentwaste" });
+    expect(customHelpRes.stderr.join("\n")).toContain("Usage: agentwaste [options]");
 
     const homeDir = makeTempDir();
     const { nowMs } = writeSyntheticHome(homeDir);

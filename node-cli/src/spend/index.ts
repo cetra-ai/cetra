@@ -35,7 +35,7 @@ function formatHelp(cliName: string): string {
     ["--markdown", "Render a GitHub/Slack-ready Markdown report"],
     ["--json", "Print the SpendReport JSON on stdout"],
     ["--no-color", "Disable ANSI colors in terminal output"],
-    ...(cliName === "agentburn"
+    ...(cliName === "agentwaste"
       ? ([["--version", "Print version and exit"]] as [string, string][])
       : []),
     ["-h, --help", "Show this help"],

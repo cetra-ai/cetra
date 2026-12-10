@@ -1,11 +1,11 @@
-# agentburn
+# agentwaste
 
 Local spend and token-waste report for Claude Code, Codex, Gemini CLI, and OpenCode. Runs 100% offline with zero signup and zero runtime dependencies, and never reads prompt or completion text.
 
 ```sh
-npx agentburn
-npx agentburn --since 30d --anon --markdown
-npx agentburn --agent claude-code,codex --repo my-app --json
+npx agentwaste
+npx agentwaste --since 30d --anon --markdown
+npx agentwaste --agent claude-code,codex --repo my-app --json
 ```
 
 ## What it reports
@@ -41,7 +41,7 @@ All scanning is local and read-only:
 - **Gemini CLI:** `~/.gemini/tmp/*/chats/session-*.json`
 - **OpenCode:** `$XDG_DATA_HOME/opencode` (or `~/.local/share/opencode`)
 
-`agentburn` is also available as `npx @cetra-ai/cli spend`. For team dashboards, live traces, and budget alerts, see [cetra.sh/coding-agents](https://cetra.sh/coding-agents/).
+`agentwaste` is also available as `npx @cetra-ai/cli spend`. For team dashboards, live traces, and budget alerts, see [cetra.sh/coding-agents](https://cetra.sh/coding-agents/).
 
 ## License
 

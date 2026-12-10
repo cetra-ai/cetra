@@ -135,7 +135,7 @@ website/                     docs site and landing page (Astro, Starlight)      
 sdks/python/                 Python SDK (uv)                                           (spec 10)
 sdks/typescript/             TypeScript SDK (pnpm)                                     (spec 10)
 node-cli/                     the cetra-cli package (npx @cetra-ai/cli): init, query, login, spend (D-AO-2)
-agentburn/                    the standalone agentburn package (npx agentburn): offline local spend and waste analyzer sharing node-cli's spend engine
+agentwaste/                    the standalone agentwaste package (npx agentwaste): offline local spend and waste analyzer sharing node-cli's spend engine
 skills/                      the cetra agent skill (skills/cetra/), its reference list and plugin manifests; mirrored to cetra-ai/skills (D-AO-9)
 fixtures/otlp/               OTLP fixtures shared by Rust golden tests and SDK tests  (spec 02 § Testing)
 fixtures/storage/golden/     golden data directories, written from the first stable release on (track R M8, spec 03 § 12)
@@ -192,9 +192,9 @@ Run everything through `just`:
 | `just check-py` | Python SDK format, lint, types, tests |
 | `just check-ts` | TypeScript SDK lint, types, tests, package exports |
 | `just check-cli-js` | cetra-cli: lint, types, build, tests, package lint |
-| `just check-agentburn` | agentburn: lint, types, build, tests, package lint |
+| `just check-agentwaste` | agentwaste: lint, types, build, tests, package lint |
 | `just cli-smoke <tarball>` | install a packed cetra-cli and run --version |
-| `just agentburn-smoke <tarball>` | install a packed agentburn and verify --version, --help, and empty --json |
+| `just agentwaste-smoke <tarball>` | install a packed agentwaste and verify --version, --help, and empty --json |
 | `just fmt` | format Rust, the web and TypeScript SDK (Biome), and the Python SDK (ruff) |
 | `just lint` | clippy, warnings as errors |
 | `just test` | all Rust tests: cargo-nextest for the unit and integration tests and the crash harness, `cargo test --doc` for the doctests |

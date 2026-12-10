@@ -4,7 +4,7 @@ import type { BucketSummary, SpendReport } from "./types.js";
 export interface RenderOptions {
   /** Enable ANSI styling. */
   color: boolean;
-  /** CLI name shown in header ("cetra-cli spend" or "agentburn"). */
+  /** CLI name shown in header ("cetra-cli spend" or "agentwaste"). */
   cliName: string;
   /** Show the 1-line cetra CTA footer (default true). */
   showCta?: boolean;
@@ -369,7 +369,7 @@ export function renderMarkdown(report: SpendReport): string {
     "",
     ...buildWasteLines(report, true),
     "",
-    "_Generated with agentburn (https://cetra.sh/coding-agents/)_",
+    "_Generated with agentwaste (https://cetra.sh/coding-agents/)_",
   );
 
   return parts.join("\n").replace(/\n+$/, "");

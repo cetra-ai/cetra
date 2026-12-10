@@ -398,7 +398,7 @@ Streamable HTTP at `POST /mcp`, stateless, JSON responses, implemented with the 
 | `cetra version` | |
 | `cetra health [--url http://127.0.0.1:8080]` | exits 0 when `GET <url>/readyz` answers 200 within 5 s, else 1; the container healthcheck (D-N-4) |
 
-`npx @cetra-ai/cli` (`cetra-cli`, package `node-cli/`) is the setup and local-spend CLI: `init`, `query`, `login`, `spend` (D-AO-2); the standalone zero-dependency `agentburn` package (`agentburn/`, `npx agentburn`) exposes the same offline `spend` analyzer. Its reference is the site page `reference/cetra-cli`.
+`npx @cetra-ai/cli` (`cetra-cli`, package `node-cli/`) is the setup and local-spend CLI: `init`, `query`, `login`, `spend` (D-AO-2); the standalone zero-dependency `agentwaste` package (`agentwaste/`, `npx agentwaste`) exposes the same offline `spend` analyzer. Its reference is the site page `reference/cetra-cli`.
 
 The remote commands (`query`, `traces`, `projects`) take the server and token from `--url`/`--token`, then `CETRA_URL`/`CETRA_TOKEN` (when `--url` and `CETRA_URL` are unset, a cell-encoded `--token`/`CETRA_TOKEN` resolves `https://<cell>.cetra.sh` and overrides `credentials.toml`), then the `cetra login` credentials file; `--project` or `CETRA_PROJECT` names the project (D-H-12, D199).
 

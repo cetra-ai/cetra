@@ -74,7 +74,7 @@ Server precedence: `--url` → `CETRA_URL` → sole saved server in `credentials
 
 ### `cetra-cli spend`
 
-Summarizes local coding-agent spend and token waste across Claude Code, Codex, Gemini CLI, and OpenCode logs on disk, completely offline without reading prompt or completion text. Also published as the standalone zero-dependency package `npx agentburn`.
+Summarizes local coding-agent spend and token waste across Claude Code, Codex, Gemini CLI, and OpenCode logs on disk, completely offline without reading prompt or completion text. Also published as the standalone zero-dependency package `npx agentwaste`.
 
 ```bash
 npx @cetra-ai/cli spend [--since 7d] [--agent claude-code,codex] [--repo <NAME>]
