@@ -1,0 +1,51 @@
+{
+  "name": "agentburn",
+  "version": "0.1.0",
+  "description": "Local spend and token-waste report for Claude Code, Codex, Gemini CLI, and OpenCode. Zero signup, 100% offline.",
+  "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "codex",
+    "gemini-cli",
+    "opencode",
+    "ai-agents",
+    "llm",
+    "cost",
+    "tokens",
+    "cli"
+  ],
+  "homepage": "https://cetra.sh/coding-agents/",
+  "bugs": "https://github.com/cetra-ai/cetra/issues",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cetra-ai/cetra.git",
+    "directory": "agentburn"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22.12"
+  },
+  "bin": {
+    "agentburn": "./dist/cli.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "build": "tsdown",
+    "test": "vitest run",
+    "check:package": "publint",
+    "check": "biome check . && pnpm typecheck && pnpm build && pnpm test && pnpm check:package"
+  },
+  "devDependencies": {
+    "@types/node": "26.6.11",
+    "publint": "0.3.25",
+    "tsdown": "0.23.7",
+    "typescript": "5.9.3",
+    "vitest": "5.1.2"
+  }
+}

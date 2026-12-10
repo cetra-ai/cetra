@@ -10,6 +10,7 @@
       "web/**",
       "sdks/typescript/**",
       "node-cli/**",
+      "agentburn/**",
       "tools/capture/ts/**",
       "tools/packaging/**",
       "website/**",

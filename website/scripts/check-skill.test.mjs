@@ -186,7 +186,7 @@ test("finds the subcommands of the cetra-cli headings", () => {
 
 test("finds the subcommands of the real cetra-cli reference", () => {
   const page = readFileSync("src/content/docs/docs/reference/cetra-cli.md", "utf8");
-  assert.deepEqual([...nodeCliCommands(page)], ["init", "query", "login"]);
+  assert.deepEqual([...nodeCliCommands(page)], ["init", "query", "login", "spend"]);
 });
 
 test("checks the real SKILL.md against the real context", () => {
