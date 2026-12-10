@@ -123,6 +123,18 @@ export interface WasteFindings {
   subagentCostUsd: number;
   /** Share of total spend attributed to subagent turns (0..1, or 0 when totalCostUsd === 0). */
   subagentShare: number;
+  /** Number of subagent turns. */
+  subagentTurns: number;
+  /** Share of total turns attributed to subagents (0..1, or 0 when totalTurns === 0). */
+  subagentTurnShare: number;
+  /** Average total input tokens (input + cacheRead + cacheWrite) per turn. */
+  avgContextTokens: number;
+  /** Maximum total input tokens on a single turn. */
+  maxContextTokens: number;
+  /** Number of turns whose total input tokens exceeded 200,000. */
+  turnsOver200k: number;
+  /** Ratio of total input tokens to output tokens (0 when output === 0). */
+  inputOutputRatio: number;
   /** (cacheRead + cacheWrite) / (input + cacheRead + cacheWrite) when > 0, else 0. */
   contextRereadRatio: number;
   /** Sorted distinct model names that had tokens > 0 and no matching price row. */
@@ -134,6 +146,12 @@ export interface SpendReport {
   fromMs: number | null;
   toMs: number;
   totalCostUsd: number;
+  /** Counterfactual USD spend if all cache reads and cache writes were billed at full input rate. */
+  uncachedCostUsd: number;
+  /** USD saved by prompt caching (uncachedCostUsd - totalCostUsd). */
+  cacheSavingsUsd: number;
+  /** Share of uncachedCostUsd saved by prompt caching (0 when uncachedCostUsd === 0). */
+  cacheSavingsShare: number;
   totalTurns: number;
   /** Number of turns across the report whose model had no price entry (omitted when 0). */
   unpricedTurns?: number;
