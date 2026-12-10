@@ -10,7 +10,7 @@
       "web/**",
       "sdks/typescript/**",
       "node-cli/**",
-      "agentburn/**",
+      "agentwaste/**",
       "tools/capture/ts/**",
       "tools/packaging/**",
       "website/**",

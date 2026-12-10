@@ -9,7 +9,7 @@ an `### Upgrade notes` section before its other sections (https://cetra.sh/docs/
 
 ### Added
 
-- Offline coding-agent spend and token-waste analyzer via `cetra-cli spend` (`@cetra-ai/cli`) and the standalone zero-dependency `agentburn` package (`npx agentburn`), scanning local Claude Code, Codex, Gemini CLI, and OpenCode logs without reading prompt or completion text.
+- Offline coding-agent spend and token-waste analyzer via `cetra-cli spend` (`@cetra-ai/cli`) and the standalone zero-dependency `agentwaste` package (`npx agentwaste`), scanning local Claude Code, Codex, Gemini CLI, and OpenCode logs without reading prompt or completion text.
 
 ## [0.1.0] - 2026-12-09
 

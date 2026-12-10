@@ -19,9 +19,9 @@ export async function main(
     return Exit.Ok;
   }
   try {
-    return await spend(argv, io, { ...options, cliName: "agentburn" });
+    return await spend(argv, io, { ...options, cliName: "agentwaste" });
   } catch (error) {
-    io.stderr(`agentburn: ${message(error)}`);
+    io.stderr(`agentwaste: ${message(error)}`);
     return error instanceof CliError ? error.code : Exit.Error;
   }
 }

@@ -1,5 +1,5 @@
 {
-  "name": "agentburn",
+  "name": "agentwaste",
   "version": "0.1.0",
   "description": "Local spend and token-waste report for Claude Code, Codex, Gemini CLI, and OpenCode. Zero signup, 100% offline.",
   "license": "MIT",
@@ -19,14 +19,14 @@
   "repository": {
     "type": "git",
     "url": "git+https://github.com/cetra-ai/cetra.git",
-    "directory": "agentburn"
+    "directory": "agentwaste"
   },
   "type": "module",
   "engines": {
     "node": ">=22.12"
   },
   "bin": {
-    "agentburn": "./dist/cli.js"
+    "agentwaste": "dist/cli.js"
   },
   "files": [
     "dist"

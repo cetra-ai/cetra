@@ -9,7 +9,7 @@ import { VERSION } from "./version.js";
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
-  const dir = mkdtempSync(join(tmpdir(), "agentburn-cli-test-"));
+  const dir = mkdtempSync(join(tmpdir(), "agentwaste-cli-test-"));
   tempDirs.push(dir);
   return dir;
 }
@@ -39,7 +39,7 @@ function fakeIo(env: NodeJS.ProcessEnv = {}): {
   return { io, stdout, stderr };
 }
 
-describe("agentburn CLI", () => {
+describe("agentwaste CLI", () => {
   it("VERSION equals package.json version and --version prints it", async () => {
     const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
       version: string;
@@ -53,25 +53,25 @@ describe("agentburn CLI", () => {
     expect(stderr).toEqual([]);
   });
 
-  it("--help and -h print agentburn usage to stderr and exit 0", async () => {
+  it("--help and -h print agentwaste usage to stderr and exit 0", async () => {
     for (const flag of ["--help", "-h"]) {
       const { io, stdout, stderr } = fakeIo();
       const code = await main([flag], io);
       expect(code).toBe(Exit.Ok);
       expect(stdout).toEqual([]);
       const help = stderr.join("\n");
-      expect(help).toContain("Usage: agentburn [options]");
+      expect(help).toContain("Usage: agentwaste [options]");
       expect(help).toContain("--version");
     }
   });
 
-  it("unknown flag prints agentburn error to stderr without stack trace and exits 2", async () => {
+  it("unknown flag prints agentwaste error to stderr without stack trace and exits 2", async () => {
     const { io, stdout, stderr } = fakeIo();
     const code = await main(["--definitely-unknown"], io);
     expect(code).toBe(Exit.Usage);
     expect(stdout).toEqual([]);
     expect(stderr).toHaveLength(1);
-    expect(stderr[0]).toMatch(/^agentburn: /);
+    expect(stderr[0]).toMatch(/^agentwaste: /);
     expect(stderr[0]).not.toContain("\n    at ");
   });
 
@@ -151,7 +151,7 @@ describe("agentburn CLI", () => {
     expect(code).toBe(Exit.Ok);
     expect(stderr).toEqual([]);
     const out = stdout.join("\n");
-    expect(out).toContain("agentburn · Last 7 days");
+    expect(out).toContain("agentwaste · Last 7 days");
     expect(out).toContain("2 sessions, 2 turns");
     expect(out).toContain("claude-code");
     expect(out).toContain("codex");

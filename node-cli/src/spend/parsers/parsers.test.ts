@@ -14,7 +14,7 @@ try {
 
 const tempDirs: string[] = [];
 
-function makeTempDir(prefix = "agentburn-parsers-"): string {
+function makeTempDir(prefix = "agentwaste-parsers-"): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
@@ -958,7 +958,7 @@ describe("parsers", () => {
       const root = makeTempDir();
       const repoDir = join(root, "cetra");
       const subDir = join(repoDir, "crates", "server");
-      const worktreeDir = join(repoDir, ".claude", "worktrees", "agentburn", "node-cli");
+      const worktreeDir = join(repoDir, ".claude", "worktrees", "agentwaste", "node-cli");
       mkdirSync(join(repoDir, ".git"), { recursive: true });
       mkdirSync(subDir, { recursive: true });
       mkdirSync(worktreeDir, { recursive: true });
@@ -968,7 +968,7 @@ describe("parsers", () => {
       expect(resolveRepo("   ")).toBe("(unknown)");
       expect(resolveRepo(subDir)).toBe("cetra");
       expect(resolveRepo(worktreeDir)).toBe("cetra");
-      expect(resolveRepo(join(repoDir, ".claude", "worktrees", "agentburn"))).toBe("cetra");
+      expect(resolveRepo(join(repoDir, ".claude", "worktrees", "agentwaste"))).toBe("cetra");
       // Synthetic non-existent path falls back to basename after stripping worktrees
       expect(resolveRepo("/virtual/repos/my-service/.claude/worktrees/feat-1")).toBe("my-service");
       // Cached result for repeated lookup
