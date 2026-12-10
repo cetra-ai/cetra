@@ -74,7 +74,7 @@ Server precedence: `--url` → `CETRA_URL` → sole saved server in `credentials
 
 ### `cetra-cli spend`
 
-Summarizes local coding-agent spend and token waste across Claude Code, Codex, Gemini CLI, and OpenCode logs on disk, completely offline without reading prompt or completion text. Also published as the standalone zero-dependency package `npx agentwaste`.
+Summarizes local coding-agent spend and token waste across 16 local coding agents (Claude Code, Codex, Gemini CLI, OpenCode, Antigravity, Pi, Oh My Pi, OpenClaw, Qwen Code, Cline, Roo Code, Kilo Code, Copilot CLI, Goose, Kimi CLI, and Factory Droid) completely offline without reading prompt or completion text. Also published as the standalone zero-dependency package `npx agentwaste`.
 
 ```bash
 npx @cetra-ai/cli spend [--since 7d] [--agent claude-code,codex] [--repo <NAME>]
@@ -83,7 +83,7 @@ npx @cetra-ai/cli spend [--since 7d] [--agent claude-code,codex] [--repo <NAME>]
 | Option | Description |
 |---|---|
 | `--since <DURATION>` | Relative window ending now (`30m`, `24h`, `7d`, `30d`, or `all`; default `7d`). |
-| `--agent <LIST>` | Comma-separated agents to scan: `claude-code`, `codex`, `gemini-cli`, `opencode`. |
+| `--agent <LIST>` | Comma-separated agents to scan: `claude-code`, `codex`, `gemini-cli`, `opencode`, `antigravity`, `pi`, `oh-my-pi`, `openclaw`, `qwen-code`, `cline`, `roo-code`, `kilo-code`, `copilot`, `goose`, `kimi`, `factory-droid`. |
 | `--repo <NAME>` | Filter to one repository name (case-insensitive exact match). |
 | `--anon` | Anonymize repository names as `repo-1`, `repo-2`, ... |
 | `--markdown` | Render a GitHub/Slack-ready Markdown report. |
@@ -132,8 +132,17 @@ When `init` starts a local server via `cetra serve`, it stores `local.toml`, `se
 | `CETRA_URL` | `init`, `query`, `login` | Server URL when `--url` is omitted. |
 | `CETRA_PROJECT` | `query` | Project (`org/project`) when `--project` is omitted. |
 | `CETRA_TOKEN` | `query` | Personal access token (resolves `https://<cell>.cetra.sh` from a Cloud `pat-cetra-<cell>-…` token when `--url`/`CETRA_URL` are unset; non-cell tokens require `--url` or `CETRA_URL` and are never sent for `.cetra/project.json`). |
-| `XDG_CONFIG_HOME` | `init`, `query`, `login` | Base config directory on Linux. |
-| `XDG_DATA_HOME` | `init`, `spend` | Local server data directory on Linux (`init`) and OpenCode log directory (`spend`). |
+| `XDG_CONFIG_HOME` | `init`, `query`, `login`, `spend` | Base config directory on Linux (`init`/`query`/`login` credentials, plus VS Code/editor `globalStorage` for `spend`). |
+| `XDG_DATA_HOME` | `init`, `spend` | Local server data directory on Linux (`init`), and OpenCode and Goose log directories (`spend`). |
 | `CLAUDE_CONFIG_DIR` | `spend` | Override Claude Code config directory (`projects/`). |
 | `CODEX_HOME` | `spend` | Override Codex home directory (`sessions/`). |
+| `ANTIGRAVITY_HOME` | `spend` | Override Antigravity home directory (`brain/` and `conversation_summaries.db`). |
+| `PI_CODING_AGENT_DIR` | `spend` | Override Pi agent directory (`sessions/`). |
+| `PI_CODING_AGENT_SESSION_DIR` | `spend` | Override Pi session directory directly. |
+| `OPENCLAW_STATE_DIR` | `spend` | Override OpenClaw state directory (`agents/*/sessions/`). |
+| `CLINE_DATA_DIR` | `spend` | Override standalone Cline CLI data directory (`data/tasks/` or `tasks/`). |
+| `COPILOT_HOME` | `spend` | Override GitHub Copilot CLI home directory (`session-state/`). |
+| `GOOSE_PATH_ROOT` | `spend` | Override Goose root directory (`data/sessions/sessions.db`). |
+| `KIMI_DATA_DIR` | `spend` | Override Kimi CLI data directory (`sessions/` and `kimi.json`). |
+| `KIMI_CODE_HOME` | `spend` | Override Kimi Code home directory (`sessions/`). |
 | `NO_COLOR` | `spend` | Disable ANSI colors in terminal output when non-empty. |

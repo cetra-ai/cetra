@@ -1,5 +1,5 @@
 import { CONTROL } from "../errors.js";
-import type { BucketSummary, SpendReport } from "./types.js";
+import { ALL_AGENTS, type BucketSummary, type SpendReport } from "./types.js";
 
 export interface RenderOptions {
   /** Enable ANSI styling. */
@@ -256,12 +256,15 @@ function buildWasteLines(report: SpendReport, forMarkdown: boolean): string[] {
 }
 
 function emptyWindowMessage(report: SpendReport, forMarkdown = false): string {
-  const agents = report.scannedAgents.join(", ");
+  const checked =
+    report.scannedAgents.length === ALL_AGENTS.length
+      ? `all ${ALL_AGENTS.length} agents`
+      : report.scannedAgents.join(", ");
   const sinceHint = forMarkdown ? "`--since 30d` or `--since all`" : "--since 30d or --since all";
   if (report.filters?.repo) {
-    return `No local coding-agent logs matched repo "${sanitizeKey(report.filters.repo)}" for this window (checked ${agents}). Try ${sinceHint}.`;
+    return `No local coding-agent logs matched repo "${sanitizeKey(report.filters.repo)}" for this window (checked ${checked}). Try ${sinceHint}.`;
   }
-  return `No local coding-agent logs found for this window (checked ${agents}). Try ${sinceHint}.`;
+  return `No local coding-agent logs found for this window (checked ${checked}). Try ${sinceHint}.`;
 }
 
 function dailyDateRangeLabel(report: SpendReport): string {

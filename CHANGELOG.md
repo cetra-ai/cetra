@@ -11,7 +11,7 @@ an `### Upgrade notes` section before its other sections (https://cetra.sh/docs/
 
 - Cloudflare AI Gateway's OTLP export shows the provider and the messages: the request body and the upstream's OpenAI-style or Anthropic response become input and output messages, and Workers AI shows as the provider `cloudflare`.
 - Calls through Portkey's Prisma AIRS AI Gateway host, `aigw.portkey.ai`, get the provider `portkey`.
-- Offline coding-agent spend and token-waste analyzer via `cetra-cli spend` (`@cetra-ai/cli`) and the standalone zero-dependency `agentwaste` package (`npx agentwaste`), scanning local Claude Code, Codex, Gemini CLI, and OpenCode logs without reading prompt or completion text.
+- Offline coding-agent spend and token-waste analyzer via `cetra-cli spend` (`@cetra-ai/cli`) and the standalone zero-dependency `agentwaste` package (`npx agentwaste`), scanning local logs across 16 coding agents (`claude-code`, `codex`, `gemini-cli`, `opencode`, `antigravity`, `pi`, `oh-my-pi`, `openclaw`, `qwen-code`, `cline`, `roo-code`, `kilo-code`, `copilot`, `goose`, `kimi`, `factory-droid`) without reading prompt or completion text.
 
 ## [0.1.0] - 2026-12-09
 

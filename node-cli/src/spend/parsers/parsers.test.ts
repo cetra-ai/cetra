@@ -974,5 +974,96 @@ describe("parsers", () => {
       // Cached result for repeated lookup
       expect(resolveRepo(subDir)).toBe("cetra");
     });
+
+    it("resolves linked git worktree .git files back to the main repo and preserves submodules", () => {
+      const root = makeTempDir();
+      const mainRepo = join(root, "cetra");
+      const wtGitDir = join(mainRepo, ".git", "worktrees", "jolly-canyon");
+      mkdirSync(wtGitDir, { recursive: true });
+      writeFileSync(join(wtGitDir, "commondir"), "../..\n", "utf8");
+
+      // External linked worktree (e.g. Orca / git worktree add)
+      const externalWt = join(root, "worktrees", "jolly-canyon");
+      mkdirSync(join(externalWt, "crates", "query"), { recursive: true });
+      writeFileSync(join(externalWt, ".git"), `gitdir: ${wtGitDir}\n`, "utf8");
+
+      // Linked worktree without commondir (falls back to .git/worktrees/<name> shape)
+      const noCommonWt = join(root, "worktrees", "a1-m3-2");
+      const noCommonGitDir = join(mainRepo, ".git", "worktrees", "a1-m3-2");
+      mkdirSync(noCommonWt, { recursive: true });
+      writeFileSync(join(noCommonWt, ".git"), `gitdir: ${noCommonGitDir}\n`, "utf8");
+
+      // Git submodule (.git/modules/<name>) should NOT collapse into parent repo
+      const submod = join(mainRepo, "vendor", "sublib");
+      const submodGitDir = join(mainRepo, ".git", "modules", "vendor", "sublib");
+      mkdirSync(submod, { recursive: true });
+      mkdirSync(submodGitDir, { recursive: true });
+      writeFileSync(join(submod, ".git"), `gitdir: ${submodGitDir}\n`, "utf8");
+
+      // Symlink alias to mainRepo resolves to the same canonical repo name
+      const alias = join(root, "cetra-link");
+      symlinkSync(mainRepo, alias);
+
+      const resolveRepo = createRepoResolver();
+      expect(resolveRepo(externalWt)).toBe("cetra");
+      expect(resolveRepo(join(externalWt, "crates", "query"))).toBe("cetra");
+      expect(resolveRepo(noCommonWt)).toBe("cetra");
+      expect(resolveRepo(submod)).toBe("sublib");
+      expect(resolveRepo(alias)).toBe("cetra");
+    });
+
+    it.skipIf(!sqliteModule)(
+      "resolves deleted OpenCode worktree directories via project.worktree",
+      async () => {
+        const homeDir = makeTempDir();
+        const opencodeDir = join(homeDir, ".local", "share", "opencode");
+        mkdirSync(opencodeDir, { recursive: true });
+        const dbPath = join(opencodeDir, "opencode.db");
+        const ts = Date.parse("2026-12-10T10:00:00Z");
+
+        const db = new (sqliteModule as typeof import("node:sqlite")).DatabaseSync(dbPath);
+        db.exec(`
+          CREATE TABLE project (id TEXT PRIMARY KEY, worktree TEXT);
+          CREATE TABLE session_v2 (id TEXT PRIMARY KEY, project_id TEXT, directory TEXT, parent_id TEXT);
+          CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+        `);
+        db.prepare("INSERT INTO project (id, worktree) VALUES (?, ?)").run(
+          "proj-cetra",
+          "/virtual/repos/cetra",
+        );
+        db.prepare("INSERT INTO project (id, worktree) VALUES (?, ?)").run("proj-global", "/");
+        db.prepare(
+          "INSERT INTO session_v2 (id, project_id, directory, parent_id) VALUES (?, ?, ?, ?)",
+        ).run("s1", "proj-cetra", "/home/u/.local/share/opencode/worktree/af2370/a1-m3-2", null);
+        db.prepare(
+          "INSERT INTO session_v2 (id, project_id, directory, parent_id) VALUES (?, ?, ?, ?)",
+        ).run("s2", "proj-global", "/virtual/repos/scratch", null);
+        const msgData = JSON.stringify({
+          model: { id: "claude-sonnet-4-6", providerID: "anthropic" },
+          tokens: { input: 100, output: 50, reasoning: 0, cache: { read: 0, write: 0 } },
+        });
+        db.prepare(
+          "INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?, ?, 'assistant', ?, ?)",
+        ).run("m1", "s1", ts, msgData);
+        db.prepare(
+          "INSERT INTO session_message (id, session_id, type, time_created, data) VALUES (?, ?, 'assistant', ?, ?)",
+        ).run("m2", "s2", ts + 1000, msgData);
+        db.close();
+
+        const res = await scanLocalAgents({
+          homeDir,
+          env: {},
+          agents: ["opencode"],
+          fromMs: ts - 1000,
+          toMs: ts + 5000,
+        });
+
+        expect(res.events).toHaveLength(2);
+        const bySession = new Map(res.events.map((e) => [e.sessionId, e]));
+        const resolveRepo = createRepoResolver();
+        expect(resolveRepo(bySession.get("s1")?.cwd)).toBe("cetra");
+        expect(resolveRepo(bySession.get("s2")?.cwd)).toBe("scratch");
+      },
+    );
   });
 });

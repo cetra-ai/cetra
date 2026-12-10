@@ -7,7 +7,7 @@ import { CliError, Exit, type Io } from "../errors.js";
 import { analyzeSpend } from "./analyze.js";
 import { spend } from "./index.js";
 import { renderJson, renderMarkdown, renderTerminal, sparkline } from "./render.js";
-import type { SpendReport, UsageEvent } from "./types.js";
+import { ALL_AGENTS, type SpendReport, type UsageEvent } from "./types.js";
 
 const tempDirs: string[] = [];
 
@@ -319,7 +319,9 @@ describe("spend command & engine", () => {
     });
     expect(code).toBe(Exit.Ok);
     const out = res.stdout.join("\n");
-    expect(out).toContain("No local coding-agent logs found for this window");
+    expect(out).toContain(
+      "No local coding-agent logs found for this window (checked all 16 agents)",
+    );
     expect(out).not.toContain("Daily (");
     expect(out).not.toContain("By agent");
     expect(out).not.toContain("Burn & waste signals");
@@ -331,8 +333,20 @@ describe("spend command & engine", () => {
     });
     const mdOut = mdRes.stdout.join("\n");
     expect(mdOut).toContain("# Agent Spend Report (Last 7 days)");
-    expect(mdOut).toContain("No local coding-agent logs found for this window");
+    expect(mdOut).toContain(
+      "No local coding-agent logs found for this window (checked all 16 agents)",
+    );
     expect(mdOut).not.toContain("## By agent");
+
+    const subsetEmptyRes = fakeIo();
+    await spend(["--agent", "antigravity,cline"], subsetEmptyRes.io, {
+      homeDir: emptyHome,
+      now: () => Date.parse("2026-05-10T12:00:00Z"),
+      isTTY: false,
+    });
+    expect(subsetEmptyRes.stdout.join("\n")).toContain(
+      "No local coding-agent logs found for this window (checked antigravity, cline)",
+    );
 
     const repoEmptyRes = fakeIo();
     await spend(["--repo", "nonexistent-repo"], repoEmptyRes.io, {
@@ -341,7 +355,7 @@ describe("spend command & engine", () => {
       isTTY: false,
     });
     expect(repoEmptyRes.stdout.join("\n")).toContain(
-      'No local coding-agent logs matched repo "nonexistent-repo" for this window',
+      'No local coding-agent logs matched repo "nonexistent-repo" for this window (checked all 16 agents)',
     );
 
     const repoEmptyMdRes = fakeIo();
@@ -350,8 +364,74 @@ describe("spend command & engine", () => {
       now: () => Date.parse("2026-05-10T12:00:00Z"),
     });
     expect(repoEmptyMdRes.stdout.join("\n")).toContain(
-      'No local coding-agent logs matched repo "nonexistent-repo" for this window',
+      'No local coding-agent logs matched repo "nonexistent-repo" for this window (checked all 16 agents)',
     );
+  });
+
+  it("includes Antigravity and Cline fixtures in end-to-end spend reports", async () => {
+    const homeDir = makeTempDir();
+    const nowMs = Date.parse("2026-05-10T12:00:00Z");
+
+    const agDir = join(
+      homeDir,
+      ".gemini",
+      "antigravity",
+      "brain",
+      "ag-1",
+      ".system_generated",
+      "logs",
+    );
+    mkdirSync(agDir, { recursive: true });
+    writeFileSync(
+      join(agDir, "transcript.jsonl"),
+      `${JSON.stringify({
+        type: "PLANNER_RESPONSE",
+        created_at: "2026-05-09T12:00:00Z",
+        model: "gemini-2.5-pro",
+        input_tokens: 10_000,
+        output_tokens: 1_000,
+        cache_read_tokens: 2_000,
+      })}\n`,
+    );
+
+    const clineTask = join(homeDir, ".cline", "data", "tasks", "cline-1");
+    mkdirSync(clineTask, { recursive: true });
+    writeFileSync(
+      join(clineTask, "task_metadata.json"),
+      JSON.stringify({
+        model_usage: [
+          {
+            ts: "2026-05-09T13:00:00Z",
+            model_id: "claude-sonnet-4-6",
+            model_provider_id: "anthropic",
+          },
+        ],
+      }),
+    );
+    writeFileSync(
+      join(clineTask, "ui_messages.json"),
+      JSON.stringify([
+        {
+          ts: "2026-05-09T13:01:00Z",
+          type: "say",
+          say: "api_req_started",
+          text: JSON.stringify({ tokensIn: 5_000, tokensOut: 500, cost: 0.025 }),
+        },
+      ]),
+    );
+
+    const res = fakeIo();
+    const code = await spend(["--json", "--agent", "antigravity,cline"], res.io, {
+      homeDir,
+      now: () => nowMs,
+    });
+    expect(code).toBe(Exit.Ok);
+    const report = JSON.parse(res.stdout.join("\n")) as SpendReport;
+    expect(report.scannedAgents).toEqual(["antigravity", "cline"]);
+    expect(report.totalTurns).toBe(2);
+    expect(report.totalSessions).toBe(2);
+    expect(report.byAgent.map((a) => a.key).sort()).toEqual(["antigravity", "cline"]);
+    expect(report.totalCostUsd).toBeGreaterThan(0.025);
   });
 
   it("rolls up >8 repos and >6 models with (+N more) and computes rollup Cache from summed tokens", () => {
@@ -628,6 +708,7 @@ describe("spend command & engine", () => {
     expect(helpCode).toBe(Exit.Ok);
     expect(helpRes.stdout).toEqual([]);
     expect(helpRes.stderr.join("\n")).toContain("Usage: cetra-cli spend [options]");
+    expect(helpRes.stderr.join("\n")).toContain(`Comma-separated agents: ${ALL_AGENTS.join(", ")}`);
 
     const customHelpRes = fakeIo();
     await spend(["-h"], customHelpRes.io, { cliName: "agentwaste" });

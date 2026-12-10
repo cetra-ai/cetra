@@ -29,7 +29,7 @@ function nonEmptyStr(v: unknown): string | undefined {
 function formatHelp(cliName: string): string {
   const lines: [string, string][] = [
     ["--since <DURATION>", "Window ending now (30m, 24h, 7d, 30d, or all). Default 7d"],
-    ["--agent <LIST>", "Comma-separated agents: claude-code, codex, gemini-cli, opencode"],
+    ["--agent <LIST>", `Comma-separated agents: ${ALL_AGENTS.join(", ")}`],
     ["--repo <NAME>", "Filter to one repo name (case-insensitive exact match)"],
     ["--anon", "Anonymize repo names as repo-1, repo-2, ..."],
     ["--markdown", "Render a GitHub/Slack-ready Markdown report"],

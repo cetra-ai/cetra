@@ -502,7 +502,10 @@ agentwaste-smoke tarball:
         exit 1
     fi
     mkdir -p "$dir/empty"
-    env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u XDG_DATA_HOME HOME="$dir/empty" node_modules/.bin/agentwaste --json \
+    env -u CLAUDE_CONFIG_DIR -u CODEX_HOME -u XDG_DATA_HOME -u XDG_CONFIG_HOME -u APPDATA \
+        -u ANTIGRAVITY_HOME -u PI_CODING_AGENT_DIR -u PI_CODING_AGENT_SESSION_DIR \
+        -u OPENCLAW_STATE_DIR -u CLINE_DATA_DIR -u COPILOT_HOME -u GOOSE_PATH_ROOT \
+        -u KIMI_DATA_DIR -u KIMI_CODE_HOME HOME="$dir/empty" node_modules/.bin/agentwaste --json \
         | node -e 'const d = JSON.parse(require("fs").readFileSync(0, "utf8")); if (d.totalTurns !== 0) { console.error("expected totalTurns === 0, got", d.totalTurns); process.exit(1); }'
     echo "agentwaste ${expected} runs on Node $(node --version)"
 
