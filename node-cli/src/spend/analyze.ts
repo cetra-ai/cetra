@@ -37,6 +37,7 @@ interface MutableBucket {
   key: string;
   costUsd: number;
   turns: number;
+  unpricedTurns: number;
   sessions: Set<string>;
   tokens: MutableTokens;
 }
@@ -89,6 +90,7 @@ function recordBucket(map: Map<string, MutableBucket>, key: string, item: Resolv
       key,
       costUsd: 0,
       turns: 0,
+      unpricedTurns: 0,
       sessions: new Set(),
       tokens: emptyTokens(),
     };
@@ -96,6 +98,9 @@ function recordBucket(map: Map<string, MutableBucket>, key: string, item: Resolv
   }
   bucket.costUsd += item.priced.costUsd;
   bucket.turns += 1;
+  if (!item.priced.priced) {
+    bucket.unpricedTurns += 1;
+  }
   bucket.sessions.add(item.sessionKey);
   addTokens(bucket.tokens, item.priced.tokens);
 }
@@ -107,6 +112,7 @@ function finalizeBuckets(map: Map<string, MutableBucket>): BucketSummary[] {
       key: b.key,
       costUsd: b.costUsd,
       turns: b.turns,
+      ...(b.unpricedTurns > 0 ? { unpricedTurns: b.unpricedTurns } : {}),
       sessions: b.sessions.size,
       tokens: finalizeTokens(b.tokens),
     });
@@ -218,7 +224,12 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
   }
 
   let totalCostUsd = 0;
+  let totalUncachedUsd = 0;
+  let totalUnpricedTurns = 0;
   let subagentCostUsd = 0;
+  let subagentTurns = 0;
+  let maxContextTokens = 0;
+  let turnsOver200k = 0;
   const totalTokensAcc = emptyTokens();
   const sessionGroups = new Map<string, ResolvedEvent[]>();
   const agentMap = new Map<string, MutableBucket>();
@@ -229,8 +240,36 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
   for (const item of items) {
     const { priced, repo, sessionKey } = item;
     totalCostUsd += priced.costUsd;
+    if (!priced.priced) {
+      totalUnpricedTurns += 1;
+    }
+    const turnInput = priced.tokens.input + priced.tokens.cacheRead + priced.tokens.cacheWrite;
+    if (turnInput > maxContextTokens) {
+      maxContextTokens = turnInput;
+    }
+    if (turnInput > 200_000) {
+      turnsOver200k += 1;
+    }
+    if (priced.priced) {
+      let cacheDeltaUsd = 0;
+      if (priced.tokens.cacheRead > 0 || priced.tokens.cacheWrite > 0) {
+        const unit = lookupUnitPrices(priced.model, priced.provider, priced.timestampMs, turnInput);
+        if (unit) {
+          const w1h = Math.min(priced.tokens.cacheWrite, priced.tokens.cacheWrite1h ?? 0);
+          const w5m = priced.tokens.cacheWrite - w1h;
+          const rate1h = unit.input > 0 ? unit.input * 2 : unit.cacheWrite;
+          cacheDeltaUsd =
+            (priced.tokens.cacheRead * (unit.input - unit.cacheRead) +
+              w5m * (unit.input - unit.cacheWrite) +
+              w1h * (unit.input - rate1h)) /
+            1_000_000;
+        }
+      }
+      totalUncachedUsd += Math.max(0, priced.costUsd + cacheDeltaUsd);
+    }
     if (priced.isSubagent) {
       subagentCostUsd += priced.costUsd;
+      subagentTurns += 1;
     }
     addTokens(totalTokensAcc, priced.tokens);
 
@@ -384,13 +423,22 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
   }
 
   const unpricedModels = Array.from(unpricedSet).sort(cmpAscii);
+  const cacheSavingsUsd = totalUncachedUsd - totalCostUsd;
+  const cacheSavingsShare = totalUncachedUsd > 0 ? cacheSavingsUsd / totalUncachedUsd : 0;
+  const subagentTurnShare = items.length > 0 ? subagentTurns / items.length : 0;
+  const avgContextTokens = items.length > 0 ? Math.round(totalInput / items.length) : 0;
+  const inputOutputRatio = tokens.output > 0 ? totalInput / tokens.output : 0;
 
   return {
     windowLabel: options.windowLabel,
     fromMs: options.fromMs,
     toMs: options.toMs,
     totalCostUsd,
+    uncachedCostUsd: totalUncachedUsd,
+    cacheSavingsUsd,
+    cacheSavingsShare,
     totalTurns: items.length,
+    ...(totalUnpricedTurns > 0 ? { unpricedTurns: totalUnpricedTurns } : {}),
     totalSessions: sessionGroups.size,
     tokens,
     cacheHitRate,
@@ -405,6 +453,12 @@ export function analyzeSpend(events: UsageEvent[], options: AnalyzeOptions): Spe
       topSessions,
       subagentCostUsd,
       subagentShare,
+      subagentTurns,
+      subagentTurnShare,
+      avgContextTokens,
+      maxContextTokens,
+      turnsOver200k,
+      inputOutputRatio,
       contextRereadRatio,
       unpricedModels,
     },

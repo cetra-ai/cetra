@@ -104,14 +104,29 @@ function stripDate(model: string): string {
   return model.replace(/-(?:20\d{6}|20\d{2}-\d{2}-\d{2})$/, "");
 }
 
+function stripEffort(model: string): string {
+  return model.replace(/-(?:tiered-)?(?:minimal|low|medium|high|xhigh)$/i, "");
+}
+
 function dotToDash(model: string): string {
   return model.replace(/(?<=\d)\.(?=\d)/g, "-");
 }
 
 function variants(model: string): string[] {
   const noDate = stripDate(model);
+  const noEffort = stripEffort(model);
+  const noDateEffort = stripEffort(noDate);
   const out: string[] = [];
-  for (const candidate of [model, noDate, dotToDash(model), dotToDash(noDate)]) {
+  for (const candidate of [
+    model,
+    noDate,
+    dotToDash(model),
+    dotToDash(noDate),
+    noEffort,
+    noDateEffort,
+    dotToDash(noEffort),
+    dotToDash(noDateEffort),
+  ]) {
     if (candidate.length > 0 && !out.includes(candidate)) {
       out.push(candidate);
     }

@@ -35,10 +35,26 @@ function sanitizeKey(text: string): string {
   return truncate(clean(text), MAX_KEY_CHARS);
 }
 
+function addCommas(intPart: string): string {
+  return intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+}
+
+export function fmtInt(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0";
+  return addCommas(String(Math.round(n)));
+}
+
 export function fmtUsd(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return "$0.00";
   if (n < 0.005) return "<$0.01";
-  return `$${n.toFixed(2)}`;
+  const [whole, frac] = n.toFixed(2).split(".");
+  return `$${addCommas(whole ?? "0")}.${frac ?? "00"}`;
+}
+
+function fmtRatio(n: number): string {
+  if (!Number.isFinite(n) || n <= 0) return "0:1";
+  if (n >= 20) return `${fmtInt(n)}:1`;
+  return `${n.toFixed(1)}:1`;
 }
 
 export function fmtTokens(n: number): string {
@@ -83,6 +99,7 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
 
   let costUsd = 0;
   let turns = 0;
+  let unpricedTurns = 0;
   let sessions = 0;
   let input = 0;
   let output = 0;
@@ -92,6 +109,7 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
   for (const row of rest) {
     costUsd += row.costUsd;
     turns += row.turns;
+    unpricedTurns += row.unpricedTurns ?? 0;
     sessions += row.sessions;
     input += row.tokens.input;
     output += row.tokens.output;
@@ -103,20 +121,35 @@ function rollupBuckets(rows: readonly BucketSummary[], limit?: number): BucketSu
     key: `(+${rest.length} more)`,
     costUsd,
     turns,
+    ...(unpricedTurns > 0 ? { unpricedTurns } : {}),
     sessions,
     tokens: { input, output, cacheRead, cacheWrite },
   });
   return top;
 }
 
+function fmtSpend(costUsd: number, turns: number, unpricedTurns = 0): string {
+  if (turns > 0 && unpricedTurns >= turns) {
+    return "n/a";
+  }
+  return unpricedTurns > 0 ? `${fmtUsd(costUsd)}+` : fmtUsd(costUsd);
+}
+
 function bucketCells(
   row: BucketSummary,
   totalCostUsd: number,
 ): [string, string, string, string, string] {
-  const share = totalCostUsd > 0 ? fmtPct(row.costUsd / totalCostUsd) : "0%";
+  const allUnpriced = row.turns > 0 && (row.unpricedTurns ?? 0) >= row.turns;
+  const share = allUnpriced ? "n/a" : totalCostUsd > 0 ? fmtPct(row.costUsd / totalCostUsd) : "0%";
   const totalIn = row.tokens.input + row.tokens.cacheRead + row.tokens.cacheWrite;
   const cacheRate = totalIn > 0 ? row.tokens.cacheRead / totalIn : 0;
-  return [row.key, fmtUsd(row.costUsd), share, String(row.turns), fmtPct(cacheRate)];
+  return [
+    row.key,
+    fmtSpend(row.costUsd, row.turns, row.unpricedTurns),
+    share,
+    fmtInt(row.turns),
+    fmtPct(cacheRate),
+  ];
 }
 
 function renderTextTable(
@@ -184,18 +217,20 @@ interface Stylers {
   bold: (s: string) => string;
   dim: (s: string) => string;
   cyan: (s: string) => string;
+  green: (s: string) => string;
   yellow: (s: string) => string;
 }
 
 function makeStylers(color: boolean): Stylers {
   if (!color) {
     const id = (s: string) => s;
-    return { bold: id, dim: id, cyan: id, yellow: id };
+    return { bold: id, dim: id, cyan: id, green: id, yellow: id };
   }
   return {
     bold: (s) => `\u001b[1m${s}\u001b[0m`,
     dim: (s) => `\u001b[2m${s}\u001b[0m`,
     cyan: (s) => `\u001b[36m${s}\u001b[0m`,
+    green: (s) => `\u001b[32m${s}\u001b[0m`,
     yellow: (s) => `\u001b[33m${s}\u001b[0m`,
   };
 }
@@ -214,10 +249,24 @@ function buildWasteLines(report: SpendReport, forMarkdown: boolean): string[] {
   if (w.cacheTtlDropsCount > 0) {
     const topDrop = w.topCacheTtlDrops[0];
     const topHint = topDrop
-      ? ` (top: ${sanitizeKey(topDrop.repo)} ${topDrop.gapMinutes}m gap, +${fmtUsd(topDrop.estimatedExtraUsd)} extra)`
+      ? ` (top: ${sanitizeKey(topDrop.repo)} ${fmtInt(topDrop.gapMinutes)}m gap, +${fmtUsd(topDrop.estimatedExtraUsd)} extra)`
       : "";
     lines.push(
-      `- ${label("Cache-TTL drops:")} ${w.cacheTtlDropsCount} rebuild${w.cacheTtlDropsCount === 1 ? "" : "s"}, ~${fmtUsd(w.cacheTtlExtraUsd)} estimated extra${topHint}`,
+      `- ${label("Cache-TTL drops:")} ${fmtInt(w.cacheTtlDropsCount)} rebuild${w.cacheTtlDropsCount === 1 ? "" : "s"}, ~${fmtUsd(w.cacheTtlExtraUsd)} estimated extra${topHint}`,
+    );
+  }
+
+  if (w.avgContextTokens > 0) {
+    const details: string[] = [];
+    if (w.turnsOver200k > 0 && report.totalTurns > 0) {
+      details.push(`${fmtPct(w.turnsOver200k / report.totalTurns)} of turns >200k`);
+    }
+    if (w.inputOutputRatio >= 1) {
+      details.push(`${fmtRatio(w.inputOutputRatio)} input/output`);
+    }
+    const detailText = details.length > 0 ? ` (${details.join(", ")})` : "";
+    lines.push(
+      `- ${label("Context pressure:")} ${fmtTokens(w.avgContextTokens)} avg / ${fmtTokens(w.maxContextTokens)} peak input per turn${detailText}`,
     );
   }
 
@@ -229,17 +278,18 @@ function buildWasteLines(report: SpendReport, forMarkdown: boolean): string[] {
       const model = sanitizeKey(sess.topModel);
       const subInfo =
         sess.subagentTurns > 0
-          ? `, ${sess.subagentTurns} subagent turns (${fmtUsd(sess.subagentCostUsd)})`
+          ? `, ${fmtInt(sess.subagentTurns)} subagent turns (${fmtUsd(sess.subagentCostUsd)})`
           : "";
       lines.push(
-        `  ${idx + 1}. ${sid} (${sess.agent}, ${repo}, ${model}): ${fmtUsd(sess.costUsd)} (${fmtPct(sess.shareOfTotal)}, ${sess.turns} turns${subInfo})`,
+        `  ${idx + 1}. ${sid} (${sess.agent}, ${repo}, ${model}): ${fmtUsd(sess.costUsd)} (${fmtPct(sess.shareOfTotal)}, ${fmtInt(sess.turns)} turns${subInfo})`,
       );
     }
   }
 
   if (w.subagentCostUsd > 0) {
+    const turnPart = w.subagentTurns > 0 ? `, ${fmtPct(w.subagentTurnShare)} of turns` : "";
     lines.push(
-      `- ${label("Subagent burn:")} ${fmtUsd(w.subagentCostUsd)} (${fmtPct(w.subagentShare)} of total spend)`,
+      `- ${label("Subagent burn:")} ${fmtUsd(w.subagentCostUsd)} (${fmtPct(w.subagentShare)} of spend${turnPart})`,
     );
   }
 
@@ -274,6 +324,40 @@ function dailyDateRangeLabel(report: SpendReport): string {
   return first.date === last.date ? first.date : `${first.date} .. ${last.date}`;
 }
 
+function formatUncachedSummary(report: SpendReport): string | undefined {
+  if (
+    report.uncachedCostUsd <= 0 ||
+    (report.tokens.cacheRead === 0 && report.tokens.cacheWrite === 0)
+  ) {
+    return undefined;
+  }
+  const uncachedLabel = fmtSpend(report.uncachedCostUsd, report.totalTurns, report.unpricedTurns);
+  if (report.cacheSavingsUsd >= 0.005) {
+    return `${uncachedLabel} (saved ${fmtUsd(report.cacheSavingsUsd)} / ${fmtPct(report.cacheSavingsShare)})`;
+  }
+  if (report.cacheSavingsUsd <= -0.005) {
+    return `${uncachedLabel} (+${fmtUsd(-report.cacheSavingsUsd)} cache-write overhead)`;
+  }
+  return uncachedLabel;
+}
+
+function formatDailyStats(report: SpendReport): string {
+  if (report.daily.length < 2) return "";
+  let peak = report.daily[0];
+  for (const d of report.daily) {
+    if (!peak || d.costUsd > peak.costUsd || (d.costUsd === peak.costUsd && d.turns > peak.turns)) {
+      peak = d;
+    }
+  }
+  if (!peak || peak.costUsd <= 0) return "";
+  const parts = [`peak ${peak.date}: ${fmtUsd(peak.costUsd)}`];
+  if (report.fromMs !== null && report.toMs - report.fromMs >= 2 * 86_400_000) {
+    const windowDays = Math.max(1, (report.toMs - report.fromMs) / 86_400_000);
+    parts.push(`avg ${fmtUsd(report.totalCostUsd / windowDays)}/day`);
+  }
+  return `  (${parts.join(" · ")})`;
+}
+
 export function renderTerminal(report: SpendReport, options: RenderOptions): string {
   const s = makeStylers(options.color);
   const showCta = options.showCta !== false;
@@ -288,15 +372,21 @@ export function renderTerminal(report: SpendReport, options: RenderOptions): str
   }
 
   const totalTok = totalAllTokens(report);
+  const totalSpendLabel = fmtSpend(report.totalCostUsd, report.totalTurns, report.unpricedTurns);
   const parts: string[] = [
     header,
-    `Total: ${s.bold(fmtUsd(report.totalCostUsd))} (${report.totalSessions} sessions, ${report.totalTurns} turns, ${fmtTokens(totalTok)} tokens, ${fmtPct(report.cacheHitRate)} cache hit)`,
+    `Total (API equiv.): ${s.bold(totalSpendLabel)} (${fmtInt(report.totalSessions)} sessions, ${fmtInt(report.totalTurns)} turns, ${fmtTokens(totalTok)} tokens, ${fmtPct(report.cacheHitRate)} cache hit)`,
   ];
+
+  const uncachedSummary = formatUncachedSummary(report);
+  if (uncachedSummary) {
+    parts.push(`Without prompt caching: ${s.green(uncachedSummary)}`);
+  }
 
   if (report.daily.length > 0) {
     const range = dailyDateRangeLabel(report);
     const bars = sparkline(report.daily.map((d) => d.costUsd));
-    parts.push(`Daily (${range}): ${s.cyan(bars)}`);
+    parts.push(`Daily (${range}): ${s.cyan(bars)}${formatDailyStats(report)}`);
   }
 
   parts.push(
@@ -339,11 +429,14 @@ export function renderMarkdown(report: SpendReport): string {
   }
 
   const totalTok = totalAllTokens(report);
+  const totalSpendLabel = fmtSpend(report.totalCostUsd, report.totalTurns, report.unpricedTurns);
+  const uncachedSummary = formatUncachedSummary(report);
   const parts: string[] = [
     header,
     "",
-    `- **Total spend:** ${fmtUsd(report.totalCostUsd)}`,
-    `- **Sessions / Turns:** ${report.totalSessions} / ${report.totalTurns}`,
+    `- **Total spend (API equiv.):** ${totalSpendLabel}`,
+    ...(uncachedSummary ? [`- **Without prompt caching:** ${uncachedSummary}`] : []),
+    `- **Sessions / Turns:** ${fmtInt(report.totalSessions)} / ${fmtInt(report.totalTurns)}`,
     `- **Tokens:** ${fmtTokens(totalTok)} (${fmtTokens(report.tokens.input)} input, ${fmtTokens(report.tokens.cacheRead)} cache read, ${fmtTokens(report.tokens.cacheWrite)} cache write, ${fmtTokens(report.tokens.output)} output)`,
     `- **Cache hit rate:** ${fmtPct(report.cacheHitRate)}`,
   ];
@@ -351,7 +444,8 @@ export function renderMarkdown(report: SpendReport): string {
   if (report.daily.length > 0) {
     const range = dailyDateRangeLabel(report);
     const bars = sparkline(report.daily.map((d) => d.costUsd));
-    parts.push(`- **Daily trend:** \`${bars}\` (${range})`);
+    const stats = formatDailyStats(report).trim();
+    parts.push(`- **Daily trend:** \`${bars}\` (${range})${stats ? ` ${stats}` : ""}`);
   }
 
   parts.push(

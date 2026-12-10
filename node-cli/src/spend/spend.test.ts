@@ -732,4 +732,107 @@ describe("spend command & engine", () => {
     await spend([], ttyRes.io, { homeDir, now: () => nowMs, isTTY: true });
     expect(ttyRes.stdout.join("\n").includes("\u001b")).toBe(true);
   });
+
+  it("renders n/a for fully unpriced buckets and + suffix for mixed priced/unpriced totals", () => {
+    const nowMs = Date.parse("2026-12-10T12:00:00Z");
+    const report = analyzeSpend(
+      [
+        {
+          agent: "claude-code",
+          sessionId: "s1",
+          timestampMs: nowMs - 10_000,
+          model: "claude-sonnet-4-6",
+          provider: "anthropic",
+          cwd: "/repos/app-a",
+          isSubagent: false,
+          tokens: { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 },
+        },
+        {
+          agent: "antigravity",
+          sessionId: "s2",
+          timestampMs: nowMs - 5_000,
+          model: "my-local-gguf-model",
+          cwd: "/repos/app-b",
+          isSubagent: false,
+          tokens: { input: 50_000, output: 10_000, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+      {
+        windowLabel: "Last 7 days",
+        fromMs: nowMs - 86_400_000,
+        toMs: nowMs,
+        scannedAgents: ["claude-code", "antigravity"],
+      },
+    );
+
+    expect(report.unpricedTurns).toBe(1);
+    const term = renderTerminal(report, { cliName: "agentwaste", color: false, showCta: false });
+    expect(term).toContain("Total (API equiv.): $3.00+ (2 sessions, 2 turns");
+    expect(term).toMatch(/antigravity\s+n\/a\s+n\/a\s+1/);
+    expect(term).toMatch(/app-b\s+n\/a\s+n\/a\s+1/);
+    expect(term).toMatch(/my-local-gguf-model\s+n\/a\s+n\/a\s+1/);
+
+    const md = renderMarkdown(report);
+    expect(md).toContain("- **Total spend (API equiv.):** $3.00+");
+    expect(md).toContain("| antigravity | n/a | n/a | 1 |");
+  });
+
+  it("computes uncached savings, peak day, context pressure, comma formatting, and subagent turn share", () => {
+    const nowMs = Date.parse("2026-12-10T12:00:00Z");
+    const day1 = Date.parse("2026-12-08T10:00:00Z");
+    const day2 = Date.parse("2026-12-10T10:00:00Z");
+    const report = analyzeSpend(
+      [
+        {
+          agent: "antigravity",
+          sessionId: "s1",
+          timestampMs: day1,
+          model: "gemini-4-neon-high",
+          provider: "gcp.gemini",
+          cwd: "/repos/my-app",
+          isSubagent: false,
+          tokens: { input: 100_000, output: 10_000, cacheRead: 200_000_000, cacheWrite: 0 },
+        },
+        {
+          agent: "antigravity",
+          sessionId: "s1",
+          timestampMs: day2,
+          model: "gemini-4-neon-high",
+          provider: "gcp.gemini",
+          cwd: "/repos/my-app",
+          isSubagent: true,
+          tokens: { input: 500_000_000, output: 100_000, cacheRead: 0, cacheWrite: 0 },
+        },
+      ],
+      {
+        windowLabel: "Last 7 days",
+        fromMs: nowMs - 7 * 86_400_000,
+        toMs: nowMs,
+        scannedAgents: ["antigravity"],
+      },
+    );
+
+    // Day 1: 0.1M * 3 + 200M * 0.15 + 0.01M * 15 = 0.3 + 30 + 0.15 = 30.45
+    // Day 1 uncached: 200.1M * 3 + 0.01M * 15 = 600.45 -> savings = 570.00
+    // Day 2: 500M * 3 + 0.1M * 15 = 1501.50
+    expect(report.totalCostUsd).toBeCloseTo(1531.95, 2);
+    expect(report.uncachedCostUsd).toBeCloseTo(2101.95, 2);
+    expect(report.cacheSavingsUsd).toBeCloseTo(570, 2);
+    expect(report.waste.subagentTurns).toBe(1);
+    expect(report.waste.subagentTurnShare).toBeCloseTo(0.5, 5);
+    expect(report.waste.turnsOver200k).toBe(2);
+    expect(report.waste.maxContextTokens).toBe(500_000_000);
+
+    const term = renderTerminal(report, { cliName: "agentwaste", color: false, showCta: false });
+    expect(term).toContain("Total (API equiv.): $1,531.95");
+    expect(term).toContain("Without prompt caching: $2,101.95 (saved $570.00 / 27%)");
+    expect(term).toContain("peak 2026-12-10: $1,501.50 · avg $218.85/day");
+    expect(term).toContain("Context pressure:");
+    expect(term).toContain("100% of turns >200k");
+    expect(term).toContain("Subagent burn: $1,501.50 (98% of spend, 50% of turns)");
+
+    const md = renderMarkdown(report);
+    expect(md).toContain("- **Total spend (API equiv.):** $1,531.95");
+    expect(md).toContain("- **Without prompt caching:** $2,101.95 (saved $570.00 / 27%)");
+  });
 });

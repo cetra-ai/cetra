@@ -1,6 +1,6 @@
 {
   "name": "agentwaste",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Local spend and token-waste report across 16 coding agents (Claude Code, Codex, Gemini CLI, Antigravity, OpenCode, Cline, Copilot, and more). Zero signup, 100% offline.",
   "license": "MIT",
   "keywords": [
