@@ -4,7 +4,7 @@ Local spend and token-waste report across 16 coding agents (Claude Code, Codex, 
 
 ```sh
 npx agentwaste
-npx agentwaste --since 30d --anon --markdown
+npx agentwaste --since 30d --markdown
 npx agentwaste --agent claude-code,codex --repo my-app --json
 ```
 
