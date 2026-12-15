@@ -13,25 +13,25 @@
     "check": "biome check . && pnpm test:scripts && pnpm gen:openapi && pnpm gen:changelog && pnpm gen:demo && astro check && pnpm check:content && astro build && node scripts/copy-demo.mjs && node scripts/md-pages.mjs && node scripts/docs-index.mjs && node scripts/llms-marketing.mjs && node scripts/check-marketing.mjs"
   },
   "dependencies": {
-    "@astrojs/sitemap": "3.7.6",
+    "@astrojs/sitemap": "3.7.7",
     "@astrojs/starlight": "0.43.2",
-    "@fontsource-variable/inter": "5.3.0",
-    "@fontsource-variable/jetbrains-mono": "5.3.0",
-    "@fontsource-variable/space-grotesk": "5.3.0",
+    "@fontsource-variable/inter": "5.3.1",
+    "@fontsource-variable/jetbrains-mono": "5.3.1",
+    "@fontsource-variable/space-grotesk": "5.3.1",
     "@modelcontextprotocol/sdk": "1.32.2",
-    "astro": "7.4.13",
+    "astro": "7.4.14",
     "minisearch": "7.2.0",
     "starlight-links-validator": "0.27.1",
     "starlight-llms-txt": "0.12.0",
-    "starlight-openapi": "0.27.1",
+    "starlight-openapi": "0.27.2",
     "starlight-sidebar-topics": "0.9.0",
     "tidymd": "0.2.0",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@astrojs/check": "0.9.12",
-    "playwright": "1.65.1",
+    "playwright": "1.65.2",
     "typescript": "5.9.3",
-    "wrangler": "4.169.1"
+    "wrangler": "4.172.0"
   }
 }
